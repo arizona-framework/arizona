@@ -743,8 +743,12 @@ const _navRefs = new Set();
 
 let _navAwaitResync = false;
 
-// Bumped per armed navigate and by `disconnect()`, so a send scheduled before
-// either (a debounced or throttled push_event) is dropped when it fires later.
+// The page epoch. Bumped per armed navigate, by every new page put on screen (a
+// non-resync `OP_REPLACE`: a navigate's reply, or a patch the server degraded to a
+// replace -- `host.newPage`, between the old page's hooks going and the new page's
+// mounting) and by `disconnect()`, so what was raised before any of them -- a
+// debounced or throttled push_event, a fetch's response -- is dropped when it
+// lands later.
 let _navEpoch = 0;
 
 /**
@@ -2627,7 +2631,10 @@ export function connect(endpoint, params = {}) {
 setHost({
     watchInput: watchUserInput,
     ready: () => _connected,
-    epoch: () => _navEpoch,
+    // Raised inside the page-swap window, on the page being replaced: an epoch no
+    // page has, so nothing raised there (a debounced event, a fetch's response)
+    // lands on the new one.
+    epoch: () => (_navRefs.size > 0 || _navAwaitResync ? -1 : _navEpoch),
     sendEvent,
     awaitsReply: (url) => navRoute(pageUrl(url)) === 'server',
     // An 'any' transition armed inside the page-swap window waits for an event
@@ -2650,4 +2657,7 @@ setHost({
     ctlEvent,
     navigate: navigateEffect,
     leavePage,
+    newPage: () => {
+        _navEpoch++;
+    },
 });

@@ -56,6 +56,8 @@ setHost({
     keepOrigin: () => (fn) => fn(),
     navigate: (url, opts) => loadPage(url, opts?.replace),
     leavePage: loadPage,
+    // No frame puts a page on screen.
+    newPage: () => {},
 });
 
 /** @type {(() => void) | null} */

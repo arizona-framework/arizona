@@ -1048,7 +1048,9 @@ handle_event(~"inc", _P, B) ->
   over the existing WebSocket and the view re-renders via `handle_event` (no pubsub); broadcast over
   `arizona_pubsub` only to reach **other** views. `on_error` (plus an `arizona:fetch-error` DOM
   event) runs only when there is no usable effects body -- a non-JSON page, an empty non-2xx, or a
-  network failure. A redirect is an `arizona_js:navigate` effect
+  network failure. A response whose page was replaced before it landed (a navigate, or a patch the
+  server degraded to a replace) applies nothing, as a full load would: no effects, no `on_error`, no
+  reset. A redirect is an `arizona_js:navigate` effect
   (`arizona_controller:reply_redirect/1`), not an HTTP 3xx. `keep_alive` (default `false`) maps to
   the browser's `fetch(url, { keepalive: true })` so a request fired just before a navigation
   completes instead of being cancelled (browser inflight-body cap ~64KB). `on_repeat` (`allow`,

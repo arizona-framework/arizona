@@ -10,7 +10,8 @@
  * @typedef {object} Host
  * @property {() => boolean} ready whether delegated commands run now: on a live
  *   page while its socket is open, on a page with no server always
- * @property {() => number} epoch the navigation epoch a deferred event captures
+ * @property {() => number} epoch the page epoch a deferred event or a fetch captures;
+ *   negative (no page's) while a page being replaced is still on screen
  * @property {(name: string, frame: Array<*>, opts?: {epoch?: number,
  *   transition?: {types?: string[], kind: 'any'|'replace'}|null,
  *   ctls?: Array<[Element, string|boolean]>|null,
@@ -44,6 +45,8 @@
  *   transition?: {types?: string[], kind: 'any'|'replace'}) => void} navigate
  *   a navigate or patch effect, under the view transition running it, if any
  * @property {(url: string, replace?: boolean) => void} leavePage load `url` as a real page
+ * @property {() => void} newPage a new page is on screen (a non-resync `OP_REPLACE`), the
+ *   old page's hooks gone and its own not yet mounted: move the epoch
  * @property {(win: Window, signal: AbortSignal) => void} [watchInput] watch a Picture-in-
  *   Picture window for a person's input, until `signal` aborts
  */
