@@ -2502,8 +2502,13 @@ export function connect(endpoint, params = {}) {
     // (checked with its own eligibility report); other engines unverified. A
     // throw (Safari's history-write rate limit) only loses the restore, so it
     // is swallowed rather than allowed to abort the `pagehide` teardown.
+    // Only onto the entry of the page on screen: while a navigation's reply is
+    // in flight or pending (an outage), the address bar already names the
+    // destination, and its entry must not keep the old page's scroll for a
+    // reload of it to restore.
     const stampUnloadScroll = () => {
         if (_unloadingToOtherPage) return;
+        if (_shownHref && !isSamePage(location, new URL(_shownHref))) return;
         try {
             const st = history.state || {};
             history.replaceState(
