@@ -1887,7 +1887,11 @@ has_template_ctor(_Other) ->
 
 transform_template_clause({clause, L, Patterns, Guards, Body0}, Module, FunDefs) ->
     Body = normalize_tail_binds(Body0),
-    Inline = prepare_inline(rename_hoisted_binders(Patterns, Body, collect_inline(Body)), Body),
+    Inline = prepare_inline(
+        rename_hoisted_binders(Patterns, Body, collect_inline(Body)),
+        Body,
+        body_bound(Body, binder_vars(Patterns, #{}))
+    ),
     ok = check_markup_vars(Body, Inline),
     {Init, [Last]} = lists:split(length(Body) - 1, Body),
     Transform = fun(Expr, Inl) -> transform_expr(Expr, Module, Inl, FunDefs) end,
@@ -2831,7 +2835,8 @@ transform_live_render_clause({clause, L, Patterns, Guards, Body}, Module, FunDef
     Init = normalize_tail_binds(Init0),
     Inline = prepare_inline(
         rename_hoisted_binders(Patterns, Init ++ [Last], collect_inline(Init ++ [Last])),
-        Init ++ [Last]
+        Init ++ [Last],
+        body_bound(Init ++ [Last], binder_vars(Patterns, #{}))
     ),
     ok = check_markup_vars(Init ++ [Last], Inline),
     Transform = fun(Expr, Inl) -> transform_expr(Expr, Module, Inl, FunDefs) end,
@@ -2944,7 +2949,7 @@ body_inline(Body, Outer, Bound) ->
     Candidates = maps:without(maps:keys(Poisoned), Raw),
     Reaching = reaching_fixpoint(Candidates, #{V => true || V := _ <- Outer}),
     Local = maps:with(maps:keys(Reaching), Candidates),
-    {Local, prepare_inline(Local, Body, Outer)}.
+    {Local, prepare_inline(Local, Body, Outer, body_bound(Body, Bound))}.
 
 %% scan_top_matches/3, also refusing a name bound before the match -- outside the
 %% body, or by an earlier statement that is not a plain match.
@@ -3259,35 +3264,45 @@ collect_inline(Body) ->
 %% exactly as before. A fun-literal RHS is never wrapped: its reads fire
 %% wherever the fun is called, and a wrap would break splicing it as an ?each
 %% callback.
-%% prepare_inline/3 extends an enclosing map (a branch body's, see
+%% prepare_inline/4 extends an enclosing map (a branch body's, see
 %% transform_scoped_tail/4), so a branch read can build on an outer one.
-prepare_inline(Raw, Body) ->
-    prepare_inline(Raw, Body, #{}).
+%% `Scope` is the set of variables bound where the templates are (the clause head
+%% and the body's statements): the touches land in those templates' slots, so a
+%% computed key (`<<"k_", F/binary>>`) is touched only when every variable it
+%% names is bound there -- one a generator, fun head or clause inside the
+%% definition binds is not, and its touch would not compile.
+prepare_inline(Raw, Body, Scope) ->
+    prepare_inline(Raw, Body, #{}, Scope).
 
-prepare_inline(Raw, _Body, Outer) when map_size(Raw) =:= 0 ->
+prepare_inline(Raw, _Body, Outer, _Scope) when map_size(Raw) =:= 0 ->
     Outer;
-prepare_inline(Raw, Body, Outer) ->
-    lists:foldl(fun(Stmt, Acc) -> prepare_inline_stmt(Stmt, Raw, Acc) end, Outer, Body).
+prepare_inline(Raw, Body, Outer, Scope) ->
+    lists:foldl(fun(Stmt, Acc) -> prepare_inline_stmt(Stmt, Raw, Acc, Scope) end, Outer, Body).
 
-prepare_inline_stmt({match, _, {var, _, V}, _RHS}, Raw, Acc) ->
+prepare_inline_stmt({match, _, {var, _, V}, _RHS}, Raw, Acc, Scope) ->
     case Raw of
-        #{V := RHS} -> Acc#{V => prepare_inline_rhs(RHS, Acc)};
+        #{V := RHS} -> Acc#{V => prepare_inline_rhs(RHS, Acc, Scope)};
         #{} -> Acc
     end;
-prepare_inline_stmt(_Stmt, _Raw, Acc) ->
+prepare_inline_stmt(_Stmt, _Raw, Acc, _Scope) ->
     Acc.
 
-prepare_inline_rhs({'fun', _, _} = RHS, _Prepared) ->
+prepare_inline_rhs({'fun', _, _} = RHS, _Prepared, _Scope) ->
     RHS;
-prepare_inline_rhs({named_fun, _, _, _} = RHS, _Prepared) ->
+prepare_inline_rhs({named_fun, _, _, _} = RHS, _Prepared, _Scope) ->
     RHS;
-prepare_inline_rhs(RHS0, Prepared) ->
+prepare_inline_rhs(RHS0, Prepared, Scope) ->
     case rhs_has_template_ctor(RHS0) of
         false ->
             RHS0;
         true ->
             RHS = inline_vars(RHS0, Prepared),
-            track_wrap(RHS, dedup_keys(ctor_read_keys(RHS, [])))
+            Keys = [
+                K
+             || K <- hoisted_read_keys(RHS),
+                lists:all(fun(V) -> is_map_key(V, Scope) end, pattern_vars(K))
+            ],
+            track_wrap(RHS, dedup_keys(Keys))
     end.
 
 %% Does the AST contain a template-constructor call that compiles to a
@@ -3309,22 +3324,6 @@ rhs_has_template_ctor_any([]) ->
     false;
 rhs_has_template_ctor_any([H | T]) ->
     rhs_has_template_ctor(H) orelse rhs_has_template_ctor_any(T).
-
-%% Literal binding keys read anywhere inside the template-constructor subtrees
-%% of an RHS -- the reads a spliced compiled template isolates from the slot.
-ctor_read_keys({call, _, {remote, _, {atom, _, Mod}, {atom, _, F}}, _Args} = Call, Acc) when
-    Mod =:= arizona_template orelse Mod =:= az
-->
-    case is_target(F) of
-        true -> collect_read_keys(Call, Acc);
-        false -> ctor_read_keys(tuple_to_list(Call), Acc)
-    end;
-ctor_read_keys(T, Acc) when is_tuple(T) ->
-    ctor_read_keys(tuple_to_list(T), Acc);
-ctor_read_keys([H | T], Acc) ->
-    ctor_read_keys(T, ctor_read_keys(H, Acc));
-ctor_read_keys(_Other, Acc) ->
-    Acc.
 
 track_wrap(Expr, []) ->
     Expr;
@@ -6272,8 +6271,9 @@ branch_call(N, L, Leaf) ->
 %% missing_binding. The residual over-tracking (two element branches both
 %% contribute their reads) is op-free: a change to a non-taken-branch read
 %% re-evaluates the slot but the structurally equal snapshot emits no op
-%% (diff_changed_dynamic/8's `case New of Old`). Computed (non-literal) keys are
-%% skipped: the key expression may reference a clause-bound variable not in scope.
+%% (diff_changed_dynamic/8's `case New of Old`). A computed key naming a variable a
+%% generator or fun head inside the expression binds is skipped (fresh_binders/2):
+%% it is not in scope at the touch.
 branch_track_touches(ExprAST0) ->
     Expr = erl_syntax:revert(ExprAST0),
     Isolated =
@@ -6286,7 +6286,7 @@ branch_track_touches(ExprAST0) ->
                 %% slot freezes (a scalar or already-compiled expr contributes
                 %% nothing and stays untouched).
                 case is_tracked_template_leaf(Expr) of
-                    true -> collect_read_keys(Expr, []);
+                    true -> leaf_read_keys(Expr, []);
                     false -> []
                 end;
             true ->
@@ -6299,8 +6299,37 @@ branch_track_touches(ExprAST0) ->
     %% Only a key naming no variable is added here: a touch is prepended to the
     %% expression, where a variable the key names may not be bound.
     Nested = [K || K <- nested_template_read_keys(Expr, []), pattern_vars(K) =:= []],
-    Keys = dedup_keys(Nested ++ Isolated),
+    %% A computed key naming a variable a generator or fun head inside the
+    %% expression binds is never in scope at the touch (such a binding is always
+    %% fresh), so it is left out rather than failing to compile. A clause pattern's
+    %% variable may test one bound outside, so it is kept.
+    Fresh = fresh_binders(Expr, #{}),
+    InScope = [
+        K
+     || K <- Isolated, not lists:any(fun(V) -> is_map_key(V, Fresh) end, pattern_vars(K))
+    ],
+    Keys = dedup_keys(Nested ++ InScope),
     [track_call_ast(K) || K <- Keys].
+
+%% Map keys and binary sizes in a pattern read a bound variable; only the rest binds.
+fresh_binders({'fun', _, {clauses, Clauses}}, Acc) ->
+    fresh_binders(
+        [Body || {clause, _, _, _, Body} <:- Clauses],
+        binder_vars([Patterns || {clause, _, Patterns, _, _} <:- Clauses], Acc)
+    );
+fresh_binders({named_fun, _, Name, Clauses}, Acc) ->
+    fresh_binders({'fun', 0, {clauses, Clauses}}, Acc#{Name => true});
+fresh_binders({Comp, _, Expr, Quals}, Acc) when Comp =:= lc orelse Comp =:= bc orelse Comp =:= mc ->
+    fresh_binders(
+        [Expr, [qual_sources(Q) || Q <- Quals]],
+        binder_vars([map_gen_as_tuple(P) || Q <- Quals, P <- qual_patterns(Q)], Acc)
+    );
+fresh_binders(T, Acc) when is_tuple(T) ->
+    fresh_binders(tuple_to_list(T), Acc);
+fresh_binders([H | T], Acc) ->
+    fresh_binders(T, fresh_binders(H, Acc));
+fresh_binders(_Leaf, Acc) ->
+    Acc.
 
 %% Literal keys read inside the nested templates of an expression: a compiled
 %% template map literal (an inner `?html` already went through compile_template) or
@@ -6314,8 +6343,39 @@ branch_track_touches(ExprAST0) ->
 %% beside such a read (a branch touch carries no map), unless the view reads the
 %% same key somewhere too.
 nested_template_read_keys(Expr, Acc) ->
-    #{gets := Gets, tracks := Tracks, shadowed := Shadowed} =
-        nested_template_reads(Expr, #{}, #{gets => [], tracks => [], shadowed => []}),
+    view_read_keys(nested_template_reads(Expr, #{}, no_reads()), Acc).
+
+%% The view reads of a hoisted constructor's definition, spliced into the slots
+%% that use it: every target and `?each` in it is walked, wherever it sits.
+hoisted_read_keys(RHS) ->
+    view_read_keys(hoisted_reads(RHS, #{}, no_reads()), []).
+
+hoisted_reads({call, _, {remote, _, {atom, _, Mod}, {atom, _, F}}, Args} = Call, Bound, Acc) when
+    Mod =:= arizona_template orelse Mod =:= az
+->
+    case F =:= each orelse is_target(F) of
+        true -> scoped_reads(Call, Bound, Acc);
+        false -> hoisted_reads(Args, Bound, Acc)
+    end;
+hoisted_reads({'fun', _, {clauses, Clauses}}, Bound, Acc) ->
+    fun_clauses_reads(fun hoisted_reads/3, Clauses, Bound, Acc);
+hoisted_reads({named_fun, _, _Name, Clauses}, Bound, Acc) ->
+    fun_clauses_reads(fun hoisted_reads/3, Clauses, Bound, Acc);
+hoisted_reads({Comp, _, Expr, Quals}, Bound, Acc) when
+    Comp =:= lc orelse Comp =:= bc orelse Comp =:= mc
+->
+    comprehension_reads(fun hoisted_reads/3, Expr, Quals, Bound, Acc);
+hoisted_reads(T, Bound, Acc) when is_tuple(T) ->
+    hoisted_reads(tuple_to_list(T), Bound, Acc);
+hoisted_reads([H | T], Bound, Acc) ->
+    hoisted_reads(T, Bound, hoisted_reads(H, Bound, Acc));
+hoisted_reads(_Other, _Bound, Acc) ->
+    Acc.
+
+no_reads() ->
+    #{gets => [], tracks => [], shadowed => []}.
+
+view_read_keys(#{gets := Gets, tracks := Tracks, shadowed := Shadowed}, Acc) ->
     ViewRead = #{key_value(K) => true || K <- Gets},
     ArgRead = #{key_value(K) => true || K <- Shadowed},
     Kept = [
@@ -6524,9 +6584,15 @@ collect_tail_keys(Body, Acc) ->
 %% into a nested template; otherwise its reads track eagerly when the branch runs.
 collect_leaf_keys(Leaf, Acc) ->
     case is_tracked_template_leaf(Leaf) of
-        true -> collect_read_keys(Leaf, Acc);
+        true -> leaf_read_keys(Leaf, Acc);
         false -> Acc
     end.
+
+%% The view reads of a nested-template leaf -- every key, computed ones too -- but
+%% none read through a variable a fun head or generator inside it binds: the same
+%% classification nested_template_read_keys/2 makes.
+leaf_read_keys(Leaf, Acc) ->
+    view_read_keys(scoped_reads(Leaf, #{}, no_reads()), Acc).
 
 %% An az-nodiff leaf renders once, so a read inside it can never patch anything:
 %% tracking it would only re-run the slot for a change it has to ignore.
