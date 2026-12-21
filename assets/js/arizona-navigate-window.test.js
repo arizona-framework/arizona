@@ -271,6 +271,34 @@ describe('navigate page-swap window', () => {
         expect(events()).toEqual([[null, 'bump', {}]]);
     });
 
+    // The app tore the connection down: a navigate or patch then pushes no entry,
+    // which would leave the old page on screen under the new URL, and loads nothing.
+    it('a navigate or patch effect after disconnect() leaves history alone', async () => {
+        await connected();
+        mock.restore();
+        mock = null;
+        const before = history.length;
+        const loc = { assign: vi.fn(), replace: vi.fn(), reload: vi.fn() };
+        vi.stubGlobal('location', {
+            ...loc,
+            origin: window.location.origin,
+            href: window.location.href,
+            pathname: window.location.pathname,
+            search: window.location.search,
+            hash: '',
+        });
+        try {
+            mod.applyEffects([[JS_NAVIGATE, '/next', {}]]);
+            mod.applyEffects([[JS_PATCH, '/start?tab=2', {}]]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        expect(history.length).toBe(before);
+        expect(window.location.pathname + window.location.search).toBe('/start');
+        expect(loc.assign).not.toHaveBeenCalled();
+        expect(loc.replace).not.toHaveBeenCalled();
+    });
+
     it('popstate arms the window for a navigate but not for a patch', async () => {
         await connected();
         history.pushState({ _azNav: 'patch' }, '', '/start?tab=3');

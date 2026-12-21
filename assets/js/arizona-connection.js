@@ -1623,6 +1623,9 @@ function navigateEffect(full, opts, kind, transition) {
         if (!opts.noscroll) applyScroll({ kind: 'push', hash });
         return;
     }
+    // With no connection (`disconnect()` tore it down, or none was made) nothing
+    // would carry the frame: the old page stays on screen, so no entry is pushed.
+    if (!_teardown) return;
     // After a deliberate end (`1000`), or before the page has mounted once, no
     // socket is known to come back to ask: load the page.
     if (_worker && !_connected && !navWaits()) {
