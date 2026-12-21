@@ -11,7 +11,7 @@
  * @property {() => boolean} ready whether delegated commands run now: on a live
  *   page while its socket is open, on a page with no server always
  * @property {() => number} epoch the page epoch a deferred event or a fetch captures;
- *   negative (no page's) while a page being replaced is still on screen
+ *   negative (no page's) while a navigate's reply is owed
  * @property {(name: string, frame: Array<*>, opts?: {epoch?: number,
  *   transition?: {types?: string[], kind: 'any'|'replace'}|null,
  *   ctls?: Array<[Element, string|boolean]>|null,
