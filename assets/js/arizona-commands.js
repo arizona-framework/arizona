@@ -1389,6 +1389,10 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
                 keepalive: opts.keep_alive === true,
             });
             const later = host.keepOrigin();
+            // The view the trigger's events go to, as the request is raised: a
+            // re-render may replace the trigger before the response lands, and a
+            // detached one names no view.
+            const view = el ? resolveTarget(el) : null;
             const release = enterSlot(holder, slot);
             if (reset) _resets.add(reset);
             // The page it was raised on. Replaced by the time the request settles (a
@@ -1447,9 +1451,8 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
                             // fetch in the response that form's fields to post.
                             let trigger = el;
                             if (el) {
-                                const id = resolveTarget(el);
                                 trigger = el.ownerDocument.createElement('div');
-                                if (id) trigger.setAttribute('az-target', id);
+                                if (view) trigger.setAttribute('az-target', view);
                             }
                             try {
                                 // The response's URL after redirects; the request's,

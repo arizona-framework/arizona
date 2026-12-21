@@ -11986,6 +11986,37 @@ describe('fetch + az-form-reset via the submit listener', () => {
         mock.restore();
     });
 
+    // A re-render of its slot replaced the form while the request was in flight: the
+    // response's push_event still goes to the view it was raised in, not to the root.
+    it('relays a response push_event to the view the request was raised in after its form was replaced', async () => {
+        vi.resetModules();
+        const mod = await import('./arizona.js');
+        const mock = setupMockWorker(mod);
+        mock.simulateOpen();
+
+        document.body.innerHTML =
+            '<div id="v" az-view><div id="child" az-view><form id="f"></form></div></div>';
+        /** @type {(r: any) => void} */
+        let resolveFetch = () => {};
+        globalThis.fetch = vi.fn(() => new Promise((res) => (resolveFetch = res)));
+
+        const form = /** @type {Element} */ (document.querySelector('#f'));
+        mod.executeJS(form, null, [22, '/account', {}]);
+        form.replaceWith(document.createElement('p'));
+        resolveFetch({
+            ok: true,
+            status: 200,
+            text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', {}]] })),
+        });
+
+        await vi.waitFor(() => {
+            const ev = mock.getSentMessages().find((m) => m[1] === 'saved');
+            expect(ev).toEqual(['child', 'saved', {}]);
+        });
+
+        mock.restore();
+    });
+
     // A view nested in a form: a fetch in the response must not find that outer
     // form through its trigger and post its fields unasked.
     it('a fetch in the response posts no fields of a form enclosing the view', async () => {
