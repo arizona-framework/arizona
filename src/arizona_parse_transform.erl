@@ -6276,25 +6276,199 @@ branch_call(N, L, Leaf) ->
 %% skipped: the key expression may reference a clause-bound variable not in scope.
 branch_track_touches(ExprAST0) ->
     Expr = erl_syntax:revert(ExprAST0),
-    case is_control_flow_ast(Expr) of
-        false ->
-            %% A BARE nested-template leaf -- a literal element list (or mixed
-            %% fragment) child, or a local helper's inlined element-list body --
-            %% is compiled into a nested template by expand_element_leaf/3 with
-            %% its reads equally isolated, so it needs the same touches or the
-            %% slot freezes (a scalar or already-compiled expr contributes
-            %% nothing and stays untouched).
-            case is_tracked_template_leaf(Expr) of
-                true ->
-                    Keys = dedup_keys(collect_read_keys(Expr, [])),
-                    [track_call_ast(K) || K <- Keys];
-                false ->
-                    []
-            end;
+    Isolated =
+        case is_control_flow_ast(Expr) of
+            false ->
+                %% A BARE nested-template leaf -- a literal element list (or mixed
+                %% fragment) child, or a local helper's inlined element-list body --
+                %% is compiled into a nested template by expand_element_leaf/3 with
+                %% its reads equally isolated, so it needs the same touches or the
+                %% slot freezes (a scalar or already-compiled expr contributes
+                %% nothing and stays untouched).
+                case is_tracked_template_leaf(Expr) of
+                    true -> collect_read_keys(Expr, []);
+                    false -> []
+                end;
+            true ->
+                collect_branch_keys(Expr, [])
+        end,
+    %% A nested template anywhere inside the slot (a `?stateless` prop, a helper
+    %% argument) isolates its reads the same way; touch them as
+    %% prepare_inline_rhs/2 does for a hoisted one, or the inline form freezes
+    %% where the hoisted form tracks.
+    %% Only a key naming no variable is added here: a touch is prepended to the
+    %% expression, where a variable the key names may not be bound.
+    Nested = [K || K <- nested_template_read_keys(Expr, []), pattern_vars(K) =:= []],
+    Keys = dedup_keys(Nested ++ Isolated),
+    [track_call_ast(K) || K <- Keys].
+
+%% Literal keys read inside the nested templates of an expression: a compiled
+%% template map literal (an inner `?html` already went through compile_template) or
+%% a target constructor still in call form, or an `?each` handed on as a value (a
+%% prop), whose items render in the view it reaches. An `?each` anywhere else
+%% renders as the slot's own content and is not descended (handed_on_reads/3). An
+%% az-nodiff template renders once, so no read inside one counts, at any depth. A
+%% read whose map is a variable a fun head or a comprehension generator binds (an
+%% `?each` item, a `fun(Bindings) -> ... end` prop) reads that argument, not the
+%% view, so it is no dependency of the slot -- nor is a touch the transform injected
+%% beside such a read (a branch touch carries no map), unless the view reads the
+%% same key somewhere too.
+nested_template_read_keys(Expr, Acc) ->
+    #{gets := Gets, tracks := Tracks, shadowed := Shadowed} =
+        nested_template_reads(Expr, #{}, #{gets => [], tracks => [], shadowed => []}),
+    ViewRead = #{key_value(K) => true || K <- Gets},
+    ArgRead = #{key_value(K) => true || K <- Shadowed},
+    Kept = [
+        K
+     || K <- Tracks,
+        is_map_key(key_value(K), ViewRead) orelse not is_map_key(key_value(K), ArgRead)
+    ],
+    Kept ++ Gets ++ Acc.
+
+nested_template_reads({map, _, Fields} = Map, Bound, Acc) ->
+    case is_compiled_template_map(Fields) of
         true ->
-            Keys = dedup_keys(collect_branch_keys(Expr, [])),
-            [track_call_ast(K) || K <- Keys]
-    end.
+            case lists:any(fun is_nodiff_field/1, Fields) of
+                true -> Acc;
+                false -> scoped_reads(Map, Bound, Acc)
+            end;
+        false ->
+            nested_template_reads(Fields, Bound, Acc)
+    end;
+nested_template_reads(
+    {call, _, {remote, _, {atom, _, Mod}, {atom, _, F}}, Args} = Call, Bound, Acc
+) when
+    Mod =:= arizona_template orelse Mod =:= az
+->
+    case F of
+        each ->
+            Acc;
+        raw ->
+            nested_template_reads(Args, Bound, Acc);
+        _ ->
+            case is_target(F) of
+                true -> scoped_reads(Call, Bound, Acc);
+                false -> handed_on_reads(Args, Bound, Acc)
+            end
+    end;
+nested_template_reads({call, _, _Fun, Args} = Call, Bound, Acc) ->
+    handed_on_reads(Args, Bound, nested_template_reads(element(3, Call), Bound, Acc));
+nested_template_reads({Assoc, _, Key, Value}, Bound, Acc) when
+    Assoc =:= map_field_assoc orelse Assoc =:= map_field_exact
+->
+    handed_on_reads([Value], Bound, nested_template_reads(Key, Bound, Acc));
+nested_template_reads({Comp, _, Expr, Quals}, Bound, Acc) when
+    Comp =:= lc orelse Comp =:= bc orelse Comp =:= mc
+->
+    comprehension_reads(fun nested_template_reads/3, Expr, Quals, Bound, Acc);
+nested_template_reads({'fun', _, {clauses, Clauses}}, Bound, Acc) ->
+    fun_clauses_reads(fun nested_template_reads/3, Clauses, Bound, Acc);
+nested_template_reads({named_fun, _, _Name, Clauses}, Bound, Acc) ->
+    fun_clauses_reads(fun nested_template_reads/3, Clauses, Bound, Acc);
+nested_template_reads(T, Bound, Acc) when is_tuple(T) ->
+    nested_template_reads(tuple_to_list(T), Bound, Acc);
+nested_template_reads([H | T], Bound, Acc) ->
+    nested_template_reads(T, Bound, nested_template_reads(H, Bound, Acc));
+nested_template_reads(_Other, _Bound, Acc) ->
+    Acc.
+
+%% A call's arguments and a map's values (a prop) are values handed on: an `?each`
+%% among them renders in whatever view it reaches, away from the slot's bracket,
+%% so it is walked like a nested template. An `?each` anywhere else renders as the
+%% slot's own content (directly, in a branch, through a variable) and is left out.
+handed_on_reads(Exprs, Bound, Acc) ->
+    lists:foldl(
+        fun(E, A) ->
+            case is_each_call(E) of
+                true -> scoped_reads(E, Bound, A);
+                false -> nested_template_reads(E, Bound, A)
+            end
+        end,
+        Acc,
+        Exprs
+    ).
+
+is_each_call({call, _, {remote, _, {atom, _, Mod}, {atom, _, each}}, _Args}) ->
+    Mod =:= arizona_template orelse Mod =:= az;
+is_each_call(_Expr) ->
+    false.
+
+%% Every read inside a nested template, sorted by what it reads: the view (`gets`),
+%% a fun head's argument (`shadowed`), or nothing named (`tracks`, an injected touch).
+scoped_reads({call, _, {remote, _, {atom, _, Mod}, {atom, _, Fun}}, Args}, Bound, Acc) when
+    Mod =:= arizona_template orelse Mod =:= az
+->
+    Slot =
+        case Fun of
+            track ->
+                tracks;
+            _ when Fun =:= get orelse Fun =:= get_lazy orelse Fun =:= with ->
+                case Args of
+                    _ when Bound =:= all -> shadowed;
+                    [_Key, {var, _, V} | _] when is_map_key(V, Bound) -> shadowed;
+                    _ -> gets
+                end;
+            _ ->
+                none
+        end,
+    Acc1 =
+        case Slot of
+            none -> Acc;
+            _ -> Acc#{Slot := collect_call_keys(Fun, Args, map_get(Slot, Acc))}
+        end,
+    scoped_reads(Args, Bound, Acc1);
+scoped_reads({map, _, Fields} = Map, Bound, Acc) when Bound =/= all ->
+    case is_compiled_template_map(Fields) andalso lists:any(fun is_nodiff_field/1, Fields) of
+        true -> scoped_reads(tuple_to_list(Map), all, Acc);
+        false -> scoped_reads(Fields, Bound, Acc)
+    end;
+scoped_reads({Comp, _, Expr, Quals}, Bound, Acc) when
+    (Comp =:= lc orelse Comp =:= bc orelse Comp =:= mc) andalso Bound =/= all
+->
+    comprehension_reads(fun scoped_reads/3, Expr, Quals, Bound, Acc);
+scoped_reads({'fun', _, {clauses, Clauses}}, Bound, Acc) ->
+    fun_clauses_reads(fun scoped_reads/3, Clauses, Bound, Acc);
+scoped_reads({named_fun, _, _Name, Clauses}, Bound, Acc) ->
+    fun_clauses_reads(fun scoped_reads/3, Clauses, Bound, Acc);
+scoped_reads(T, Bound, Acc) when is_tuple(T) ->
+    scoped_reads(tuple_to_list(T), Bound, Acc);
+scoped_reads([H | T], Bound, Acc) ->
+    scoped_reads(T, Bound, scoped_reads(H, Bound, Acc));
+scoped_reads(_Other, _Bound, Acc) ->
+    Acc.
+
+%% A generator's pattern binds the comprehension's own variables; a read through
+%% one reads an element of the source, not the view. Qualifiers are walked in
+%% order, as Erlang scopes them: a generator's source (every source of a zip) and
+%% a filter see only the variables bound before it, the body sees them all.
+comprehension_reads(Walk, Expr, Quals, Bound, Acc) ->
+    {Inner, Acc1} = lists:foldl(
+        fun(Qual, {B, A}) ->
+            {collect_pattern_vars(qual_patterns(Qual), B), Walk(qual_sources(Qual), B, A)}
+        end,
+        {Bound, Acc},
+        Quals
+    ),
+    Walk(Expr, Inner, Acc1).
+
+qual_sources({zip, _, Gens}) ->
+    [Source || {_, _, _, Source} <:- Gens];
+qual_sources({Gen, _, _Pattern, Source}) when ?IS_GENERATOR(Gen) ->
+    [Source];
+qual_sources(Filter) ->
+    [Filter].
+
+fun_clauses_reads(Walk, Clauses, all, Acc) ->
+    Walk(Clauses, all, Acc);
+fun_clauses_reads(Walk, Clauses, Bound, Acc) ->
+    lists:foldl(
+        fun({clause, _, Patterns, Guards, Body}, A) ->
+            Inner = collect_pattern_vars(Patterns, Bound),
+            Walk(Body, Inner, Walk(Guards, Inner, A))
+        end,
+        Acc,
+        Clauses
+    ).
 
 is_control_flow_ast({'case', _, _, _}) -> true;
 is_control_flow_ast({'if', _, _}) -> true;

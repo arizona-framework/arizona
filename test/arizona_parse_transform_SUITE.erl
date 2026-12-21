@@ -321,6 +321,17 @@
     slot_tracks_only_reads_in_its_own_closure/1,
     each_param_rename_avoids_shadow_warning/1,
     inline_hoisted_html_unrelated_key_skipped/1,
+    inline_nested_html_in_props_tracks/1,
+    inline_nested_html_in_props_unrelated_key_skipped/1,
+    inline_nested_html_in_call_arg_tracks/1,
+    inline_nested_html_computed_key_compiles/1,
+    inline_nested_fun_prop_own_reads_not_tracked/1,
+    inline_nested_outer_computed_key_tracks/1,
+    inline_nested_generator_and_nodiff_reads_not_tracked/1,
+    inline_nested_html_direct_child_tracks/1,
+    inline_nested_comprehension_scope/1,
+    inline_nested_each_prop_tracks/1,
+    inline_nested_content_each_not_touched/1,
     inline_branch_local_hoist_tracks/1,
     inline_branch_local_hoist_live_root/1,
     inline_branch_local_hoist_live_root_id/1,
@@ -1104,6 +1115,17 @@ groups() ->
             slot_tracks_only_reads_in_its_own_closure,
             each_param_rename_avoids_shadow_warning,
             inline_hoisted_html_unrelated_key_skipped,
+            inline_nested_html_in_props_tracks,
+            inline_nested_html_in_props_unrelated_key_skipped,
+            inline_nested_html_in_call_arg_tracks,
+            inline_nested_html_computed_key_compiles,
+            inline_nested_fun_prop_own_reads_not_tracked,
+            inline_nested_outer_computed_key_tracks,
+            inline_nested_generator_and_nodiff_reads_not_tracked,
+            inline_nested_html_direct_child_tracks,
+            inline_nested_comprehension_scope,
+            inline_nested_each_prop_tracks,
+            inline_nested_content_each_not_touched,
             unused_hoisted_var_keeps_warning,
             unused_branch_var_keeps_warning,
             unused_try_var_keeps_warning,
@@ -11208,6 +11230,281 @@ inline_hoisted_html_unrelated_key_skipped(Config) when is_list(Config) ->
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
+%% The same template written inline: a `?html` built inside a `?stateless`
+%% prop compiles to a nested template whose read sits in its own closure, so
+%% the slot holding the component must touch it as the hoisted form does, or a
+%% change to it ships no op.
+inline_nested_html_in_props_tracks(Config) when is_list(Config) ->
+    Mod = compile_nested_html_in_props("pt_inline_nested_props"),
+    B0 = #{x => ~"X1", other => 1},
+    {HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(HTML), ~"X1")),
+    B1 = B0#{x => ~"X2"},
+    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    ?assertMatch([[_, _, ~"X2"]], Ops).
+
+%% A guard against over-tracking: passes with or without the touches.
+inline_nested_html_in_props_unrelated_key_skipped(Config) when is_list(Config) ->
+    Mod = compile_nested_html_in_props("pt_inline_nested_props_scoped"),
+    B0 = #{x => ~"X1", other => 1},
+    {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
+    B1 = B0#{other => 2},
+    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    ?assertEqual([], Ops).
+
+%% A `?html` passed as an argument to a scalar call in the slot is isolated the
+%% same way.
+inline_nested_html_in_call_arg_tracks(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_arg). "
+        "-export([render/1]). "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        element(1, {arizona_template:target(arizona_html, "
+        "            [{'em', [], [arizona_template:get(x, Bindings)]}])}) "
+        "    ]}). "
+    ),
+    B0 = #{x => ~"X1"},
+    {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
+    B1 = #{x => ~"X2"},
+    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    ?assertMatch([[_, _, ~"X2"]], Ops).
+
+%% A key built from a variable (`<<"k_", F/binary>>`) bound inside the slot
+%% expression: a touch for it would name `F` outside the comprehension that binds
+%% it, so the touch is not added and the module compiles and renders. A guard:
+%% main adds no touch here either.
+inline_nested_html_computed_key_compiles(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_computed_key). "
+        "-export([render/1, drawer/1]). "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:stateless(fun drawer/1, #{content => "
+        "            arizona_template:target(arizona_html, {'p', [], [ "
+        "                [arizona_template:get(<<\"k_\", F/binary>>, Bindings) "
+        "                 || F <- arizona_template:get(fs, Bindings)]]})}) "
+        "    ]}). "
+        "drawer(Bindings) -> "
+        "    arizona_template:target(arizona_html, "
+        "        {'aside', [], [arizona_template:get(content, Bindings)]}). "
+    ),
+    {HTML, _Snap, _Views} = arizona_render:render(Mod:render(#{fs => [~"a"], ~"k_a" => ~"V"}), #{}),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(HTML), ~"V")).
+
+%% A fun prop whose head binds its own `Bindings` reads its argument, not the
+%% view: the slot holding it must not depend on those keys (a `?stateful` slot
+%% would re-run the child's handle_update/3 on every change of them) -- neither
+%% through the read itself nor through the touch the transform injects beside a
+%% read in a branch element (`flag`/`y`) -- while a read of the view inside the
+%% same fun still is a dependency.
+inline_nested_fun_prop_own_reads_not_tracked(Config) when is_list(Config) ->
+    Props =
+        "#{ "
+        "    own => fun(Bindings1) -> arizona_template:target(arizona_html, "
+        "        {'p', [], [arizona_template:get(name, Bindings1), "
+        "            case arizona_template:get(flag, Bindings1) of "
+        "                true -> {'b', [], [arizona_template:get(y, Bindings1)]}; "
+        "                false -> <<>> "
+        "            end]}) end, "
+        "    outer => fun(_) -> arizona_template:target(arizona_html, "
+        "        {'p', [], [arizona_template:get(x, Bindings)]}) end}",
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_fun_prop). "
+        "-export([render/1, drawer/1]). "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:stateless(fun drawer/1, " ++ Props ++
+            ")]}). "
+            "drawer(Bindings) -> "
+            "    Own = arizona_template:get(own, Bindings), "
+            "    Outer = arizona_template:get(outer, Bindings), "
+            "    arizona_template:target(arizona_html, {'aside', [], [ "
+            "        Own(#{name => ~\"N\", flag => true, y => ~\"Y\"}), Outer(ok)]}). "
+    ),
+    B = #{name => ~"V", flag => false, y => ~"W", x => ~"X"},
+    {_HTML, Snap, _Views} = arizona_render:render(Mod:render(B), #{}),
+    ?assertMatch(#{deps := [Deps]} when Deps =:= #{x => true}, Snap).
+
+%% Neither a read through a comprehension's own generator variable (inside the
+%% nested template or around it) nor one inside an az-nodiff template below the
+%% nested one is a dependency of the slot.
+inline_nested_generator_and_nodiff_reads_not_tracked(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_gen_nodiff). "
+        "-export([render/1, outside/1, drawer/1]). "
+        "outside(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:stateless(fun drawer/1, #{content => hd( "
+        "            [arizona_template:target(arizona_html, "
+        "                {'p', [], [arizona_template:get(k, M)]}) "
+        "             || M <- arizona_template:get(ms, Bindings)])})]}). "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:stateless(fun drawer/1, #{content => "
+        "            arizona_template:target(arizona_html, {'span', [], [ "
+        "                [arizona_template:get(k, M) || M <- arizona_template:get(ms, Bindings)], "
+        "                arizona_template:target(arizona_html, "
+        "                    {'i', ['az-nodiff'], [arizona_template:get(y, Bindings)]})]})}) "
+        "    ]}). "
+        "drawer(Bindings) -> "
+        "    arizona_template:target(arizona_html, "
+        "        {'aside', [], [arizona_template:get(content, Bindings)]}). "
+    ),
+    B = #{ms => [#{k => ~"1"}], k => 1, y => ~"Y"},
+    [
+        ?assertMatch(#{deps := [Deps]} when Deps =:= #{ms => true}, Snap)
+     || F <- [render, outside],
+        {_HTML, Snap, _Views} <- [arizona_render:render(Mod:F(B), #{})]
+    ].
+
+%% Comprehension qualifiers scope as Erlang does: a zip generator's variables
+%% are the comprehension's own (`k` read through `M` is no view read), while a
+%% generator's source sees only what was bound before it -- here the view's
+%% `Bindings`, which the generator's pattern then shadows -- so its read of `k`
+%% is a view read and tracks.
+inline_nested_comprehension_scope(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_comp_scope). "
+        "-compile(nowarn_shadow_vars). "
+        "-export([zip/1, shadow/1, drawer/1]). "
+        "zip(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:stateless(fun drawer/1, #{content => hd( "
+        "            [arizona_template:target(arizona_html, "
+        "                {'p', [], [arizona_template:get(k, M)]}) "
+        "             || M <- arizona_template:get(ms, Bindings) "
+        "                && _N <- arizona_template:get(ns, Bindings)])})]}). "
+        "shadow(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:stateless(fun drawer/1, #{content => hd( "
+        "            [Bindings || Bindings <- [arizona_template:target(arizona_html, "
+        "                {'p', [], [arizona_template:get(k, Bindings)]})]])})]}). "
+        "drawer(Bindings) -> "
+        "    arizona_template:target(arizona_html, "
+        "        {'aside', [], [arizona_template:get(content, Bindings)]}). "
+    ),
+    B = #{ms => [#{k => 1}], ns => [1], k => ~"K"},
+    {_, ZipSnap, _} = arizona_render:render(Mod:zip(B), #{}),
+    ?assertMatch(#{deps := [Deps]} when Deps =:= #{ms => true, ns => true}, ZipSnap),
+    {_, ShadowSnap, _} = arizona_render:render(Mod:shadow(B), #{}),
+    ?assertMatch(#{deps := [Deps]} when Deps =:= #{k => true}, ShadowSnap).
+
+%% An `?each` handed to a component as a prop renders in the component, so a read
+%% of the view in its callback is isolated like a nested template's and needs
+%% the same touch.
+inline_nested_each_prop_tracks(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_each_prop). "
+        "-export([render/1, drawer/1]). "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:stateless(fun drawer/1, #{content => "
+        "            arizona_template:each(fun(I) -> "
+        "                {'li', [], [I, arizona_template:get(suf, Bindings)]} end, "
+        "                arizona_template:get(items, Bindings))})]}). "
+        "drawer(Bindings) -> "
+        "    arizona_template:target(arizona_html, "
+        "        {'ul', [], [arizona_template:get(content, Bindings)]}). "
+    ),
+    B0 = #{items => [~"a"], suf => ~"!"},
+    {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
+    B1 = B0#{suf => ~"?"},
+    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    ?assertMatch([_ | _], Ops).
+
+%% An `?each` the slot renders as its content -- a tail of its control flow, under
+%% a `?raw` there, or through a variable bound in a branch -- renders its items
+%% inside the slot's bracket, so while hidden its source and callback reads are no
+%% dependency of the slot (a touch would re-run the slot, and a `?stateful`
+%% sibling branch's handle_update/3).
+inline_nested_content_each_not_touched(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_content_each). "
+        "-export([tail/1, raw/1, init/1]). "
+        "tail(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'ul', [], [ "
+        "        case arizona_template:get(show, Bindings) of "
+        "            true -> arizona_template:each(fun(I) -> "
+        "                {'li', [], [I, arizona_template:get(suf, Bindings)]} end, "
+        "                arizona_template:get(items, Bindings)); "
+        "            false -> arizona_template:get(c, Bindings) "
+        "        end]}). "
+        "raw(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'ul', [], [ "
+        "        case arizona_template:get(show, Bindings) of "
+        "            true -> arizona_template:raw(arizona_template:each(fun(I) -> "
+        "                {'li', [], [I, arizona_template:get(suf, Bindings)]} end, "
+        "                arizona_template:get(items, Bindings))); "
+        "            false -> arizona_template:get(c, Bindings) "
+        "        end]}). "
+        "init(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'ul', [], [ "
+        "        case arizona_template:get(show, Bindings) of "
+        "            true -> E = arizona_template:each(fun(I) -> "
+        "                {'li', [], [I, arizona_template:get(suf, Bindings)]} end, "
+        "                arizona_template:get(items, Bindings)), E; "
+        "            false -> arizona_template:get(c, Bindings) "
+        "        end]}). "
+    ),
+    B = #{show => false, suf => ~"x", items => [~"i"], c => ~"C"},
+    [
+        ?assertMatch(#{deps := [Deps]} when Deps =:= #{show => true, c => true}, Snap)
+     || F <- [tail, raw, init],
+        {_HTML, Snap, _Views} <- [arizona_render:render(Mod:F(B), #{})]
+    ].
+
+%% A nested target written directly as a content child is a nested template too.
+inline_nested_html_direct_child_tracks(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_direct). "
+        "-export([render/1]). "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:target(arizona_html, "
+        "            {'p', [], [arizona_template:get(x, Bindings)]}), "
+        "        arizona_template:get(z, Bindings)]}). "
+    ),
+    B0 = #{x => ~"X1", z => ~"Z"},
+    {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
+    B1 = B0#{x => ~"X2"},
+    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    ?assertMatch([[_, _, ~"X2"]], Ops).
+
+%% A guard: a computed key whose variable is bound before the slot, read in a
+%% conditional element branch or a hoisted constructor, keeps tracking -- even
+%% where the same name appears in a pattern inside the slot as an equality test.
+inline_nested_outer_computed_key_tracks(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_inline_nested_outer_key). "
+        "-export([branch/1, hoisted/1, drawer/1]). "
+        "branch(Bindings) -> "
+        "    P = <<\"a\">>, "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        case arizona_template:get(m, Bindings) of "
+        "            P -> {'p', [], [arizona_template:get(<<\"k_\", P/binary>>, Bindings)]}; "
+        "            _ -> <<>> "
+        "        end]}). "
+        "hoisted(Bindings) -> "
+        "    P = <<\"a\">>, "
+        "    C = arizona_template:target(arizona_html, {'span', [], [ "
+        "        arizona_template:get(<<\"k_\", P/binary>>, Bindings), "
+        "        case arizona_template:get(m, Bindings) of P -> ~\"s\"; _ -> ~\"d\" end]}), "
+        "    arizona_template:target(arizona_html, {'div', [], [ "
+        "        arizona_template:stateless(fun drawer/1, #{content => C})]}). "
+        "drawer(Bindings) -> "
+        "    arizona_template:target(arizona_html, "
+        "        {'aside', [], [arizona_template:get(content, Bindings)]}). "
+    ),
+    B0 = #{m => ~"a", ~"k_a" => ~"A"},
+    B1 = B0#{~"k_a" => ~"B"},
+    [
+        ?assertMatch([[_, _, ~"B"]], Ops)
+     || F <- [branch, hoisted],
+        {_HTML, Snap0, V0} <- [arizona_render:render(Mod:F(B0), #{})],
+        {Ops, _Snap1, _V1} <- [arizona_diff:diff(Mod:F(B1), Snap0, V0, compute_changed(B0, B1))]
+    ].
+
 %% A variable hoisted inside a branch of the render function's tail control flow
 %% is inlined into that branch's slots like a top-level one: changing it ships an
 %% op, and a change to an unrelated key still skips the slot.
@@ -13231,6 +13528,22 @@ slot_deps(Fun) ->
     erlang:put('$arizona_deps', #{}),
     Fun(),
     erlang:erase('$arizona_deps').
+
+compile_nested_html_in_props(Name) ->
+    compile_module_strict(
+        "-module(" ++ Name ++
+            "). "
+            "-export([render/1, drawer/1]). "
+            "render(Bindings) -> "
+            "    arizona_template:target(arizona_html, {'div', [], [ "
+            "        arizona_template:stateless(fun drawer/1, #{content => "
+            "            arizona_template:target(arizona_html, "
+            "                [{'span', [], [arizona_template:get(x, Bindings)]}])}) "
+            "    ]}). "
+            "drawer(Bindings) -> "
+            "    arizona_template:target(arizona_html, "
+            "        {'aside', [], [arizona_template:get(content, Bindings)]}). "
+    ).
 
 %% Mirrors arizona_live:compute_changed/2 for unit tests.
 compute_changed(OldBindings, NewBindings) ->

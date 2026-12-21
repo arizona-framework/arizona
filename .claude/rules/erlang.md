@@ -723,7 +723,12 @@ A hoisted **template constructor** also compiles and tracks:
 slot is spliced back and compiled -- a `?html`/`?json`/`?terminal` constructor
 additionally gets track touches for the literal keys read inside it (a nested
 template's inner reads are otherwise isolated from the slot bracket), so the slot
-re-renders when they change. A hoisted `?html` used as a whole `?each` callback
+re-renders when they change. The same constructor written inline anywhere inside a
+slot's expression -- a `?stateless` prop (`#{content => ?html([..., ?get(x)])}`), a
+call argument, a direct child -- and an `?each` handed on as a prop or call
+argument get touches for their literal keys too (a read of a fun head's or generator's own variable, an
+az-nodiff template's reads and a computed key are not touched; read a computed key
+in the slot itself). A hoisted `?html` used as a whole `?each` callback
 body (`fun(_I) -> Row end`) keeps the per-item element path and its `single_root`
 flag.
 
@@ -752,13 +757,15 @@ them under `export_all`) or `on_load`; a helper inlined at every call is not, an
 left alone.
 
 The invariant behind all of this: a slot tracks only the reads performed **inside
-its own closure**. The transform arranges that for a `?get` reaching the slot through
-a bare variable (it inlines a fresh read into the closure). It cannot when the value
-is bound through a non-bare-var pattern or derived by intermediate computation --
-`#{side := Side} = f(?get(k))` compiles the slot to `fun() -> Side end`, which reads
-nothing. That slot never updates, and nothing says so: the view re-renders and its
-sibling slots move, so it looks like a diff bug. When a slot's value is computed
-rather than read, put the read inside the slot (`f(?get(k))`).
+its own closure**. (A nested template's literal reads are the exception the
+transform makes for you, above.) The transform arranges that for a `?get` reaching
+the slot through a bare variable (it inlines a fresh read into the closure). It
+cannot when the value is bound through a non-bare-var pattern or derived by
+intermediate computation -- `#{side := Side} = f(?get(k))` compiles the slot to
+`fun() -> Side end`, which reads nothing. That slot never updates, and nothing says
+so: the view re-renders and its sibling slots move, so it looks like a diff bug.
+When a slot's value is computed rather than read, put the read inside the slot
+(`f(?get(k))`).
 
 Exceptions that stay un-tracked (slot frozen after SSR): a binding destructured
 in the head (`render(#{foo := Foo})`) or through any non-bare-var pattern

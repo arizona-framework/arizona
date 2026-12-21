@@ -619,6 +619,28 @@ and nothing says so -- the view re-renders normally and its sibling slots move, 
 reads as a diff bug rather than a missing dependency. When the slot's value is
 *computed* rather than read, put the read in the slot itself (`f(?get(k))`).
 
+A nested template is the exception the transform makes to that invariant, beside the
+guard and pattern touches below. A `?html`/`?json`/`?terminal` anywhere inside a
+slot's expression -- a `?stateless` prop (`?stateless(fun drawer/1, #{content =>
+?html([... ?get(x) ...])})`), a call argument -- compiles to a template whose reads
+run in that template's closures, not the slot's. `branch_track_touches/1` gives the
+slot a `track/1` touch for each key read inside it that names no variable, so the slot
+re-runs when one changes, as it does for the same template hoisted into a variable
+(`prepare_inline_rhs/2`); a nested target written directly as a content child, and an
+`?each` handed on as a value (a prop, a call argument other than `?raw` -- even one a
+helper hands back as the slot's content, which then over-tracks while hidden), are
+covered the same way. Not touched: any other `?each` (directly in the slot, in a
+branch, under a `?raw` or through a variable), whose items render inside the slot's
+bracket already; a read inside an az-nodiff template (it renders once); a read whose
+map is a variable a fun head or a comprehension generator binds (an `?each` item, a
+`fun(Bindings) -> ... end` prop reading its own argument), along with the touches the
+transform injected for such a read; and a computed key (`?get(<<"k_", F/binary>>)`),
+since the touch is prepended to the slot where `F` may not be bound -- read it in the
+slot itself. Touches can over-track: a change that leaves the nested template's output
+unchanged ships no op, but a `?stateful` child in the slot still gets
+`handle_update/3`. A `?get_lazy` fallback read inside a nested template is touched
+whether or not the fallback is taken, as for a hoisted constructor.
+
 **Reads that do not inline** (left captured, slot stays static): a binding
 destructured in the function head (`render(#{foo := Foo})`) or through any
 non-bare-var pattern (`{ok, V} = ?get(...)`) -- a pattern match is an untracked
