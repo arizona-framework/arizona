@@ -154,6 +154,9 @@ the client reloads it after a jittered delay.
 %% Records
 %% --------------------------------------------------------------------
 
+%% Browsers stop following a 3xx chain at about 20 (Chromium and Firefox both).
+-define(MAX_HALT_REDIRECTS, 20).
+
 -record(socket, {
     pid :: pid() | undefined,
     view_id :: binary() | undefined,
@@ -206,6 +209,12 @@ the client reloads it after a jittered delay.
     %% against the announced fingerprints. `undefined` once flushed (or when
     %% the connection never deferred).
     pending_resync = undefined :: undefined | reference(),
+    %% Halt-redirects answered in a row with no page rendered between them
+    %% (`halt_navigate/3`). Two gates redirecting to each other would otherwise
+    %% bounce navigate frames forever with no page load; past
+    %% `?MAX_HALT_REDIRECTS` the requested path is loaded over HTTP, where the
+    %% browser follows the same 3xx chain and stops it as it stops any loop.
+    halt_redirects = 0 :: non_neg_integer(),
     %% A deferred resync's mount call failed with the live process exiting under
     %% it. The frame was dropped so the exit closes in order behind the process's
     %% last pushes (crash_close/4); a crash exit then means the page on screen
@@ -957,7 +966,9 @@ replace_view(H, Bindings1, OnMount, #socket{pid = Pid, view_id = OldVId} = Socke
     %% behind the barrier, so after this replace.
     {PendOps, PendEffects, Socket1} = drain_pending_pushes(Socket),
     ok = log_dropped_effects(PendEffects),
-    Socket2 = (note_az([H], Observed, Socket1))#socket{view_id = NewVId, handler = H},
+    Socket2 = (note_az([H], Observed, Socket1))#socket{
+        view_id = NewVId, handler = H, halt_redirects = 0
+    },
     encode_reply(PendOps ++ replace_ops(OldVId, PageHTML), [], Socket2).
 
 %% Same root handler: keep the view, deliver the route's static bindings threaded
@@ -997,7 +1008,9 @@ do_patch(H, RouteOpts, NewReq0, Requested, Socket0) ->
 
 patch_view(Pid, ViewId, Bindings1, Socket) ->
     {ok, Ops, Effects, Observed} = arizona_live:patch(Pid, Bindings1),
-    reply_after_pending(flatten_ops(ViewId, Ops), Effects, Observed, Socket).
+    reply_after_pending(
+        flatten_ops(ViewId, Ops), Effects, Observed, Socket#socket{halt_redirects = 0}
+    ).
 
 %% Middleware halt during WS navigate -- there is no HTTP response channel
 %% mid-session, so we translate an `arizona_req:redirect/2` halt into an
@@ -1021,15 +1034,25 @@ patch_view(Pid, ViewId, Bindings1, Socket) ->
 %% the client as an effect: the replayed 3xx is one no browser follows. Both are
 %% full loads like any other, so a flash still pending for this navigation is
 %% replayed or dropped loudly.
+%%
+%% Redirects answered in a row with no page rendered between them are counted:
+%% gates redirecting to each other would bounce frames forever, so past
+%% `?MAX_HALT_REDIRECTS` the requested path is loaded over HTTP, where the browser
+%% follows the chain and stops it as it stops any redirect loop.
 halt_navigate(Requested, HaltReq, Socket) ->
     case arizona_req:halted_redirect(HaltReq) of
         {_Status, Location} ->
             case arizona_req:location_kind(Location) of
+                local when Socket#socket.halt_redirects >= ?MAX_HALT_REDIRECTS ->
+                    full_load(Requested, Socket);
                 local ->
+                    N = Socket#socket.halt_redirects,
                     encode_reply(
                         [],
                         [arizona_effect:navigate(Location, #{replace => true})],
-                        stash_halt_flash(Requested, Location, HaltReq, Socket)
+                        stash_halt_flash(
+                            Requested, Location, HaltReq, Socket#socket{halt_redirects = N + 1}
+                        )
                     );
                 _ExternalOrUnsafe ->
                     full_load(Requested, Socket)
