@@ -2636,8 +2636,10 @@ setHost({
     ready: () => _connected,
     // Raised inside the page-swap window, on the page being replaced: an epoch no
     // page has, so nothing raised there (a debounced event, a fetch's response)
-    // lands on the new one.
-    epoch: () => (_navRefs.size > 0 || _navAwaitResync ? -1 : _navEpoch),
+    // lands on the new one. Not while an outage awaits its resync: the user may
+    // have come back to the page on screen, dropping the lost navigate, and a
+    // navigate sent again after the resync bumps the epoch anyway.
+    epoch: () => (_navRefs.size > 0 ? -1 : _navEpoch),
     sendEvent,
     awaitsReply: (url) => navRoute(pageUrl(url)) === 'server',
     // An 'any' transition armed inside the page-swap window waits for an event

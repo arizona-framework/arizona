@@ -361,6 +361,20 @@ describe('a fetch response whose page was replaced', () => {
         await respond(effects([[JS_PUSH_EVENT, 'logged_in', {}]]));
         expect(events()).toEqual([['page', 'logged_in', {}]]);
     });
+    it('applies on the page on screen when the user came back to it during an outage', async () => {
+        // A navigate cut by an outage awaits the resync; coming back to the page on
+        // screen drops it, so that page is never replaced and its fetch applies.
+        await connected();
+        mock.frame(null);
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        mock.close(1006);
+        mod.applyEffects([[JS_NAVIGATE, '/a', {}]]);
+        submit();
+        mock.open(true);
+        mock.frame([[OP_REPLACE, 'page', A]], null, true);
+        await respond(effects([[JS_ADD_CLASS, '.banner', 'w']]));
+        expect(banner()).toBe('banner w');
+    });
 });
 
 // A replace puts the new page on screen between the old page's hooks going and the
