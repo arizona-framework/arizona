@@ -636,10 +636,21 @@ map is a variable a fun head or a comprehension generator binds (an `?each` item
 `fun(Bindings) -> ... end` prop reading its own argument), along with the touches the
 transform injected for such a read; and a computed key (`?get(<<"k_", F/binary>>)`),
 since the touch is prepended to the slot where `F` may not be bound -- read it in the
-slot itself. Touches can over-track: a change that leaves the nested template's output
-unchanged ships no op, but a `?stateful` child in the slot still gets
-`handle_update/3`. A `?get_lazy` fallback read inside a nested template is touched
-whether or not the fallback is taken, as for a hoisted constructor.
+slot itself. The same rules hold for a template hoisted into a variable, except that
+its computed key is touched when every variable it names is bound where the template
+is (the clause head or the body), and for a conditional element branch, whose computed
+keys are kept unless a generator or fun head inside the slot binds one of their
+variables (such a key is not touched, so it does not update). A computed key naming a
+variable bound inside a hoisted definition is not touched either. In a branch, one
+naming a variable any other pattern inside the slot binds -- the branch's own clause
+pattern (`F -> {p, [], [?get(<<"k_", F/binary>>)]}`), a match, a `case` inside a fun
+-- does not compile, since such a pattern may instead test a variable bound outside:
+bind the key before the slot. Touches can over-track: a change that leaves the nested
+template's output unchanged ships no op, but a `?stateful` child in the slot still
+gets `handle_update/3`. A `?get_lazy` fallback read inside a nested template is
+touched whether or not the fallback is taken, as for a hoisted constructor. Still
+untracked: an `?each` that reaches a prop through a variable (`try ?each(...) of X ->
+?stateless(F, #{c => X}) ...`), under a `?raw`, or inside a tuple or record there.
 
 **Reads that do not inline** (left captured, slot stays static): a binding
 destructured in the function head (`render(#{foo := Foo})`) or through any
