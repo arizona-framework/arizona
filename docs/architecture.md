@@ -2466,8 +2466,10 @@ navigates keep it open until the last reply, and a frame carrying no navigate's 
 an old-page push carrying a navigate effect ahead of the reply, or the `OP_REPLACE` of a patch the
 server degraded to a replace, answers something else. A dropped event is logged by name. A `patch`
 does not arm the window: it usually keeps the view, and the client cannot know ahead that the
-server will degrade a cross-handler patch to a replace, so that case keeps the window. The native
-clients (Android/iOS) do not gate yet.
+server will degrade a cross-handler patch to a replace, so that case keeps the window. A debounced
+or throttled event the old page raised (before the navigate or inside its window, or before a patch
+the server degraded to a replace) is dropped when it fires after the new page is on screen. The
+native clients (Android/iOS) do not gate yet.
 
 **Reconnecting to the page on screen.** A reconnect always dials the page the DOM holds, never the
 address bar: the resync is an `OP_REPLACE` of that view, by its id, so dialing a page the DOM does

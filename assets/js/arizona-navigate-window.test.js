@@ -301,6 +301,52 @@ describe('navigate page-swap window', () => {
         expect(events()).toEqual([]);
     });
 
+    // The old DOM stays live inside the window, so an event can still be raised
+    // there; its debounce firing after the swap must not reach the new root.
+    it('a debounced send raised inside the window is dropped after the swap', async () => {
+        vi.useFakeTimers();
+        await connected();
+        document.body.innerHTML =
+            '<main id="page" az-view><input id="inp" az-change=\'[[0,"typed"]]\' az-debounce="200" /></main>';
+        navigate('/next');
+        /** @type {HTMLElement} */ (document.getElementById('inp')).dispatchEvent(
+            new Event('change', { bubbles: true }),
+        );
+        replace();
+        vi.advanceTimersByTime(300);
+        expect(events()).toEqual([]);
+    });
+
+    // A patch arms no window, but the server may degrade it to a replace: that puts
+    // a new page on screen, which the old page's debounced event must not reach.
+    it('a debounced send raised before a patch the server degraded to a replace is dropped after it', async () => {
+        vi.useFakeTimers();
+        await connected();
+        document.body.innerHTML =
+            '<main id="page" az-view><input id="inp" az-change=\'[[0,"typed"]]\' az-debounce="200" /></main>';
+        /** @type {HTMLElement} */ (document.getElementById('inp')).dispatchEvent(
+            new Event('change', { bubbles: true }),
+        );
+        mod.applyEffects([[JS_PATCH, '/other', {}]]);
+        mock.answer([[OP_REPLACE, 'page', NEW_PAGE]]);
+        vi.advanceTimersByTime(300);
+        expect(events()).toEqual([]);
+    });
+
+    it('a debounced send raised before a patch kept in place goes out', async () => {
+        vi.useFakeTimers();
+        await connected();
+        document.body.innerHTML =
+            '<main id="page" az-view><input id="inp" az-change=\'[[0,"typed"]]\' az-debounce="200" /></main>';
+        /** @type {HTMLElement} */ (document.getElementById('inp')).dispatchEvent(
+            new Event('change', { bubbles: true }),
+        );
+        mod.applyEffects([[JS_PATCH, '/start?tab=2', {}]]);
+        mock.answer([[OP_TEXT, 'page:0', 'x']]);
+        vi.advanceTimersByTime(300);
+        expect(events()).toEqual([['page', 'typed', { value: '' }]]);
+    });
+
     it('a dropped event is reported by name, not silently', async () => {
         await connected();
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
