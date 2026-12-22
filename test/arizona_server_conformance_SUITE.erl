@@ -47,6 +47,7 @@ internal state.
 -export([first_declared_route_wins/1]).
 -export([wildcard_matches_zero_and_many_segments/1]).
 -export([fully_shadowed_route_fails_to_start/1]).
+-export([bad_on_event_fails_to_start/1]).
 -export([duplicate_start_keeps_the_running_listener/1]).
 -export([capability_routes_are_served_or_refused/1]).
 %% Assets
@@ -99,6 +100,8 @@ internal state.
 -export([ws_navigate_to_non_live_path_is_a_full_navigate/1]).
 -export([ws_patch_same_handler_diffs_in_place/1]).
 -export([ws_patch_other_handler_replaces/1]).
+-export([ws_events_run_the_route_on_event_hooks/1]).
+-export([ws_navigate_and_patch_replace_the_on_event_hooks/1]).
 -export([ws_navigate_into_redirecting_gate_replaces_history/1]).
 -export([ws_disconnect_ends_every_subscribed_page/1]).
 -export([ws_disconnect_from_an_event_answers_it_first/1]).
@@ -196,6 +199,7 @@ groups() ->
                 first_declared_route_wins,
                 wildcard_matches_zero_and_many_segments,
                 fully_shadowed_route_fails_to_start,
+                bad_on_event_fails_to_start,
                 duplicate_start_keeps_the_running_listener,
                 capability_routes_are_served_or_refused
             ]},
@@ -258,6 +262,8 @@ groups() ->
                 ws_navigate_to_non_live_path_is_a_full_navigate,
                 ws_patch_same_handler_diffs_in_place,
                 ws_patch_other_handler_replaces,
+                ws_events_run_the_route_on_event_hooks,
+                ws_navigate_and_patch_replace_the_on_event_hooks,
                 ws_navigate_into_redirecting_gate_replaces_history,
                 ws_disconnect_ends_every_subscribed_page,
                 ws_disconnect_from_an_event_answers_it_first
@@ -520,6 +526,10 @@ main_routes(AssetDir) ->
         {live, ~"/pv/about", arizona_patch_view, #{bindings => #{section => ~"about"}}},
         {live, ~"/pv/other", arizona_root_counter, #{}},
         {live, ~"/ends", arizona_disconnectable, #{on_mount => [fun join_ends/1]}},
+        %% One handler, so a patch between them stays in place.
+        {live, ~"/gated/a", arizona_gated_page, gate_opts(~"a")},
+        {live, ~"/gated/b", arizona_gated_page, gate_opts(~"b")},
+        {live, ~"/gated/open", arizona_gated_page, #{}},
         %% Transforms
         {get, ~"/etag_api", arizona_transform_probe_controller, #{
             middlewares => [arizona_middleware:etag()]
@@ -565,6 +575,18 @@ join_ends(Bindings) ->
         false ->
             Bindings
     end.
+
+%% A middleware naming `Name` in the bindings, and a hook refusing every event
+%% with an effect that carries the name it was handed.
+gate_opts(Name) ->
+    #{
+        middlewares => [fun(Req, B) -> {cont, Req, B#{gate => Name}} end],
+        on_event => [
+            fun(_Event, #{gate := Gate}) ->
+                {halt, [arizona_js:dispatch_event(~"refused", #{~"by" => Gate})]}
+            end
+        ]
+    }.
 
 %% Big enough to clear a compressor's minimum-size threshold (roadrunner's is
 %% 860 bytes), so compression is observable on the wire.
@@ -755,6 +777,33 @@ fully_shadowed_route_fails_to_start(Config) ->
         {raised, _, _} ->
             ok
     end.
+
+%% A gate the adapter would not run must not start: hooks of no known shape, and
+%% hooks on a route kind that has no events.
+bad_on_event_fails_to_start(Config) ->
+    Driver = ?config(driver, Config),
+    Hooks = [{arizona_event_gate, check_admin}],
+    [
+        ?assertEqual(
+            refused,
+            try
+                {ok, _Port} = arizona_conformance_driver:start(
+                    Driver, conformance_bad_on_event, [Route], #{}
+                ),
+                ok = arizona_conformance_driver:stop(Driver, conformance_bad_on_event),
+                {accepted, Route}
+            catch
+                error:{bad_on_event, _} -> refused;
+                error:{on_event_not_live, _, _} -> refused
+            end
+        )
+     || Route <- [
+            {live, ~"/p", arizona_crashable, #{on_event => hd(Hooks)}},
+            {post, ~"/p", arizona_state_echo_controller, #{on_event => Hooks}},
+            {asset, ~"/p", {dir, "."}, #{on_event => Hooks}},
+            {ws, ~"/p", #{on_event => Hooks}}
+        ]
+    ].
 
 %% An `mcp` or `reload` route is served by an adapter that has the kind and
 %% refused at start, naming it, by one that does not -- never accepted and then
@@ -1236,6 +1285,35 @@ ws_patch_other_handler_replaces(Config) ->
     {text, Resp} = arizona_wire_client:ws_recv(Sock),
     ?assertMatch(#{~"o" := [[?OP_REPLACE, _, _]]}, json:decode(Resp)),
     ok = arizona_wire_client:ws_close(Sock).
+
+%% `on_event` is part of what a route renders with (`resolve_route/3`): an
+%% adapter that drops it leaves the page's events unchecked.
+ws_events_run_the_route_on_event_hooks(Config) ->
+    Sock = live_socket(Config, ~"/gated/a"),
+    ?assertEqual(~"a", refused_by(Sock, ~"gated")),
+    ?assertEqual(~"a", refused_by(Sock, ~"gated_child")),
+    ok = arizona_wire_client:ws_close(Sock).
+
+ws_navigate_and_patch_replace_the_on_event_hooks(Config) ->
+    Sock = live_socket(Config, ~"/gated/open"),
+    ?assertEqual(nobody, refused_by(Sock, ~"gated")),
+    ok = navigate(Sock, ~"navigate", ~"/gated/a"),
+    {text, Replaced} = arizona_wire_client:ws_recv(Sock),
+    ?assertMatch(#{~"o" := [[?OP_REPLACE, _, _]]}, json:decode(Replaced)),
+    ?assertEqual(~"a", refused_by(Sock, ~"gated")),
+    %% Nothing on the page depends on the route, so the patch sends no frame.
+    ok = navigate(Sock, ~"patch", ~"/gated/b"),
+    ?assertEqual(~"b", refused_by(Sock, ~"gated")),
+    ok = arizona_wire_client:ws_close(Sock).
+
+%% The gate that refused an event on `ViewId`, or `nobody`.
+refused_by(Sock, ViewId) ->
+    ok = arizona_wire_client:ws_send_json(Sock, [ViewId, ~"bump", #{}, 7]),
+    {text, Frame} = arizona_wire_client:ws_recv(Sock),
+    case json:decode(Frame) of
+        #{~"r" := 7, ~"e" := [[?EFFECT_DISPATCH_EVENT, ~"refused", #{~"by" := Gate}]]} -> Gate;
+        #{~"r" := 7, ~"o" := [_ | _]} -> nobody
+    end.
 
 %% The client already pushed the gated URL; a redirect must replace that
 %% history entry, not stack on it.
