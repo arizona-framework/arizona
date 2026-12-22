@@ -4,10 +4,12 @@ import { embedAttrs } from './test-proofs.js';
 
 // jsdom's own wrapper-to-impl map: a test cannot make a trusted event through the
 // DOM API (dispatchEvent always clears `isTrusted`), so it dispatches the impl.
-// This reaches into jsdom internals (`lib/generated/idl/utils.js`'s
-// `implForWrapper`, the impl's `isTrusted` and `_dispatch`), as of the jsdom 31.0.0
+// This reaches into jsdom internals (`lib/generated/idl/webidl2js-api.js`'s
+// `implForWrapper`, the impl's `isTrusted` and `_dispatch`), as of the jsdom 31.3.0
 // the lockfile pins: a jsdom upgrade may move them.
-const { implForWrapper } = createRequire(import.meta.url)('jsdom/lib/generated/idl/utils.js');
+const { implForWrapper } = createRequire(import.meta.url)(
+    'jsdom/lib/generated/idl/webidl2js-api.js',
+);
 
 /**
  * A person's input on `target`: a trusted event, as only the browser makes.
