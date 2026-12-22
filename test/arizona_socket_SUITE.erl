@@ -80,6 +80,7 @@
 -export([flash_consumed_by_gated_route_is_spent/1]).
 -export([navigate_halt_redirect_replaces_history_entry/1]).
 -export([navigate_halt_redirect_loop_loads_full_page/1]).
+-export([navigate_halt_redirect_count_ends_at_full_load/1]).
 -export([navigate_halt_redirect_off_origin_replays_gated_path/1]).
 -export([full_load_replaces_history_entry/1]).
 -export([crash_after_resync_mount_closes_crash/1]).
@@ -175,6 +176,7 @@ all() ->
         navigate_halt_without_redirect_loads_full_page,
         navigate_halt_redirect_replaces_history_entry,
         navigate_halt_redirect_loop_loads_full_page,
+        navigate_halt_redirect_count_ends_at_full_load,
         navigate_halt_redirect_off_origin_replays_gated_path,
         full_load_replaces_history_entry,
         crash_after_resync_mount_closes_crash,
@@ -1864,6 +1866,36 @@ navigate_halt_redirect_loop_loads_full_page(Config) when is_list(Config) ->
     ?assertMatch([[?EFFECT_NAVIGATE, ~"/b", #{~"replace" := true}]], effects(PatchHalt)),
     {SpaHops3, _, _, _} = Follow(~"/b", 1, Socket7),
     ?assertEqual(20, SpaHops3).
+
+navigate_halt_redirect_count_ends_at_full_load(Config) when is_list(Config) ->
+    %% The loop's full load ends its chain. A load the user cancels (a
+    %% `beforeunload` prompt) or the failsafe holds leaves this socket on the page,
+    %% and a later navigation through an ordinary gate is an SPA redirect again,
+    %% not a 21st hop forced to a full load.
+    To = fun(Target) -> [fun(R, _B) -> {halt, arizona_req:redirect(R, Target)} end] end,
+    Req = arizona_req_test_adapter:new(#{
+        routes => #{
+            ~"/a" => {arizona_root_counter, #{middlewares => To(~"/b")}},
+            ~"/b" => {arizona_root_counter, #{middlewares => To(~"/a")}},
+            ~"/admin" => {arizona_root_counter, #{middlewares => To(~"/ok")}},
+            ~"/ok" => {arizona_root_counter, #{}}
+        }
+    }),
+    {reply, _, Socket0} = arizona_socket:init(arizona_crashable, #{}, Req, #{}),
+    Follow = fun Follow(Path, N, S) ->
+        {reply, Frame, S1} = arizona_socket:handle_in(navigate_frame(Path), S),
+        case effects(Frame) of
+            [[?EFFECT_NAVIGATE, _, #{~"full" := true}]] -> S1;
+            [[?EFFECT_NAVIGATE, Next, _]] when N < 100 -> Follow(Next, N + 1, S1)
+        end
+    end,
+    Socket1 = Follow(~"/a", 0, Socket0),
+    {reply, Frame, _} = arizona_socket:handle_in(navigate_frame(~"/admin"), Socket1),
+    ?assertMatch(
+        [[?EFFECT_NAVIGATE, ~"/ok", #{~"replace" := true} = Opts]] when
+            not is_map_key(~"full", Opts),
+        effects(Frame)
+    ).
 
 navigate_halt_redirect_off_origin_replays_gated_path(Config) when is_list(Config) ->
     %% A gate redirecting to an identity provider: the client cannot SPA-navigate
