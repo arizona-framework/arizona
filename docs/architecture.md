@@ -2298,7 +2298,8 @@ gets a new id (`clear_session/1` then `put_session/3`), the page holds the old o
   is refused, and its next `navigate` runs the middlewares on the old id, which sends a signed-in user
   to the login page. A `push_event` in that response is refused too, unless listed as safe; a safe
   event runs for anyone, a revoked session included, so its handler must be harmless.
-  The user's other tabs hold the old id too, until they are reloaded.
+  The user's other tabs hold the old id too, until they reload or reconnect: an event there is
+  refused and reloads the page, a `navigate` goes to the login page.
 - **Rotate in a controller, not in a middleware.** One that rotates after the id was bound leaves the
   hook an id that no longer exists, so every event is refused. One that rotates before the id is bound
   works at connect, but a `navigate` or `patch` commits no session, so after each of them the hook
