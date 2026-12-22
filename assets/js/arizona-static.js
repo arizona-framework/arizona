@@ -39,6 +39,7 @@ setHost({
     // Nothing to wait for: commands run whenever an event fires.
     ready: () => true,
     epoch: () => 0,
+    swapping: () => false,
     // Never sent, so no reply comes.
     sendEvent: (name) => {
         warnOnce(`[arizona] push_event "${name}" dropped: this page has no server`, name);

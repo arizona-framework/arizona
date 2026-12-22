@@ -743,12 +743,15 @@ const _navRefs = new Set();
 
 let _navAwaitResync = false;
 
-// The page epoch. Bumped per armed navigate, by every new page put on screen (a
+// The page epoch: the page on screen. Bumped by every new page put on screen (a
 // non-resync `OP_REPLACE`: a navigate's reply, or a patch the server degraded to a
 // replace -- `host.newPage`, between the old page's hooks going and the new page's
-// mounting) and by `disconnect()`, so what was raised before any of them -- a
-// debounced or throttled push_event, a fetch's response -- is dropped when it
-// lands later.
+// mounting) and by `disconnect()`, so what was raised before either -- a debounced
+// or throttled push_event, a fetch's response -- is dropped when it lands later.
+// Not by sending a navigate: one the server answers with a full load leaves the
+// page on screen, live, until the load unloads it -- or for good, when a
+// `beforeunload` prompt cancels it -- and what it raised applies meanwhile, as on
+// a page a plain full load leaves. While a navigate's reply is owed, `host.swapping()` says so.
 let _navEpoch = 0;
 
 /**
@@ -1439,10 +1442,7 @@ function sendNav(kind, path, qs, ref = nextRef(), own = null, href = location.hr
     }
     _pendingNav = null;
     _navOwed.set(ref, { kind, path, qs, href, own, acted });
-    if (kind === 'navigate') {
-        _navRefs.add(ref);
-        _navEpoch++;
-    }
+    if (kind === 'navigate') _navRefs.add(ref);
     if (
         own !== null &&
         own === _pendingTransition &&
@@ -2634,12 +2634,12 @@ export function connect(endpoint, params = {}) {
 setHost({
     watchInput: watchUserInput,
     ready: () => _connected,
-    // Raised inside the page-swap window, on the page being replaced: an epoch no
-    // page has, so nothing raised there (a debounced event, a fetch's response)
-    // lands on the new one. Not while an outage awaits its resync: the user may
-    // have come back to the page on screen, dropping the lost navigate, and a
-    // navigate sent again after the resync bumps the epoch anyway.
-    epoch: () => (_navRefs.size > 0 ? -1 : _navEpoch),
+    // The page on screen: it moves only when a new page goes there, so what was
+    // raised on a page a navigate's full-load answer left in place (held back,
+    // or cancelled) still lands on it.
+    epoch: () => _navEpoch,
+    // A navigate's reply is owed: whether it replaces the page is not known yet.
+    swapping: () => _navRefs.size > 0,
     sendEvent,
     awaitsReply: (url) => navRoute(pageUrl(url)) === 'server',
     // An 'any' transition armed inside the page-swap window waits for an event
