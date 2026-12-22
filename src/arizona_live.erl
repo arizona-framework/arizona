@@ -27,6 +27,8 @@ diff pipeline.
    return are dropped on the next navigate, so handlers control what
    persists by what they return. Stateful children's state (in `views`)
    is wiped.
+5. **Disconnect** -- `disconnect/2` ends the page from outside: its effects
+   ship, then the process stops and the socket closes `1000`.
 
 ## Process dictionary keys
 
@@ -80,6 +82,7 @@ fingerprints already shipped in the initial HTML.
 -export([mount_and_render/1]).
 -export([render_current/1]).
 -export([stop/1]).
+-export([disconnect/2]).
 -export([navigate/3]).
 -export([navigate/4]).
 -export([patch/2]).
@@ -118,6 +121,7 @@ fingerprints already shipped in the initial HTML.
     start_link/4,
     render_current/1,
     stop/1,
+    disconnect/2,
     send/2,
     send_after/3,
     navigate/3,
@@ -421,6 +425,57 @@ explicitly.
 -spec stop(Pid) -> ok when Pid :: pid().
 stop(Pid) ->
     gen_server:stop(Pid).
+
+-doc """
+Ends the page of the live process `Pid`: `Effects` go to the client, then the
+process stops with `{shutdown, disconnect}`, its `unmount/1` runs and the socket
+closes `1000`, which clients do not reconnect from.
+
+The framework subscribes no page for it: the app does, and revokes the access
+before it ends the pages, since only the route's middlewares keep a client from
+opening them again. "Ending live pages" in `docs/architecture.md` has the whole
+recipe, for a ban and for a logout. Two callers must not use it: the action that
+sets the user's own cookie (the load it starts cancels that response), and a mount
+hook ending other pages (a reload loop).
+
+It is a message, so it takes its turn:
+
+- What is queued ahead runs, a navigate in flight included, and what is queued
+  behind (events, navigates, patches, messages, another `disconnect/2`) does not.
+- From a handler, `disconnect(self(), Effects)` ends the page once the event is
+  answered, its ops and effects first.
+- A process that is gone is `ok`, and one on another node works the same.
+- A process that has not mounted yet (a reconnect still to resync) sends the
+  effects, to the page the client still shows, and stops without rendering one.
+
+`Effects` is a flat list, as a handler returns. Without a page load among them the
+page stays on screen, dead: it gets nothing more and can send nothing. `[]` does
+that, as does a load the user cancels (a `beforeunload` prompt).
+`arizona_js:navigate/2` with `#{full => true}` loads any URL in a browser; a
+`?json` client connects to it instead, so it must name a live route, and
+`arizona_js:reload/0` does nothing there.
+
+Effects the client cannot be sent raise here, in the caller: a payload JSON has no
+form for, a binary that is not UTF-8, or a `flash` opt (`flash_outside_live_effect`:
+the socket that would carry it is closing, so name the reason in the URL).
+
+`Pid` started without a transport has nobody to send `Effects` to and just stops.
+An `unmount/1` that raises is a crash like on any exit: the effects still go out
+first, but the socket closes `4500` and the client may reconnect, for the route's
+middlewares to refuse.
+""".
+-spec disconnect(Pid, Effects) -> ok when
+    Pid :: pid(),
+    Effects :: arizona_stateful:effects().
+disconnect(Pid, Effects) ->
+    %% Encoded here for its errors alone: raised in the socket, they would turn the
+    %% deliberate close into a crash the client reconnects from.
+    ok = lists:foreach(
+        fun({arizona_effect, _} = Effect) -> <<_/binary>> = arizona_effect:encode_json(Effect) end,
+        Effects
+    ),
+    Pid ! {arizona_live_disconnect, Effects},
+    ok.
 
 -doc """
 Dispatches a client event to a view. If `ViewId` matches a nested
@@ -766,6 +821,14 @@ handle_info({arizona_drain, _Deadline}, State) ->
     %% `{stop, Bindings, []}` `call_handle_drain/3` returns for a handler that
     %% does not export the callback.
     {stop, {shutdown, drain}, State};
+handle_info(
+    {arizona_live_disconnect, Effects}, #state{transport_pid = TPid, bindings = B} = State
+) ->
+    %% Pushed before the exit, so the transport forwards the effects ahead of the
+    %% close, and before unmount/1, which may raise. Not mounted yet (a deferred
+    %% reconnect resync), there may be no `id`: a push with no ops needs none.
+    push(TPid, maps:get(id, B, undefined), [], Effects),
+    {stop, {shutdown, disconnect}, State};
 handle_info(_Info, #state{snapshot = undefined} = State) ->
     {noreply, State};
 handle_info({arizona_view, ViewId, Msg}, #state{bindings = B0, views = V0} = State) ->

@@ -981,6 +981,252 @@ describe('a navigation and a crash', () => {
     });
 });
 
+// The server ends a page (`arizona_live:disconnect/2`): its effects, then a 1000.
+// A navigation still owed a reply is served by a load, as after any deliberate end,
+// unless the page is already loading another one.
+describe('a page ended while a navigation is owed', () => {
+    const JS_RELOAD = 15;
+    const FULL = { full: true };
+
+    beforeEach(() => sessionStorage.removeItem('arizona:nav-loads'));
+
+    /** @type {string[]} */
+    let started = [];
+
+    /** Records each load as it starts, in order; the address bar stays readable. */
+    function recordLoads() {
+        started = [];
+        const real = window.location;
+        vi.stubGlobal('location', {
+            reload: () => started.push(`reload ${real.pathname}`),
+            replace: (/** @type {string} */ u) => started.push(`replace ${u}`),
+            assign: (/** @type {string} */ u) => started.push(`assign ${u}`),
+            get origin() {
+                return real.origin;
+            },
+            get href() {
+                return real.href;
+            },
+            get pathname() {
+                return real.pathname;
+            },
+            get search() {
+                return real.search;
+            },
+            get hash() {
+                return real.hash;
+            },
+        });
+    }
+
+    const settle = async () => {
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
+
+    /** The disconnect's effects, then its close, each its own message. */
+    async function end(/** @type {Array<Array<*>>} */ effects) {
+        mock.frame(null, effects);
+        await settle();
+        mock.close(1000);
+        await settle();
+    }
+
+    async function owing() {
+        await connected();
+        recordLoads();
+        navigate('/next');
+    }
+
+    // A download or a 204 answers such a load without leaving the page.
+    it('loads the navigation issued after a load that left the page on screen', async () => {
+        await connected();
+        recordLoads();
+        mock.frame(null, [[JS_NAVIGATE, '/export.csv', FULL]]);
+        await settle();
+        navigate('/next');
+        await end([]);
+        expect(started).toEqual([
+            'assign http://localhost:3000/export.csv',
+            'replace http://localhost:3000/next',
+        ]);
+    });
+
+    it('loads the one pended after such a load too', async () => {
+        await connected();
+        recordLoads();
+        mock.frame(null, [[JS_NAVIGATE, '/export.csv', FULL]]);
+        await settle();
+        mock.close(1006);
+        navigate('/next');
+        mock.open(true);
+        await end([]);
+        expect(started).toEqual([
+            'assign http://localhost:3000/export.csv',
+            'replace http://localhost:3000/next',
+        ]);
+    });
+
+    it('loads the navigation after a transition that could not start', async () => {
+        const start = vi.fn(() => {
+            throw new TypeError('refused');
+        });
+        document.startViewTransition = start;
+        try {
+            await owing();
+            await end([[JS_TRANSITION, {}, [14, 'Bye']]]);
+            expect(start).toHaveBeenCalledTimes(1);
+            expect(started).toEqual(['replace http://localhost:3000/next']);
+        } finally {
+            delete document.startViewTransition;
+        }
+    });
+
+    it('loads what the effects asked for, not the navigation', async () => {
+        await owing();
+        await end([[JS_NAVIGATE, '/bye', FULL]]);
+        expect(started).toEqual(['assign http://localhost:3000/bye']);
+    });
+
+    it('counts a reload', async () => {
+        await owing();
+        await end([[JS_RELOAD]]);
+        expect(started).toEqual(['reload /next']);
+    });
+
+    it('counts a load its history entry is replaced by', async () => {
+        await owing();
+        await end([[JS_NAVIGATE, '/bye', { full: true, replace: true }]]);
+        expect(started).toEqual(['replace http://localhost:3000/bye']);
+    });
+
+    it('loads the page of an SPA navigate among the effects, once', async () => {
+        await owing();
+        await end([[JS_NAVIGATE, '/bye']]);
+        expect(started).toEqual(['replace http://localhost:3000/bye']);
+    });
+
+    for (const [name, effects] of /** @type {Array<[string, Array<Array<*>>]>} */ ([
+        ['no effect', []],
+        ['an effect that loads nothing', [[14, 'Bye']]],
+        ['a refused URL', [[JS_NAVIGATE, 'javascript:alert(1)', FULL]]],
+        ['a full navigate to a fragment, which only scrolls', [[JS_NAVIGATE, '/next#top', FULL]]],
+    ])) {
+        it(`with ${name} loads the navigation's page, as before`, async () => {
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            await owing();
+            if (effects.length > 0) mock.frame(null, effects);
+            await settle();
+            started = started.filter((l) => !l.includes('#top'));
+            mock.close(1000);
+            await settle();
+            expect(started).toEqual(['replace http://localhost:3000/next']);
+        });
+    }
+
+    it('waits for a load inside a view transition, which starts after the close', async () => {
+        /** @type {Array<() => void>} */
+        const updates = [];
+        /** @type {any} */ (document).startViewTransition = (/** @type {() => void} */ fn) => {
+            updates.push(fn);
+        };
+        try {
+            await owing();
+            await end([[JS_TRANSITION, {}, [JS_NAVIGATE, '/bye', FULL]]]);
+            expect(started).toEqual([]);
+            updates[0]();
+            await settle();
+            expect(started).toEqual(['assign http://localhost:3000/bye']);
+        } finally {
+            delete (/** @type {any} */ (document).startViewTransition);
+        }
+    });
+
+    it('waits for a transition that loads nothing, then loads the navigation', async () => {
+        /** @type {Array<() => void>} */
+        const updates = [];
+        /** @type {any} */ (document).startViewTransition = (/** @type {() => void} */ fn) => {
+            updates.push(fn);
+        };
+        try {
+            await owing();
+            await end([[JS_TRANSITION, {}, [14, 'Bye']]]);
+            expect(started).toEqual([]);
+            updates[0]();
+            await settle();
+            expect(started).toEqual(['replace http://localhost:3000/next']);
+        } finally {
+            delete (/** @type {any} */ (document).startViewTransition);
+        }
+    });
+
+    it('waits for effects held behind the transition of an earlier frame', async () => {
+        /** @type {Array<() => void>} */
+        const updates = [];
+        /** @type {any} */ (document).startViewTransition = (/** @type {() => void} */ fn) => {
+            updates.push(fn);
+        };
+        try {
+            await connected();
+            recordLoads();
+            mod.applyEffects([[JS_TRANSITION, {}, [[JS_NAVIGATE, '/a', {}]]]]);
+            mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, mock.navs()[0][2]);
+            navigate('/next');
+            await end([[JS_NAVIGATE, '/bye', FULL]]);
+            expect(started).toEqual([]);
+            updates[0]();
+            await settle();
+            expect(started).toEqual(['assign http://localhost:3000/bye']);
+        } finally {
+            delete (/** @type {any} */ (document).startViewTransition);
+        }
+    });
+
+    it('runs on a reconnect ended before its resync, with a navigation pending', async () => {
+        await down();
+        navigate('/next');
+        recordLoads();
+        mock.open(true);
+        await end([[JS_NAVIGATE, '/bye', FULL]]);
+        expect(started).toEqual(['assign http://localhost:3000/bye']);
+        expect(mock.navs()).toEqual([]);
+    });
+
+    it('a load the user cancelled on a page that lived on does not count', async () => {
+        await connected();
+        recordLoads();
+        // Cancelled at a `beforeunload` prompt: the page stays, live, and moves on.
+        mock.frame(null, [[JS_NAVIGATE, '/away', FULL]]);
+        await settle();
+        navigate('/b');
+        mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, mock.navs().at(-1)[2]);
+        started = [];
+        navigate('/next');
+        mock.close(1000);
+        await settle();
+        expect(started).toEqual(['replace http://localhost:3000/next']);
+    });
+
+    it('sends the navigation once a bfcache restore brings the page back', async () => {
+        // The load left the page; its entry names /next, the DOM another page.
+        await owing();
+        await end([[JS_NAVIGATE, '/bye', FULL]]);
+        vi.unstubAllGlobals();
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        mock.open(true);
+        mock.resync();
+        expect(mock.navs().map((/** @type {Array<*>} */ m) => m[1].path)).toEqual([
+            '/next',
+            '/next',
+        ]);
+        // Restored, the page is no longer leaving.
+        recordLoads();
+        mock.close(1000);
+        await settle();
+        expect(started).toEqual(['replace http://localhost:3000/next']);
+    });
+});
+
 describe('a resync of a view the page does not hold', () => {
     it('loads the address bar URL instead of leaving the old page up', async () => {
         await connected();

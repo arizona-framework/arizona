@@ -1708,7 +1708,8 @@ Simplified gen_server wrapper:
 - `handle_info/2` -- gen_server callback for Erlang messages (`Pid ! Msg`, `erlang:send_after`,
   etc.). If handler exports `handle_info/2`, calls it, diffs, and pushes `{arizona_push, RootViewId,
   Ops, Effects}` to `transport_pid`. Pre-mount messages and handlers without `handle_info/2` are
-  silently dropped. Empty ops+effects are not pushed
+  silently dropped, except a drain, a `disconnect/2` and the transport's exit, which stop the
+  process. Empty ops+effects are not pushed
 - `navigate/3,4` -- `navigate(Pid, NewHandler, InitBindings [, OnMount])`. Tears the old page down
   in this order: **cancel timers first** (`cancel_pending_timers/0` erases the whole
   `$arizona_timers` registry, cancels every ref, then drains already-delivered
@@ -1736,6 +1737,11 @@ new handler omits from its mount return
 - `dev_info/1(Pid)` -- a live process's current view state for dev-time introspection (root
   handler/bindings plus each child view's), read via `sys:get_state/1` so a wedged view still
   answers and nothing is added to the process's own protocol. Backs the dev MCP's `view_state`.
+- `disconnect/2` -- `disconnect(Pid, Effects)` ends the page from outside: `Effects` are pushed, then
+  the process stops with `{shutdown, disconnect}` and the socket closes 1000. Effects that cannot be
+  encoded raise in the caller. Before the first mount (a deferred reconnect resync) the effects ship
+  too, to the page the client still shows, and no page is rendered. See
+  [Ending live pages](#ending-live-pages----arizona_livedisconnect2)
 - `apply_on_mount/2` -- folds the `on_mount` hook chain: `apply_on_mount(OnMount, Bindings)`.
   Each hook is `fun((Bindings) -> Bindings)` or `{Module, Function}`
 
@@ -1856,13 +1862,14 @@ lives here independent of the server.
   this socket navigates its live process: `arizona_live:navigate/3,4` are transport-facing (apps
   navigate through the `arizona_js:navigate`/`patch` effects)
 
-**Exit reason to close code** -- four cases, plus the mount-failure close, and the difference
+**Exit reason to close code** -- five cases, plus the mount-failure close, and the difference
 matters because the JS worker treats **any non-1000 code as reconnectable**:
 
 | Exit reason | Close code | Client behaviour |
 | ----------- | ---------- | ---------------- |
 | `{shutdown, drain}` | `?CLOSE_GOING_AWAY` (1001) | **Reconnects** -- the deliberate drain path (RFC 6455 §7.4 "going away"); the main thread preserves form state |
 | `normal` | 1000 | No reconnect |
+| `{shutdown, disconnect}` | 1000 | No reconnect -- `arizona_live:disconnect/2`, its effects shipped first (see [Ending live pages](#ending-live-pages----arizona_livedisconnect2)). An `unmount/1` that raises on the way out makes it a crash (4500) |
 | `shutdown` / `{shutdown, _}` (any other reason) | 1000 | No reconnect -- opt into the reconnect path by exiting `{shutdown, drain}` explicitly |
 | anything else, after the view mounted (a crash) | `?CLOSE_CRASH` (4500) | **Reconnects** with no page load: the worker's backoff reconnect remounts the page on screen in place, and the main thread restores typed form fields. A navigation the server could not complete was answered with the load of its page before the close; one still owed a reply is not one it failed, and goes out again once the page on screen is live (see "Reconnecting to the page on screen"). A crash within 10 s of the view's last mount (the main thread tells the worker: a first connect's frame, a reconnect's resync, a navigate's `OP_REPLACE`) does not reset the backoff, so a view that crashes right after every remount keeps backing off; the native clients apply the same rule from their `OP_REPLACE`. Crash remount is deliberately not attempted server-side |
 | a failure to mount the page on screen (its connect or a reconnect's resync) | `?CLOSE_MOUNT_FAILED` (4501) | **Reconnects**, and reloads the page after a random 5-10 s delay (the page may be stale, e.g. after a deploy); a mount that succeeds first cancels the reload. Consecutive reloads of one path are counted per tab, in one `sessionStorage` key holding `{path, count}` (a reload of another path starts over), so a failing path, which may carry a secret, never outlives the tab; only a successful mount removes it (`pagehide` and `disconnect()` just cancel the pending reload); from the 10th on the delay is 30 s, logged once per page load, and retrying never stops. Form fields saved on the close are lost by the reload, unless a reconnect mounts first and restores them. Never resets the backoff. A navigation never closes 4501 |
@@ -1936,9 +1943,10 @@ the process no longer alive -- gone before the call, or exited under it (a drain
 event, navigate, patch or resync frame is in flight). The frame is dropped and the close is left to
 the queued `'EXIT'`, which arrives behind every push the process sent before exiting -- so a
 drain's `handle_drain/2` effects still ship -- and then closes per the mapping above: 1001 for
-`{shutdown, drain}`, 1000 for a deliberate end, a logged 4500 for a crash (4501 when the failed
-call was a resync's mount). A failed call to a live process that is still alive has no exit to wait
-for and is a crash, as is a `noproc` from any other process a middleware or route adapter calls --
+`{shutdown, drain}`, 1000 for a deliberate end (a `disconnect/2`, whose effects ship the
+same way), a logged 4500 for a crash (4501 when the failed call was a resync's mount). A failed call
+to a live process that is still alive has no exit to wait for and is a crash, as is a `noproc` from
+any other process a middleware or route adapter calls --
 except under a navigate or patch frame, which is answered as above.
 
 **Return type** (`result()`): `{ok, Socket}` | `{reply, iodata(), Socket}` |
@@ -2068,6 +2076,139 @@ navigate frame.
 **Shipped implementation:** `arizona_roadrunner_req` exports the optional `resolve_route/3` and
 runs `roadrunner_router:match/3` against the compiled dispatch stored by
 `arizona_roadrunner_router`.
+
+## Ending live pages -- `arizona_live:disconnect/2`
+
+A route's middlewares run at connect, navigate and patch. A page that is already open keeps taking
+events and pushes after its user is banned or signs out, until it reconnects.
+`arizona_live:disconnect(Pid, Effects)` ends it from the server: `Effects` ship, the live process
+stops with `{shutdown, disconnect}` (its `unmount/1` runs) and the socket closes `1000`. It is a
+message the live process takes in turn, so what is queued ahead of it finishes and nothing queued
+behind it runs. The framework knows no users: the app subscribes its pages to channels of its own
+and ends each subscriber.
+
+The routes of a signed-in area carry the middleware that checks the login and the hook that
+subscribes the page:
+
+```erlang
+{live, ~"/members", members_page, #{
+    middlewares => [
+        {arizona_middleware, fetch_session}, {my_auth, no_store}, {my_auth, require_login}
+    ],
+    on_mount => [{my_auth, join_pages}]
+}}
+```
+
+```erlang
+%% Middleware. Without it, Back after a logout can show the page from the browser's
+%% cache, with no request for require_login/2 to refuse.
+no_store(Req, Bindings) ->
+    {cont, arizona_req:put_resp_header(Req, ~"cache-control", ~"no-store"), Bindings}.
+
+%% Middleware. The session cookie carries a login id; `my_logins` is the app's
+%% server-side record of the ones still valid.
+require_login(Req, #{session := #{~"login" := Login}} = Bindings) ->
+    case my_logins:user(Login) of
+        {ok, User} -> {cont, Req, Bindings#{auth => #{login => Login, user => User}}};
+        error -> {halt, arizona_req:redirect(Req, ~"/login")}
+    end;
+require_login(Req, _Bindings) ->
+    {halt, arizona_req:redirect(Req, ~"/login")}.
+
+%% on_mount hook. It runs for the page render too, whose process must not join.
+join_pages(#{auth := #{login := Login, user := User}} = Bindings) ->
+    case arizona_live:connected() of
+        true ->
+            ok = join({login_pages, Login}),
+            ok = join({user_pages, User}),
+            %% Checked after joining: a login revoked since the middleware ran.
+            {ok, User} = my_logins:user(Login),
+            Bindings;
+        false ->
+            Bindings
+    end.
+
+%% A navigate keeps the process, so it may be joined already.
+join(Channel) ->
+    case arizona_pubsub:subscribe(Channel, self()) of
+        ok -> ok;
+        {error, already_joined} -> ok
+    end.
+
+%% The ban: revoke first, then end the pages.
+ban(User) ->
+    ok = my_logins:revoke_user(User),
+    end_pages({user_pages, User}, ~"/login?reason=banned").
+
+end_login_pages(Login) ->
+    end_pages({login_pages, Login}, ~"/login").
+
+end_pages(Channel, Url) ->
+    Effects = [arizona_js:navigate(Url, #{full => true})],
+    lists:foreach(
+        fun(Pid) -> ok = arizona_live:disconnect(Pid, Effects) end,
+        arizona_pubsub:subscribers(Channel)
+    ).
+```
+
+- **Revoke first.** The disconnect ends the open pages; the middleware is what refuses the next one.
+- **Check again after joining.** A revocation between the middleware and the join reads a subscriber
+  list this page is not on yet. The failed match crashes the mount, so nothing of the page ships: a
+  connect or a reconnect closes `4501` and the browser reloads the page, a navigate is answered with
+  the load of its URL, and either way the middleware answers over HTTP. It is a view crash like any
+  other, so each refusal is logged as one. On several nodes a join takes a moment to reach the
+  others, so a page connecting to one node as another bans its user can still be missed; authorize
+  in the handler where that matters.
+- **Read a key only the middleware sets** (`auth` here), and return it from no view. A navigate
+  carries the old page's bindings into the hook, so a key a view also uses (`user`, on a page showing
+  somebody's profile) can subscribe the page to the wrong user.
+- **A patch skips `on_mount`.** Routes that share a handler must share the hook, or a patch from the
+  one without it reaches the other unsubscribed.
+- **Keep a record of the logins that are valid**, as `my_logins` above. A cookie cannot be revoked,
+  and in store mode deleting the session's entry is not enough: a request already under way that
+  writes the session puts the entry back as it is answered, login and all.
+- **A page with no open socket is not ended**: one in its reconnect backoff, or rendered and not
+  connected yet, when the ban lands. The middleware refuses its upgrade, so it stays on screen, dead,
+  until the user leaves it.
+- **Do not end other pages from a mount hook** ("one tab at a time"): each page that reloads ends the
+  others, which reload and end it, without end.
+- **Effects.** `arizona_js:navigate/2` with `#{full => true}` loads any URL in a browser. A `?json`
+  client connects to it instead, so there it must name a live route, and `arizona_js:reload/0` does
+  nothing. A page that loads nothing (no such effect, or a load the user cancels at a `beforeunload`
+  prompt) stays on screen, dead: it can send nothing and gets nothing more. A `flash` opt raises
+  `flash_outside_live_effect`, since the socket that would carry it is closing; name the reason in
+  the URL.
+
+### Logout
+
+**Never end a user's own pages from the action that sets their cookie.** The page that sent the
+request loads another one while its response is on the way, which cancels the response and the
+`Set-Cookie` it carries: a slow logout leaves the cookie in place, a slow login or password change
+loses the new one. End them once the browser has the response, from an event it raises, with a
+server-side timer for the page that closes before raising it:
+
+```erlang
+%% {post, ~"/logout", my_auth, #{action => logout, middlewares => [
+%%     {arizona_middleware, fetch_session}, {my_auth, require_login}]}}
+logout(Req, #{bindings := #{auth := #{login := Login}}}) ->
+    ok = my_logins:revoke(Login),
+    {ok, _TRef} = timer:apply_after(10_000, my_auth, end_login_pages, [Login]),
+    Reply = arizona_controller:reply_effects([arizona_js:push_event(~"logged_out")]),
+    {Reply, arizona_req:clear_session(Req)}.
+
+%% The view holding the logout form
+%% ({az_submit, arizona_js:fetch(~"/logout", #{method => post})}), whose mount/1 kept
+%% `login => Login`.
+handle_event(~"logged_out", _Payload, #{login := Login} = Bindings) ->
+    ok = my_auth:end_login_pages(Login),
+    {Bindings, #{}, []}.
+```
+
+The timer must outlast a slow response; when the event came first it finds no page left. An app that
+checks the login before each event must let `logged_out` through: the login is already revoked when
+it arrives, and the event is what ends its pages. A plain form POST has no effects to raise the
+event with, so there only the timer ends the pages. End the pages of the login
+(`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
 
 ## API -- `arizona_req.erl`
 
@@ -2590,8 +2731,10 @@ screen live drops it). Nothing clears the record (its entries expire). A load an
 issued after user input (a layout-crossing click, a wizard step whose handler redirects) is never
 counted or delayed.
 
-A `1000` (a deliberate end) is never reconnected: a pending navigation loads the address bar's
-URL, and a navigation issued after it loads its URL. After `disconnect()` nothing runs.
+A `1000` (a deliberate end) is never reconnected: a pending navigation loads the address bar's URL,
+and a navigation issued after it loads its URL. A page load an effect started since that navigation
+was issued, such as one among the effects of a `disconnect/2`, wins over it; one the app's own script
+starts (in a listener of a `dispatch_event`) does not. After `disconnect()` nothing runs.
 
 A reconnect attempt that never opens tells the client nothing about the page (a proxy restarting
 answers for the app, an upgrade middleware may fail once), so the worker keeps backing off and the

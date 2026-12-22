@@ -100,6 +100,8 @@ internal state.
 -export([ws_patch_same_handler_diffs_in_place/1]).
 -export([ws_patch_other_handler_replaces/1]).
 -export([ws_navigate_into_redirecting_gate_replaces_history/1]).
+-export([ws_disconnect_ends_every_subscribed_page/1]).
+-export([ws_disconnect_from_an_event_answers_it_first/1]).
 %% Transforms
 -export([etag_tags_and_revalidates/1]).
 -export([default_compress_gzips_a_big_live_page/1]).
@@ -144,6 +146,8 @@ internal state.
     {<<>>, ~"e"},
     {~"p", ~" "}
 ]).
+%% The channel the `/ends` pages join.
+-define(ENDS, arizona_conformance_ends).
 %% The registered name a held loop reports what it receives to.
 -define(LOOP_WATCHER, arizona_conformance_loop_watcher).
 
@@ -254,7 +258,9 @@ groups() ->
                 ws_navigate_to_non_live_path_is_a_full_navigate,
                 ws_patch_same_handler_diffs_in_place,
                 ws_patch_other_handler_replaces,
-                ws_navigate_into_redirecting_gate_replaces_history
+                ws_navigate_into_redirecting_gate_replaces_history,
+                ws_disconnect_ends_every_subscribed_page,
+                ws_disconnect_from_an_event_answers_it_first
             ]},
             {transforms, [], [
                 etag_tags_and_revalidates,
@@ -513,6 +519,7 @@ main_routes(AssetDir) ->
         }},
         {live, ~"/pv/about", arizona_patch_view, #{bindings => #{section => ~"about"}}},
         {live, ~"/pv/other", arizona_root_counter, #{}},
+        {live, ~"/ends", arizona_disconnectable, #{on_mount => [fun join_ends/1]}},
         %% Transforms
         {get, ~"/etag_api", arizona_transform_probe_controller, #{
             middlewares => [arizona_middleware:etag()]
@@ -547,6 +554,17 @@ main_routes(AssetDir) ->
         {live, ~"/json_page", arizona_json_counter_demo, #{}},
         {ws, ~"/ws", #{}}
     ].
+
+%% The subscribing hook an app writes to end its pages. It also runs for the page
+%% render, whose process must not join.
+join_ends(Bindings) ->
+    case arizona_live:connected() of
+        true ->
+            ok = arizona_pubsub:subscribe(?ENDS, self()),
+            Bindings;
+        false ->
+            Bindings
+    end.
 
 %% Big enough to clear a compressor's minimum-size threshold (roadrunner's is
 %% 860 bytes), so compression is observable on the wire.
@@ -1228,6 +1246,51 @@ ws_navigate_into_redirecting_gate_replaces_history(Config) ->
     Decoded = json:decode(Resp),
     ?assertMatch(#{~"e" := [[?EFFECT_NAVIGATE, ~"/login", #{~"replace" := true}]]}, Decoded),
     ?assertNot(is_map_key(~"o", Decoded)),
+    ok = arizona_wire_client:ws_close(Sock).
+
+%% Every page of the channel gets the effects, then a 1000 the client does not
+%% reconnect from; an event sent behind the disconnect is never answered.
+ws_disconnect_ends_every_subscribed_page(Config) ->
+    {200, _, _} = req(Config, ~"GET", ~"/ends", []),
+    Socks = [live_socket(Config, ~"/ends"), live_socket(Config, ~"/ends")],
+    Pids = arizona_pubsub:subscribers(?ENDS),
+    ?assertMatch([_, _], Pids),
+    [ok = sys:suspend(Pid) || Pid <- Pids],
+    [
+        ok = arizona_live:disconnect(Pid, [arizona_js:navigate(~"/bye", #{full => true})])
+     || Pid <- Pids
+    ],
+    [
+        ok = arizona_wire_client:ws_send_json(Sock, [~"disconnectable", ~"inc", #{}, 1])
+     || Sock <- Socks
+    ],
+    [ok = sys:resume(Pid) || Pid <- Pids],
+    [
+        begin
+            {text, Bye} = arizona_wire_client:ws_recv(Sock),
+            ?assertEqual(
+                #{~"e" => [[?EFFECT_NAVIGATE, ~"/bye", #{~"full" => true}]]}, json:decode(Bye)
+            ),
+            ?assertMatch({close, 1000, _}, arizona_wire_client:ws_recv(Sock)),
+            ok = arizona_wire_client:ws_close(Sock)
+        end
+     || Sock <- Socks
+    ],
+    ?assertEqual([], arizona_pubsub:subscribers(?ENDS)).
+
+%% A handler ending its own page: its reply (ref, ops and effects) comes first.
+ws_disconnect_from_an_event_answers_it_first(Config) ->
+    Sock = live_socket(Config, ~"/ends"),
+    ok = arizona_wire_client:ws_send_json(Sock, [~"disconnectable", ~"leave", #{}, 9]),
+    {text, Reply} = arizona_wire_client:ws_recv(Sock),
+    ?assertMatch(
+        #{~"r" := 9, ~"o" := [[?OP_TEXT, _, ~"1"]], ~"e" := [_]}, json:decode(Reply)
+    ),
+    {text, Bye} = arizona_wire_client:ws_recv(Sock),
+    ?assertEqual(
+        #{~"e" => [[?EFFECT_NAVIGATE, ~"/bye", #{~"full" => true}]]}, json:decode(Bye)
+    ),
+    ?assertMatch({close, 1000, _}, arizona_wire_client:ws_recv(Sock)),
     ok = arizona_wire_client:ws_close(Sock).
 
 %% --------------------------------------------------------------------

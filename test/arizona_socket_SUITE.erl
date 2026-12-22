@@ -55,6 +55,14 @@
 -export([patch_on_drained_live_process_closes_going_away/1]).
 -export([resync_timeout_on_drained_live_process_closes_going_away/1]).
 -export([drain_before_mount_closes_going_away/1]).
+-export([disconnect_effects_ship_before_close/1]).
+-export([disconnect_from_handler_answers_the_event_first/1]).
+-export([disconnect_queued_behind_a_navigate_lets_it_finish/1]).
+-export([navigation_behind_a_disconnect_never_runs/1]).
+-export([disconnect_during_deferred_resync_ships_only_the_effects/1]).
+-export([disconnect_under_resync_mount_closes_normal/1]).
+-export([disconnect_with_raising_unmount_closes_crash/1]).
+-export([mount_hook_refusal_during_deferred_resync_ships_no_page/1]).
 -export([push_emitted_after_reply_not_folded/1]).
 -export([child_push_scoped_to_emitting_view/1]).
 -export([foreign_caller_does_not_desync_drain/1]).
@@ -157,6 +165,14 @@ all() ->
         patch_on_drained_live_process_closes_going_away,
         resync_timeout_on_drained_live_process_closes_going_away,
         drain_before_mount_closes_going_away,
+        disconnect_effects_ship_before_close,
+        disconnect_from_handler_answers_the_event_first,
+        disconnect_queued_behind_a_navigate_lets_it_finish,
+        navigation_behind_a_disconnect_never_runs,
+        disconnect_during_deferred_resync_ships_only_the_effects,
+        disconnect_under_resync_mount_closes_normal,
+        disconnect_with_raising_unmount_closes_crash,
+        mount_hook_refusal_during_deferred_resync_ships_no_page,
         push_emitted_after_reply_not_folded,
         child_push_scoped_to_emitting_view,
         foreign_caller_does_not_desync_drain,
@@ -1243,6 +1259,158 @@ drain_before_mount_closes_going_away(Config) when is_list(Config) ->
     after 1000 ->
         error(drain_swallowed_before_mount)
     end.
+
+disconnect_effects_ship_before_close(Config) when is_list(Config) ->
+    %% An event behind the disconnect is dropped, not run: only the effects ship,
+    %% then a deliberate, unlogged end (1000).
+    Socket = disconnectable_socket(#{}),
+    ok = arizona_live:disconnect(arizona_socket:live_pid(Socket), bye_effects()),
+    {{[Bye], Close}, Logs} = error_logs(fun() ->
+        settle(
+            arizona_socket:handle_in(event_frame(~"disconnectable", ~"inc", 3), Socket), Socket
+        )
+    end),
+    ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+    ?assertMatch({close, 1000, <<>>, _}, Close),
+    ?assertEqual(0, Logs).
+
+disconnect_from_handler_answers_the_event_first(Config) when is_list(Config) ->
+    %% The handler's own message is behind the event being served, so its reply
+    %% goes out whole: the ref, the ops and the handler's effects.
+    Socket = disconnectable_socket(#{}),
+    {[Reply, Bye], Close} = settle(
+        arizona_socket:handle_in(event_frame(~"disconnectable", ~"leave", 7), Socket), Socket
+    ),
+    ?assertMatch(
+        #{
+            ~"r" := 7,
+            ~"o" := [[?OP_TEXT, _, ~"1"]],
+            ~"e" := [[?EFFECT_SET_TITLE, ~"Leaving"]]
+        },
+        decode(Reply)
+    ),
+    ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+    ?assertMatch({close, 1000, <<>>, _}, Close).
+
+disconnect_queued_behind_a_navigate_lets_it_finish(Config) when is_list(Config) ->
+    %% The navigate's call is queued first, so the new page mounts and ships before
+    %% the effects, which are the new page's: none is dropped as an old page's.
+    Socket = disconnectable_socket(#{}),
+    Pid = arizona_socket:live_pid(Socket),
+    ok = sys:suspend(Pid),
+    true = is_pid(
+        spawn_link(fun() ->
+            ok = await_queued(Pid, 1),
+            ok = arizona_live:disconnect(Pid, bye_effects()),
+            ok = sys:resume(Pid)
+        end)
+    ),
+    {[Page, Bye], Close} = settle(
+        arizona_socket:handle_in(navigate_frame(~"/rc", 4), Socket), Socket
+    ),
+    ?assertMatch(#{~"r" := 4, ~"o" := [[?OP_REPLACE, ~"disconnectable", _]]}, decode(Page)),
+    ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+    ?assertMatch({close, 1000, <<>>, _}, Close).
+
+navigation_behind_a_disconnect_never_runs(Config) when is_list(Config) ->
+    %% The process ends under the call: the frame is dropped unanswered (the close
+    %% fails its ref), not answered with the full load a failed navigation gets.
+    [
+        begin
+            Socket = disconnectable_socket(#{}),
+            Pid = arizona_socket:live_pid(Socket),
+            ok = sys:suspend(Pid),
+            ok = arizona_live:disconnect(Pid, bye_effects()),
+            true = is_pid(spawn_link(fun() -> resume_when_queued(Pid, 2) end)),
+            {[Bye], Close} = settle(arizona_socket:handle_in(Frame, Socket), Socket),
+            ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+            ?assertMatch({close, 1000, <<>>, _}, Close)
+        end
+     || Frame <- [navigate_frame(~"/rc", 5), patch_frame(~"/same", 6)]
+    ].
+
+disconnect_during_deferred_resync_ships_only_the_effects(Config) when is_list(Config) ->
+    %% The view of a deferred reconnect has not mounted, but the client shows the
+    %% page it had: it gets the effects, whatever frame would have flushed the
+    %% resync, and no page.
+    [
+        begin
+            Socket = disconnectable_socket(#{reconnect => true, fps_follow => true}),
+            Pid = arizona_socket:live_pid(Socket),
+            Ref = erlang:monitor(process, Pid),
+            ok = arizona_live:disconnect(Pid, bye_effects()),
+            ok = await_down(Ref, Pid),
+            {[Bye], Close} = settle(Settle(Socket), Socket),
+            ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+            ?assertMatch({close, 1000, <<>>, _}, Close)
+        end
+     || Settle <- [
+            fun(Socket) -> arizona_socket:handle_in(fps_frame(), Socket) end,
+            fun(Socket) ->
+                arizona_socket:handle_in(event_frame(~"disconnectable", ~"inc", 1), Socket)
+            end,
+            fun(Socket) -> arizona_socket:handle_info(arizona_resync_timeout, Socket) end,
+            fun(Socket) -> {ok, Socket} end
+        ]
+    ].
+
+disconnect_under_resync_mount_closes_normal(Config) when is_list(Config) ->
+    %% The resync's mount is already queued when the process ends: still a
+    %% deliberate end (1000), not a failed mount (4501), whose reload would
+    %% bring the page back.
+    Socket = disconnectable_socket(#{reconnect => true, fps_follow => true}),
+    Pid = arizona_socket:live_pid(Socket),
+    ok = sys:suspend(Pid),
+    ok = arizona_live:disconnect(Pid, bye_effects()),
+    %% The disconnect, the fingerprints and the mount.
+    true = is_pid(spawn_link(fun() -> resume_when_queued(Pid, 3) end)),
+    {{[Bye], Close}, Logs} = error_logs(fun() ->
+        settle(arizona_socket:handle_in(fps_frame(), Socket), Socket)
+    end),
+    ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+    ?assertMatch({close, 1000, <<>>, _}, Close),
+    ?assertEqual(0, Logs).
+
+disconnect_with_raising_unmount_closes_crash(Config) when is_list(Config) ->
+    %% A raising unmount/1 is a crash (4500) here as on every exit; the effects
+    %% still go out ahead of it.
+    Req = arizona_req_test_adapter:new(),
+    {reply, _, Socket} = arizona_socket:init(
+        arizona_unmount_raise_parent, #{notify => self()}, Req, #{}
+    ),
+    ok = arizona_live:disconnect(arizona_socket:live_pid(Socket), bye_effects()),
+    {[Bye], Close} = logged_error(fun() -> settle({ok, Socket}, Socket) end),
+    ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+    ?assertMatch({close, 4500, ~"server crash", _}, Close).
+
+mount_hook_refusal_during_deferred_resync_ships_no_page(Config) when is_list(Config) ->
+    %% The documented on_mount hook re-checks validity after it subscribes and
+    %% raises: the page never mounts, so nothing private ships and the 4501 has the
+    %% browser reload the page, whose middlewares refuse it.
+    Refuse = fun(_Bindings) -> error(revoked) end,
+    Socket = disconnectable_socket(#{
+        reconnect => true, fps_follow => true, on_mount => [Refuse]
+    }),
+    ?assertMatch(
+        {[], {close, 4501, ~"mount failed", _}},
+        logged_error(fun() -> settle(arizona_socket:handle_in(fps_frame(), Socket), Socket) end)
+    ).
+
+bye_effects() ->
+    [arizona_js:navigate(~"/bye", #{full => true})].
+
+%% `bye_effects/0`'s one effect, as the client receives it.
+bye_effect() ->
+    [?EFFECT_NAVIGATE, ~"/bye", #{~"full" => true}].
+
+disconnectable_socket(Opts) ->
+    Req = arizona_req_test_adapter:new(#{
+        routes => #{
+            ~"/rc" => {arizona_root_counter, #{}}, ~"/same" => {arizona_disconnectable, #{}}
+        }
+    }),
+    {reply, _, Socket} = arizona_socket:init(arizona_disconnectable, #{}, Req, Opts),
+    Socket.
 
 push_emitted_after_reply_not_folded(Config) when is_list(Config) ->
     %% The drain folds queued pushes in FRONT of a synchronous reply, which is
@@ -2625,6 +2793,9 @@ counter_socket() ->
     {reply, _, Socket} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
     Socket.
 
+fps_frame() ->
+    iolist_to_binary(json:encode([~"cached_fps", []])).
+
 inc_frame() ->
     iolist_to_binary(json:encode([null, ~"inc", #{}])).
 
@@ -2661,6 +2832,15 @@ terminate_when_queued(Pid, Reason) ->
         {message_queue_len, _} ->
             ok = timer:sleep(1),
             terminate_when_queued(Pid, Reason)
+    end.
+
+await_queued(Pid, N) ->
+    case erlang:process_info(Pid, message_queue_len) of
+        {message_queue_len, Len} when Len >= N ->
+            ok;
+        {message_queue_len, _} ->
+            ok = timer:sleep(1),
+            await_queued(Pid, N)
     end.
 
 resume_when_queued(Pid, N) ->

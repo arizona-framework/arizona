@@ -25,7 +25,12 @@ import { destroyAllHooks, mountHooks, notifyUpdated } from './arizona-hooks.js';
 import { setHost } from './arizona-host.js';
 import { applyOps, OP, opsMatchTransition, resolveEl } from './arizona-ops.js';
 import { _pendingScroll, applyScroll, setPendingScroll } from './arizona-scroll.js';
-import { parseTransitionAttr, runTransition, withTransitionAttr } from './arizona-transitions.js';
+import {
+    afterTransitions,
+    parseTransitionAttr,
+    runTransition,
+    withTransitionAttr,
+} from './arizona-transitions.js';
 import {
     formControls,
     isForm,
@@ -33,6 +38,8 @@ import {
     isSamePage,
     isWebUrl,
     loadPage,
+    pageLoading,
+    pageStayed,
     pageUrl,
     reloadPage,
     warnOnce,
@@ -348,6 +355,7 @@ let _shownHref = '';
  */
 function shownAgain() {
     _unloadingToOtherPage = false;
+    pageStayed();
 }
 
 /**
@@ -1404,6 +1412,9 @@ function dropOwedReplies() {
  */
 function sendNav(kind, path, qs, ref = nextRef(), own = null, href = location.href, acted = null) {
     _lastNavRef = ref;
+    // A load started before it no longer counts as under way: it may have been a
+    // download or a 204, which leave the page on screen and which nothing reports.
+    pageStayed();
     // A navigation issued outside a server frame after a person acted wins over a
     // load still waiting out the failsafe. Any other does not: answered with a load
     // in turn, that load takes the waiting one's place and deadline, so a loop keeps
@@ -1479,6 +1490,13 @@ function replayPendingNav() {
     if (p.scroll) setPendingScroll({ ...p.scroll, ref });
     if (p.transition) armPendingTransition(p.transition);
     sendNav(p.kind, p.path, p.qs, ref, p.transition, p.href, p.acted);
+}
+
+/** Serve the pending navigation, if any, by a load of the address bar's URL. */
+function loadPendingNav() {
+    if (_pendingNav === null) return;
+    _pendingNav = null;
+    leavePage(location.href, true, true);
 }
 
 /**
@@ -2413,15 +2431,21 @@ export function connect(endpoint, params = {}) {
                     // started after the navigation was pended failing without
                     // opening says none will carry it soon: either way it is
                     // served by loading the address bar's URL, as with no socket.
-                    if (
+                    if (code === WS_CLOSE_NORMAL) {
+                        // The effects the server ended the page with may load
+                        // another one, inside a transition once its callback runs.
+                        // That load wins: the navigation stays pending, for a
+                        // bfcache restore of this page to send.
+                        afterTransitions(() => {
+                            if (!_reconnectDue && !pageLoading()) loadPendingNav();
+                        });
+                    } else if (
+                        failedAttempt &&
                         _pendingNav !== null &&
-                        (code === WS_CLOSE_NORMAL ||
-                            (failedAttempt &&
-                                _dials > _pendingNav.dials &&
-                                (!_pendingNav.lost || _dialCapped)))
+                        _dials > _pendingNav.dials &&
+                        (!_pendingNav.lost || _dialCapped)
                     ) {
-                        _pendingNav = null;
-                        leavePage(location.href, true, true);
+                        loadPendingNav();
                     }
                     document.documentElement.classList.add('az-disconnected');
                     document.documentElement.classList.remove('az-connected');
@@ -2538,6 +2562,7 @@ export function connect(endpoint, params = {}) {
         () => {
             stampUnloadScroll();
             _unloadingToOtherPage = false;
+            pageStayed();
             // A queued keep_alive fetch must not wait for a settle the page may
             // never run.
             flushKeepAlive();
@@ -2598,6 +2623,7 @@ export function connect(endpoint, params = {}) {
         cancelNavLoad();
         setPendingScroll(null);
         _unloadingToOtherPage = false;
+        pageStayed();
         armPendingTransition(null);
         _heldFrames = null;
         _frameGen++;

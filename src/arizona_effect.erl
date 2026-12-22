@@ -364,7 +364,8 @@ flash_message(Op) ->
         "template, push an event whose handler returns the ~s; from a controller, "
         "set the flash with arizona_req:put_flash/3 on the request the action "
         "returns and navigate with #{full => true}, so the browser's next GET "
-        "carries the flash cookie",
+        "carries the flash cookie; for arizona_live:disconnect/2, whose socket is "
+        "closing, name the reason in the URL",
         [Op, Op]
     ).
 
