@@ -30,8 +30,9 @@ render(Bindings) ->
 
 -spec handle_event(az:event_name(), az:event_payload(), az:bindings()) ->
     az:handle_event_ret().
-handle_event(~"bump", _Payload, Bindings) ->
-    {Bindings#{count => maps:get(count, Bindings) + 1}, #{}, []};
+handle_event(~"bump", Payload, Bindings) ->
+    Effects = maps:get(effects, Payload, []),
+    {Bindings#{count => maps:get(count, Bindings) + 1}, #{}, Effects};
 handle_event(~"become", #{~"user" := User}, Bindings) ->
     {Bindings#{user => User}, #{}, []};
 handle_event(~"tell", #{notify := Pid}, Bindings) ->

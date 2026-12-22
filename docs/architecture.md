@@ -2223,17 +2223,33 @@ Middlewares run at connect, navigate and patch, never on an ordinary event. A li
 or a child's, whoever calls `handle_event/4`:
 
 ```erlang
-Hook(#{view_id := ViewId, handler := Handler, event := Event, payload := Payload}, Bindings) ->
-    cont | {halt, Effects}
+Hook(
+    #{
+        view_id := ViewId,
+        handler := Handler,
+        event := Event,
+        payload := Payload,
+        bindings := ViewBindings
+    },
+    Bindings
+) ->
+    cont | {cont, Effects} | {halt, Effects}
 ```
 
 - **What a hook is handed.** `Bindings` are the ones the route's middlewares produced at the last
   connect, navigate or patch. The live process keeps them in its own state beside the hooks, apart
-  from every view's bindings: `mount/1` may omit a key and a handler may overwrite one, so a hook
-  reading the view's bindings could be told who is acting by the view it guards. A route without
-  hooks keeps no copy, and its events pay one pattern match.
+  from every view's bindings: `mount/1` may omit a key and a handler may overwrite one, so a hook that
+  took the user from the view's bindings could be told who is acting by the view it guards. A route
+  without hooks keeps no copy, and its events pay one pattern match.
+- **The view's bindings** are in the event, the target's own (the root's or the child's) as the event
+  arrives, for a decision that is about the page: refuse an edit while `#{locked := true}`. A hook
+  only reads them. It runs for every view of the page, so changing state stays with each view's
+  `handle_event/3`.
 - **Order.** The target view is resolved first: an id that names no view is dropped with its warning
   and runs no hook. Hooks then run in list order, and the first `{halt, Effects}` stops them.
+- **Going on with effects.** `{cont, Effects}` allows the event as `cont` does. The effects of all the
+  hooks, in list order, come ahead of the handler's own in the reply. They go with an event that
+  runs: when a later hook halts, only the halt's effects ship.
 - **A halt** runs no handler, changes no state and ships no op. `Effects` are the event's reply, and
   its reply ref is answered with or without them, so a client's pending state (`az-busy`, a
   server-owned control) settles as after any reply. A denied submit was sent, so an `az-form-reset`

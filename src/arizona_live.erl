@@ -67,9 +67,13 @@ check_event(_Event, #{session_id := Id, user_id := UserId}) ->
   (`t:event/0`) and the bindings the route's middlewares produced at the last
   connect, navigate or patch, never the view's own. They are as old as that
   navigation, so look up by id whatever may have changed since.
-- Hooks run in list order. `cont` goes on to the next one, then to the handler.
-  The first `{halt, Effects}` stops there: the handler never runs, no state
-  changes, and `Effects` are the event's reply. The page itself goes on, its
+- The event holds the target view's own `bindings` too, to read: a hook cannot
+  change them. Never decide who is acting from those, since a view may overwrite
+  any of its keys.
+- Hooks run in list order. `cont` goes on to the next one, then to the handler;
+  `{cont, Effects}` does too, and its effects ship ahead of the handler's. The
+  first `{halt, Effects}` stops there: the handler never runs, no state changes,
+  and those `Effects` alone are the event's reply. The page itself goes on, its
   pushes and its `handle_info/2` included.
 - A hook that raises, or returns anything else, ends the live process, so the
   handler does not run either.
@@ -210,14 +214,16 @@ fingerprints already shipped in the initial HTML.
 -nominal on_mount() :: [on_mount_hook()].
 
 %% The event an `on_event` hook is asked about: the view it targets, the root or
-%% a child, and that view's handler.
+%% a child, that view's handler, and its bindings as the event arrives.
 -nominal event() :: #{
     view_id := binary(),
     handler := module(),
     event := arizona_stateful:event_name(),
-    payload := arizona_stateful:event_payload()
+    payload := arizona_stateful:event_payload(),
+    bindings := arizona_template:bindings()
 }.
--nominal on_event_result() :: cont | {halt, arizona_stateful:effects()}.
+-nominal on_event_result() ::
+    cont | {cont, arizona_stateful:effects()} | {halt, arizona_stateful:effects()}.
 -nominal on_event_hook() ::
     fun((event(), arizona_template:bindings()) -> on_event_result()) | {module(), atom()}.
 -nominal on_event() :: [on_event_hook()].
@@ -564,7 +570,7 @@ handler. Returns `{ok, Ops, Effects, Observed}`.
 
 The route's `on_event` hooks run first, once the target view is known. When one
 halts, the handler does not run and the reply is `{ok, [], Effects, Observed}`,
-the effects the hook's.
+the effects the hook's. The effects of hooks that go on come ahead of the handler's.
 """.
 -spec handle_event(Pid, ViewId, Event, Payload) -> {ok, Ops, Effects, Observed} when
     Pid :: pid(),
@@ -803,16 +809,16 @@ handle_call(
 ) ->
     ok = push_barrier(From, State),
     case V0 of
-        #{ViewId := #{handler := H}} ->
-            case run_on_event(ViewId, H, Event, Payload, State) of
-                cont -> handle_child_event(ViewId, Event, Payload, From, State);
+        #{ViewId := #{handler := H, bindings := B}} ->
+            case run_on_event(ViewId, H, Event, Payload, B, State) of
+                {cont, Effects} -> handle_child_event(ViewId, Event, Payload, Effects, From, State);
                 {halt, Effects} -> halt_event(Effects, State)
             end;
         #{} ->
             case maps:get(id, B0) of
                 ViewId ->
-                    case run_on_event(ViewId, RootH, Event, Payload, State) of
-                        cont -> handle_root_event(Event, Payload, State);
+                    case run_on_event(ViewId, RootH, Event, Payload, B0, State) of
+                        {cont, Effects} -> handle_root_event(Event, Payload, Effects, State);
                         {halt, Effects} -> halt_event(Effects, State)
                     end;
                 RootId ->
@@ -1022,9 +1028,9 @@ format_error({unknown_view, ViewId, Msg}, [{_M, _F, [_, _B, V0], _Info} | _]) ->
 format_error({bad_on_event_return, Hook, Value}, _ST) ->
     #{
         general => io_lib:format(
-            "on_event hook ~0tp returned ~0tp; it must return cont or "
-            "{halt, Effects}, with Effects a list. The event's handler did not "
-            "run.",
+            "on_event hook ~0tp returned ~0tp; it must return cont, {cont, Effects} "
+            "or {halt, Effects}, with Effects a list. The event's handler did "
+            "not run.",
             [Hook, Value]
         )
     }.
@@ -1203,21 +1209,28 @@ do_mount(H, B0, V0, OnMount) ->
 event_gate([], _Bindings) -> none;
 event_gate(OnEvent, Bindings) -> {OnEvent, Bindings}.
 
-%% The hooks see the bindings the route's middlewares produced, never the view's:
-%% a view can drop or overwrite any key of its own.
-run_on_event(_ViewId, _H, _Event, _Payload, #state{on_event = none}) ->
-    cont;
-run_on_event(ViewId, H, Event, Payload, #state{on_event = {Hooks, Bindings}}) ->
-    run_on_event_hooks(
-        Hooks, #{view_id => ViewId, handler => H, event => Event, payload => Payload}, Bindings
-    ).
+%% The second argument is what the route's middlewares produced. The view's own bindings
+%% are apart from it, in the event: a view can drop or overwrite any key of its own.
+run_on_event(_ViewId, _H, _Event, _Payload, _ViewBindings, #state{on_event = none}) ->
+    {cont, []};
+run_on_event(ViewId, H, Event, Payload, ViewBindings, #state{on_event = {Hooks, Bindings}}) ->
+    EventMap = #{
+        view_id => ViewId,
+        handler => H,
+        event => Event,
+        payload => Payload,
+        bindings => ViewBindings
+    },
+    run_on_event_hooks(Hooks, EventMap, Bindings, []).
 
-run_on_event_hooks([], _Event, _Bindings) ->
-    cont;
-run_on_event_hooks([Hook | Rest], Event, Bindings) ->
+run_on_event_hooks([], _Event, _Bindings, Acc) ->
+    {cont, Acc};
+run_on_event_hooks([Hook | Rest], Event, Bindings, Acc) ->
     case call_on_event(Hook, Event, Bindings) of
         cont ->
-            run_on_event_hooks(Rest, Event, Bindings);
+            run_on_event_hooks(Rest, Event, Bindings, Acc);
+        {cont, Effects} when is_list(Effects) ->
+            run_on_event_hooks(Rest, Event, Bindings, Acc ++ Effects);
         {halt, Effects} when is_list(Effects) ->
             {halt, Effects};
         Other ->
@@ -1232,23 +1245,23 @@ call_on_event(Fun, Event, Bindings) -> Fun(Event, Bindings).
 halt_event(Effects, State) ->
     {reply, {ok, [], Effects, arizona_event_attrs:drain()}, State}.
 
-handle_root_event(Event, Payload, #state{handler = H, bindings = B0} = State) ->
+handle_root_event(Event, Payload, HookEffects, #state{handler = H, bindings = B0} = State) ->
     {B1, Resets, Effects} = arizona_stateful:call_handle_event(H, Event, Payload, B0),
     {Ops1, Snap1, V1, B3, Fps1, NewState, Effects1} = process_root_change(
         handle_event, H, B1, Resets, Effects, State
     ),
-    {reply, {ok, Ops1, Effects1, arizona_event_attrs:drain()}, NewState#state{
+    {reply, {ok, Ops1, HookEffects ++ Effects1, arizona_event_attrs:drain()}, NewState#state{
         bindings = B3, snapshot = Snap1, views = V1, sent_fps = Fps1
     }}.
 
-handle_child_event(ViewId, Event, Payload, From, #state{views = V0} = State) ->
+handle_child_event(ViewId, Event, Payload, HookEffects, From, #state{views = V0} = State) ->
     #{ViewId := #{handler := H, bindings := B0} = View} = V0,
     {B1, Resets, Effects} = arizona_stateful:call_handle_event(H, Event, Payload, B0),
     {Ops1, V1, Fps1, Effects1} = process_child_change(
         handle_event, H, B1, Resets, Effects, ViewId, View, State
     ),
     NewState = mark_pending_refresh(ViewId, From, State#state{views = V1, sent_fps = Fps1}),
-    {reply, {ok, Ops1, Effects1, arizona_event_attrs:drain()}, NewState}.
+    {reply, {ok, Ops1, HookEffects ++ Effects1, arizona_event_attrs:drain()}, NewState}.
 
 handle_root_info(Info, #state{handler = H, bindings = B0, transport_pid = TPid} = State) ->
     case arizona_stateful:call_handle_info(H, Info, B0) of

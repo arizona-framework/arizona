@@ -20,6 +20,9 @@ A route's `on_event` hooks: in the live process, through `arizona_socket`
 -export([cont_runs_the_handler/1]).
 -export([halt_stops_the_handler_and_returns_its_effects/1]).
 -export([hooks_run_in_order_until_the_first_halt/1]).
+-export([cont_effects_ship_ahead_of_the_handlers/1]).
+-export([halt_drops_the_effects_of_earlier_hooks/1]).
+-export([hook_reads_the_bindings_of_the_target_view/1]).
 -export([hook_sees_the_event_and_the_middleware_bindings/1]).
 -export([module_function_hook_runs/1]).
 -export([unknown_view_id_runs_no_hook/1]).
@@ -59,6 +62,9 @@ groups() ->
             cont_runs_the_handler,
             halt_stops_the_handler_and_returns_its_effects,
             hooks_run_in_order_until_the_first_halt,
+            cont_effects_ship_ahead_of_the_handlers,
+            halt_drops_the_effects_of_earlier_hooks,
+            hook_reads_the_bindings_of_the_target_view,
             hook_sees_the_event_and_the_middleware_bindings,
             module_function_hook_runs,
             unknown_view_id_runs_no_hook,
@@ -189,6 +195,59 @@ hooks_run_in_order_until_the_first_halt(Config) when is_list(Config) ->
     ?assertMatch({ok, [], [Second], _}, tell(Pid, ~"gated")),
     ?assertEqual([first, second], hooks_run()).
 
+cont_effects_ship_ahead_of_the_handlers(Config) when is_list(Config) ->
+    First = arizona_js:set_title(~"first"),
+    Second = arizona_js:set_title(~"second"),
+    Handler = arizona_js:set_title(~"handler"),
+    Pid = page([
+        fun(_Event, _Bindings) -> {cont, [First]} end,
+        fun(_Event, _Bindings) -> cont end,
+        fun(_Event, _Bindings) -> {cont, [Second]} end
+    ]),
+    [
+        ?assertMatch(
+            {ok, [[?OP_TEXT, _, ~"1"]], [First, Second, Handler], _},
+            arizona_live:handle_event(Pid, ViewId, ~"bump", #{effects => [Handler]})
+        )
+     || ViewId <- [~"gated", ~"gated_child"]
+    ].
+
+%% They go with an event that runs, and this one does not.
+halt_drops_the_effects_of_earlier_hooks(Config) when is_list(Config) ->
+    Denied = arizona_js:set_title(~"denied"),
+    Pid = page([
+        fun(_Event, _Bindings) -> {cont, [arizona_js:set_title(~"saving")]} end,
+        fun(_Event, _Bindings) -> {halt, [Denied]} end
+    ]),
+    [
+        ?assertMatch({ok, [], [Denied], _}, tell(Pid, ViewId))
+     || ViewId <- [~"gated", ~"gated_child"]
+    ],
+    ?assertEqual([], handlers_run()).
+
+%% As they are when the event arrives: the first `bump` is let through, the second is
+%% refused by the count it left, and each view by its own.
+hook_reads_the_bindings_of_the_target_view(Config) when is_list(Config) ->
+    Full = arizona_js:set_title(~"full"),
+    Pid = page([
+        fun
+            (#{bindings := #{count := 1}}, _Bindings) -> {halt, [Full]};
+            (#{bindings := #{count := 0}}, _Bindings) -> cont
+        end
+    ]),
+    [
+        begin
+            ?assertMatch(
+                {ok, [[?OP_TEXT, _, ~"1"]], [], _},
+                arizona_live:handle_event(Pid, ViewId, ~"bump", #{})
+            ),
+            ?assertMatch(
+                {ok, [], [Full], _}, arizona_live:handle_event(Pid, ViewId, ~"bump", #{})
+            )
+        end
+     || ViewId <- [~"gated", ~"gated_child"]
+    ].
+
 %% The second argument is what the middlewares produced, whatever the view did
 %% with it: a handler overwriting the same key changes nothing a hook sees.
 hook_sees_the_event_and_the_middleware_bindings(Config) when is_list(Config) ->
@@ -214,7 +273,8 @@ hook_sees_the_event_and_the_middleware_bindings(Config) when is_list(Config) ->
                     view_id => ~"gated",
                     handler => arizona_gated_page,
                     event => ~"become",
-                    payload => Become
+                    payload => Become,
+                    bindings => #{id => ~"gated", user => ~"ada", count => 0}
                 },
                 Initial
             },
@@ -223,7 +283,8 @@ hook_sees_the_event_and_the_middleware_bindings(Config) when is_list(Config) ->
                     view_id => ~"gated",
                     handler => arizona_gated_page,
                     event => ~"bump",
-                    payload => #{}
+                    payload => #{},
+                    bindings => #{id => ~"gated", user => ~"root", count => 0}
                 },
                 Initial
             },
@@ -232,7 +293,8 @@ hook_sees_the_event_and_the_middleware_bindings(Config) when is_list(Config) ->
                     view_id => ~"gated_child",
                     handler => arizona_gated_child,
                     event => ~"bump",
-                    payload => #{~"n" => 1}
+                    payload => #{~"n" => 1},
+                    bindings => #{id => ~"gated_child", count => 0}
                 },
                 Initial
             }
@@ -283,7 +345,15 @@ other_return_never_runs_the_handler(Config) when is_list(Config) ->
             ),
             ?assertEqual([], handlers_run())
         end
-     || Bad <- [ok, true, halt, {halt, arizona_js:reload()}, {cont, #{}}],
+     || Bad <- [
+            ok,
+            true,
+            halt,
+            {halt, arizona_js:reload()},
+            {cont, arizona_js:reload()},
+            {cont, #{}},
+            {cont, #{}, #{}, []}
+        ],
         ViewId <- [~"gated", ~"gated_child"]
     ].
 
@@ -299,7 +369,9 @@ bad_return_error_names_hook_and_value(Config) when is_list(Config) ->
     ?assertMatch({bad_on_event_return, {maps, merge}, _}, Reason),
     Message = iolist_to_binary(erl_error:format_exception(error, Reason, Stacktrace)),
     ?assertMatch({match, _}, re:run(Message, ~"on_event hook \\{maps,merge\\} returned")),
-    ?assertMatch({match, _}, re:run(Message, ~"must return cont or \\{halt, Effects\\}")).
+    ?assertMatch(
+        {match, _}, re:run(Message, ~"must return cont, \\{cont, Effects\\} or \\{halt, Effects\\}")
+    ).
 
 hooks_do_not_run_for_info_messages(Config) when is_list(Config) ->
     {ok, Pid} = arizona_live:start_link(arizona_gated_page, #{}, self(), [], #{
