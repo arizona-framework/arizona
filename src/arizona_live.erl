@@ -56,10 +56,10 @@ require_user(Req0, Bindings) ->
 
 check_event(#{event := ~"toggle_help"}, _Bindings) ->
     cont;
-check_event(_Event, #{session_id := Id}) ->
+check_event(_Event, #{session_id := Id, user_id := UserId}) ->
     case arizona_session_store_ets:get(Id) of
-        {ok, _Session} -> cont;
-        _GoneOrUnreadable -> {halt, [arizona_js:reload()]}
+        {ok, #{~"user_id" := UserId}} -> cont;
+        _GoneChangedOrUnreadable -> {halt, [arizona_js:reload()]}
     end.
 ```
 
@@ -74,25 +74,11 @@ check_event(_Event, #{session_id := Id}) ->
 - A hook that raises, or returns anything else, ends the live process, so the
   handler does not run either.
 - Write a hook as above, checked unless listed as safe, so an event added later is
-  checked. List as safe an event raised after the session was rotated or revoked
-  (a `push_event` in the response of the `fetch` that did it): the old id is what
-  the hook looks up.
-- Halt with `arizona_js:reload/0` only when the route's own middlewares refuse too.
-  If they still let the user in, a page that raises an event as it mounts reloads
-  in a tight loop. For a role check behind a login middleware, use
-  `arizona_js:navigate(~"/", #{full => true})` or an effect that loads nothing.
-- Never halt with an effect that raises an event the hooks refuse:
-  `{halt, [arizona_js:push_event(~"denied")]}` loops without bound unless `denied`
-  is listed as safe. `arizona_js:dispatch_event/2` raises none.
-- A `?json` client skips `reload/0`: halt with `arizona_js:navigate/2`, `full`, to a
-  live route the user may open.
-- A cookie-only session has nothing to look up: keep a record of your own on the
-  server and bind its id.
-- A misspelled option key is ignored, as for any route option, and a
-  `{Module, Function}` naming nothing raises at the first event.
+  checked, and check all that the middleware demands.
 
-"Event hooks" in `docs/architecture.md` has the rest: navigations, reconnects and
-what a halt does not cover.
+Read "Event hooks" in `docs/architecture.md` before writing one. It says which
+effects of a halt loop, what to halt with on a `?json` page, and what to do when the
+session gets a new id or lives in the cookie alone.
 
 ## Process dictionary keys
 

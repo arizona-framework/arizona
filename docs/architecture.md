@@ -2274,10 +2274,10 @@ require_user(Req0, Bindings) ->
 
 check_event(#{event := ~"toggle_help"}, _Bindings) ->
     cont;
-check_event(_Event, #{session_id := Id}) ->
+check_event(_Event, #{session_id := Id, user_id := UserId}) ->
     case arizona_session_store_ets:get(Id) of
-        {ok, _Session} -> cont;
-        _GoneOrUnreadable -> {halt, [arizona_js:reload()]}
+        {ok, #{~"user_id" := UserId}} -> cont;
+        _GoneChangedOrUnreadable -> {halt, [arizona_js:reload()]}
     end.
 ```
 
@@ -2285,10 +2285,21 @@ It needs a server-side record of the session: here the `session_store` env, set 
 `arizona_session_store_ets`. With a cookie-only session there is nothing to look up
 (`arizona_req:session_id/1` is `undefined`), so keep a record of your own and bind its id instead.
 
+Check all that the middleware demands, not only that the session exists: `clear_session/1` deletes
+it, but a sign-out by `arizona_req:delete_session/2` leaves it without its user, and a sign-in that
+does not clear it first changes the user in place. The store's keys are binaries.
+
 The bindings are as old as the last navigation and the socket never sees a cookie the browser gets
-later, so look up by id whatever may have changed, and refuse when the lookup fails. An event raised
-after the session was rotated or revoked (a `push_event` in the response of the `fetch` that did it)
-is still checked against the old id: list it as safe, or it is refused.
+later, so look up by id whatever may have changed, and refuse when the lookup fails. When the session
+gets a new id (`clear_session/1` then `put_session/3`), the page holds the old one:
+
+- **Answer the `fetch` that rotated it with `arizona_js:reload/0`.** Otherwise the page's next event
+  is refused, and its next `navigate` runs the middlewares on the old id, which sends a signed-in user
+  to the login page. A `push_event` in that response is refused too, unless listed as safe; a safe
+  event runs for anyone, a revoked session included, so its handler must be harmless.
+- **Rotate in a controller, not in a middleware.** One that rotates after the id was bound leaves the
+  hook an id that no longer exists, so every event is refused. One that rotates before it does so
+  after each `navigate` and `patch`, which commit no session.
 
 **Choosing the effects of a halt:**
 
@@ -2297,7 +2308,7 @@ is still checked against the old id: list it as safe, or it is refused.
   signed-out one. When they still let the user in, the same page comes back, and one that raises an
   event as it mounts reloads in a tight loop.
 - **Any other refusal needs another effect.** For a role check behind a login middleware, leave for
-  a page the user may see, or load nothing:
+  a page this hook does not guard (loading one it does loops the same way), or load nothing:
 
   ```erlang
   check_admin(_Event, #{user_id := UserId}) ->

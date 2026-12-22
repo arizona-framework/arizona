@@ -486,13 +486,13 @@ resolves against the URL the response came from (after redirects), as an HTTP 3x
 cookie changes, so a fetch that changes *who* the user is (login/logout) must
 `arizona_js:reload/0` (or do a real navigation) for the socket to pick up the new
 session -- `push_event`/`navigate` would re-render over the stale one. Rotating the
-cookie for the *same* identity (e.g. password change) needs no reload unless
-something still looks up the old session id, which the socket keeps: an `on_event`
-hook that does refuses the page's next event, so list the one the response pushes as
-safe (see "Event hooks" in `m:arizona_live`). A reload covers this page only: the
-user's other open pages keep the old identity until they reconnect.
-`arizona_live:disconnect/2` ends those, but never call it from the action answering
-this fetch: this page would load another one and lose the response and its cookie.
+cookie for the *same* identity (e.g. password change) needs no reload with a cookie
+session. With a `session_store` it does: the socket keeps the old session id, whose
+entry is gone, so a navigate or an `on_event` hook finds nobody signed in.
+A reload covers this page only: the user's other open pages keep the old identity
+until they reconnect. `arizona_live:disconnect/2` ends those, but never call it from
+the action answering this fetch: this page would load another one and lose the
+response and its cookie.
 
 `Opts`:
 

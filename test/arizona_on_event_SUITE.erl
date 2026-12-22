@@ -42,6 +42,8 @@ A route's `on_event` hooks: in the live process, through `arizona_socket`
 %% Real servers
 -export([revoked_role_blocks_the_next_event/1]).
 -export([deleted_session_blocks_the_next_event/1]).
+-export([signed_out_session_blocks_the_next_event/1]).
+-export([session_of_another_user_blocks_the_next_event/1]).
 -export([expired_session_blocks_the_next_event/1]).
 -export([failing_session_store_blocks_the_next_event/1]).
 
@@ -85,6 +87,8 @@ real_server_cases() ->
     [
         revoked_role_blocks_the_next_event,
         deleted_session_blocks_the_next_event,
+        signed_out_session_blocks_the_next_event,
+        session_of_another_user_blocks_the_next_event,
         expired_session_blocks_the_next_event,
         failing_session_store_blocks_the_next_event
     ].
@@ -472,6 +476,20 @@ revoked_role_blocks_the_next_event(Config) ->
 deleted_session_blocks_the_next_event(Config) ->
     {Sock, Id} = signed_in_page(Config),
     ok = arizona_session_store_ets:delete(Id),
+    ?assertEqual({[[?EFFECT_RELOAD]], [[?EFFECT_RELOAD]]}, refused(Sock)),
+    ok = arizona_wire_client:ws_close(Sock).
+
+%% Signed out by dropping the user alone: the session stays, and the middleware refuses it.
+signed_out_session_blocks_the_next_event(Config) ->
+    session_replaced_by(#{~"cart" => 1}, Config).
+
+%% The page keeps the user it was opened for, so it must not act for the new one.
+session_of_another_user_blocks_the_next_event(Config) ->
+    session_replaced_by(#{~"user_id" => ~"eve"}, Config).
+
+session_replaced_by(Session, Config) ->
+    {Sock, Id} = signed_in_page(Config),
+    ok = arizona_session_store_ets:put(Id, Session, arizona_session:max_age()),
     ?assertEqual({[[?EFFECT_RELOAD]], [[?EFFECT_RELOAD]]}, refused(Sock)),
     ok = arizona_wire_client:ws_close(Sock).
 

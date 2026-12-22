@@ -25,12 +25,11 @@ identify(Req0, Bindings) ->
 -spec check_session(arizona_live:event(), map()) -> arizona_live:on_event_result().
 check_session(#{event := ~"become"}, _Bindings) ->
     cont;
-check_session(_Event, #{session_id := Id}) ->
+check_session(_Event, #{session_id := Id, user := User}) ->
     {ok, Store} = application:get_env(arizona, session_store),
     case Store:get(Id) of
-        {ok, _Session} -> cont;
-        no_session -> {halt, [arizona_js:reload()]};
-        {error, _Reason} -> {halt, [arizona_js:reload()]}
+        {ok, #{~"user_id" := User}} -> cont;
+        _GoneChangedOrUnreadable -> {halt, [arizona_js:reload()]}
     end.
 
 -spec check_admin(arizona_live:event(), map()) -> arizona_live:on_event_result().
