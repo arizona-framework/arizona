@@ -95,14 +95,28 @@ test.describe('arizona_js:fetch on_repeat latest', () => {
     }
 
     // Leaving the page cancels `a`, which the browser reports as a failure before
-    // `pagehide`: `b`, queued behind a request that got no answer, is not sent.
+    // `pagehide`: `b`, queued behind a request that got no answer, is not sent. `a`
+    // reaches the server, and its answer is held until the new page has committed,
+    // so it can never land before the unload.
     test('a full page load sends nothing queued behind the request it cancels', async ({
         page,
     }) => {
         const token = newToken();
+        /** @type {Array<() => Promise<void>>} */ const held = [];
+        let reached;
+        const answered = new Promise((r) => {
+            reached = r;
+        });
+        await page.route('**/fetch-latest/save', async (route) => {
+            if (held.length > 0) return route.continue();
+            const response = await route.fetch();
+            held.push(() => route.fulfill({ response }).catch(() => {}));
+            reached();
+        });
         await submitAB(page, token);
-        await page.waitForTimeout(100);
+        await answered;
         await page.goto('/fetch-repeat');
+        await Promise.all(held.map((release) => release()));
         await page.waitForTimeout(800);
         expect(await log(page, token)).toBe('a:1');
     });
