@@ -79,6 +79,7 @@
 -export([gate_flash_replaces_carried_flash/1]).
 -export([flash_consumed_by_gated_route_is_spent/1]).
 -export([navigate_halt_redirect_replaces_history_entry/1]).
+-export([navigate_halt_redirect_loop_loads_full_page/1]).
 -export([navigate_halt_redirect_off_origin_replays_gated_path/1]).
 -export([full_load_replaces_history_entry/1]).
 -export([crash_after_resync_mount_closes_crash/1]).
@@ -173,6 +174,7 @@ all() ->
         navigate_ended_under_call_is_dropped,
         navigate_halt_without_redirect_loads_full_page,
         navigate_halt_redirect_replaces_history_entry,
+        navigate_halt_redirect_loop_loads_full_page,
         navigate_halt_redirect_off_origin_replays_gated_path,
         full_load_replaces_history_entry,
         crash_after_resync_mount_closes_crash,
@@ -1806,6 +1808,62 @@ navigate_halt_redirect_replaces_history_entry(Config) when is_list(Config) ->
     {reply, _, Socket1} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
     {reply, PatchFrame, _} = arizona_socket:handle_in(patch_frame(~"/admin"), Socket1),
     ?assertMatch([[?EFFECT_NAVIGATE, ~"/login", #{~"replace" := true}]], effects(PatchFrame)).
+
+navigate_halt_redirect_loop_loads_full_page(Config) when is_list(Config) ->
+    %% Two gates redirecting to each other: each answer is an SPA navigate the
+    %% client follows with another frame, so without a bound the socket and the
+    %% client bounce forever with no page load. Past 20 in a row the requested
+    %% path is loaded over HTTP, where the browser follows the same 3xx chain and
+    %% stops it. A page rendered in between restarts the count.
+    To = fun(Target) -> [fun(R, _B) -> {halt, arizona_req:redirect(R, Target)} end] end,
+    Req = arizona_req_test_adapter:new(#{
+        routes => #{
+            ~"/a" => {arizona_root_counter, #{middlewares => To(~"/b")}},
+            ~"/b" => {arizona_root_counter, #{middlewares => To(~"/a")}},
+            ~"/ok" => {arizona_root_counter, #{}}
+        }
+    }),
+    {reply, _, Socket0} = arizona_socket:init(arizona_crashable, #{}, Req, #{}),
+    Follow = fun Follow(Path, N, S) ->
+        {reply, Frame, S1} = arizona_socket:handle_in(navigate_frame(Path), S),
+        case effects(Frame) of
+            [[?EFFECT_NAVIGATE, Next, #{~"replace" := true} = Opts]] when
+                not is_map_key(~"full", Opts), N < 100
+            ->
+                Follow(Next, N + 1, S1);
+            Effects ->
+                {N, Path, Effects, S1}
+        end
+    end,
+    {SpaHops, Requested, LastEffects, _} = Follow(~"/a", 0, Socket0),
+    ?assertEqual(20, SpaHops),
+    ?assertMatch(
+        [[?EFFECT_NAVIGATE, Requested, #{~"full" := true, ~"replace" := true}]], LastEffects
+    ),
+    %% Nineteen hops, a rendered page, then the loop again: a full twenty more.
+    {reply, _, Socket1} = arizona_socket:init(arizona_crashable, #{}, Req, #{}),
+    Hop = fun(Path, S) ->
+        {reply, Frame, S1} = arizona_socket:handle_in(navigate_frame(Path), S),
+        [[?EFFECT_NAVIGATE, Next, _]] = effects(Frame),
+        {Next, S1}
+    end,
+    {_, Socket2} = lists:foldl(fun(_, {P, S}) -> Hop(P, S) end, {~"/a", Socket1}, lists:seq(1, 19)),
+    {reply, _, Socket3} = arizona_socket:handle_in(navigate_frame(~"/ok"), Socket2),
+    {SpaHops2, _, _, _} = Follow(~"/a", 0, Socket3),
+    ?assertEqual(20, SpaHops2),
+    %% A same-handler patch that renders restarts the count too, and a loop a
+    %% patch frame starts is counted the same way.
+    {reply, _, Socket4} = arizona_socket:handle_in(navigate_frame(~"/ok"), Socket1),
+    {_, Socket5} = lists:foldl(fun(_, {P, S}) -> Hop(P, S) end, {~"/a", Socket4}, lists:seq(1, 19)),
+    Socket6 =
+        case arizona_socket:handle_in(patch_frame(~"/ok"), Socket5) of
+            {reply, _, S6} -> S6;
+            {ok, S6} -> S6
+        end,
+    {reply, PatchHalt, Socket7} = arizona_socket:handle_in(patch_frame(~"/a"), Socket6),
+    ?assertMatch([[?EFFECT_NAVIGATE, ~"/b", #{~"replace" := true}]], effects(PatchHalt)),
+    {SpaHops3, _, _, _} = Follow(~"/b", 1, Socket7),
+    ?assertEqual(20, SpaHops3).
 
 navigate_halt_redirect_off_origin_replays_gated_path(Config) when is_list(Config) ->
     %% A gate redirecting to an identity provider: the client cannot SPA-navigate
