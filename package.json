@@ -63,7 +63,6 @@
     "@vitest/coverage-v8": "5.1.2",
     "jsdom": "31.3.0",
     "markdownlint-cli2": "0.25.0",
-    "rollup-plugin-filesize": "10.0.0",
     "rollup-plugin-license": "3.8.0",
     "rollup-plugin-visualizer": "7.3.0",
     "terser": "5.51.4",
@@ -72,7 +71,6 @@
     "vitest": "5.1.2"
   },
   "overrides": {
-    "pacote": "22.0.2",
     "smol-toml": "1.9.1",
     "katex": "0.19.1"
   }
