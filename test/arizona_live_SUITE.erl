@@ -3591,7 +3591,7 @@ disconnect_runs_nothing_queued_behind_it(Config) when is_list(Config) ->
      || Fun <- [
             fun() -> event(Pid, ~"inc") end,
             fun() -> arizona_live:navigate(Pid, arizona_root_counter, #{}) end,
-            fun() -> arizona_live:patch(Pid, #{count => 9}) end
+            fun() -> arizona_live:patch(Pid, #{count => 9}, []) end
         ]
     ],
     ok = arizona_live:disconnect(Pid, bye_effects()),

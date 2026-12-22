@@ -2210,11 +2210,11 @@ handle_event(~"logged_out", _Payload, #{login := Login} = Bindings) ->
     {Bindings, #{}, []}.
 ```
 
-The timer must outlast a slow response; when the event came first it finds no page left. An app that
-checks the login before each event must let `logged_out` through: the login is already revoked when
-it arrives, and the event is what ends its pages. A plain form POST has no effects to raise the
-event with, so there only the timer ends the pages. End the pages of the login
-(`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
+The timer must outlast a slow response; when the event came first it finds no page left. A page
+whose [event hook](#event-hooks----on_event) checks the login must list `logged_out` as safe: the
+login is already revoked when it arrives, and the event is what ends its pages. A plain form POST
+has no effects to raise the event with, so there only the timer ends the pages. End the pages of the
+login (`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
 
 ## Event hooks -- `on_event`
 
@@ -2242,14 +2242,19 @@ Hook(
   took the user from the view's bindings could be told who is acting by the view it guards. A route
   without hooks keeps no copy, and its events pay one pattern match.
 - **The view's bindings** are in the event, the target's own (the root's or the child's) as the event
-  arrives, for a decision that is about the page: refuse an edit while `#{locked := true}`. A hook
-  only reads them. It runs for every view of the page, so changing state stays with each view's
-  `handle_event/3`.
+  arrives, for a decision about that view: refuse its edits while it is `locked`. A child's event
+  carries the child's bindings, never the root's, so a clause matching a key only the root has lets
+  every child's event through: hand the key to the child as a prop when it must be covered. A hook
+  only reads them; changing state stays with each view's `handle_event/3`.
 - **Order.** The target view is resolved first: an id that names no view is dropped with its warning
   and runs no hook. Hooks then run in list order, and the first `{halt, Effects}` stops them.
 - **Going on with effects.** `{cont, Effects}` allows the event as `cont` does. The effects of all the
   hooks, in list order, come ahead of the handler's own in the reply. They go with an event that
-  runs: when a later hook halts, only the halt's effects ship.
+  runs: when a later hook halts, only the halt's effects ship. An effect that raises an event runs the
+  hooks again, so `{cont, [arizona_js:push_event(~"seen")]}` for every event loops without bound, the
+  handler running each time: return plain `cont` for the event it raises. Leave the page with a halt,
+  not from here: after a hook's `navigate` the web client drops a `push_event` of the handler's, and
+  a flash on the handler's own navigate goes to the hook's page.
 - **A halt** runs no handler, changes no state and ships no op. `Effects` are the event's reply, and
   its reply ref is answered with or without them, so a client's pending state (`az-busy`, a
   server-owned control) settles as after any reply. A denied submit was sent, so an `az-form-reset`
@@ -2320,6 +2325,10 @@ gets a new id (`clear_session/1` then `put_session/3`), the page holds the old o
   hook an id that no longer exists, so every event is refused. One that rotates before the id is bound
   works at connect, but a `navigate` or `patch` commits no session, so after each of them the hook
   holds an id that was never stored.
+
+The hook refuses the next event; the page stays open until there is one. To close a user's pages at
+once, on a ban or a logout, see [Ending live pages](#ending-live-pages----arizona_livedisconnect2),
+which also says why a ban needs the app's own record of valid logins rather than the session's entry.
 
 **Choosing the effects of a halt:**
 

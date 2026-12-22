@@ -81,7 +81,7 @@ check_event(_Event, #{session_id := Id, user_id := UserId}) ->
   checked, and check all that the middleware demands.
 
 Read "Event hooks" in `docs/architecture.md` before writing one. It says which
-effects of a halt loop, what to halt with on a `?json` page, and what to do when the
+effects of a hook loop, what to halt with on a `?json` page, and what to do when the
 session gets a new id or lives in the cookie alone.
 
 ## Process dictionary keys

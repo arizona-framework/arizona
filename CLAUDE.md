@@ -169,7 +169,7 @@ A pending flash cannot ride a full page load (a WS frame has no `Set-Cookie` leg
 
 ### Checking events -- `on_event`
 
-A live route's `on_event` option is a list of hooks (a 2-arity fun or `{Module, Function}`) run before **every** event of the page, the root's or a child's: `Hook(#{view_id, handler, event, payload, bindings}, Bindings) -> cont | {cont, Effects} | {halt, Effects}`. Middlewares run only at connect, navigate and patch, so this is where a page checks access that was taken away since. The second argument is what they produced; the view's own bindings are the event's `bindings`, to read only and never to tell who is acting. Before writing one, read "Event hooks" in [docs/architecture.md](docs/architecture.md): some effects of a halt loop. A check that belongs to one event goes in `handle_event/3` instead.
+A live route's `on_event` option is a list of hooks (a 2-arity fun or `{Module, Function}`) run before **every** event of the page, the root's or a child's: `Hook(#{view_id, handler, event, payload, bindings}, Bindings) -> cont | {cont, Effects} | {halt, Effects}`. Middlewares run only at connect, navigate and patch, so this is where a page checks access that was taken away since. The second argument is what they produced; the view's own bindings are the event's `bindings`, to read only and never to tell who is acting. Before writing one, read "Event hooks" in [docs/architecture.md](docs/architecture.md): some effects of a hook loop. A check that belongs to one event goes in `handle_event/3` instead.
 
 ### View transitions
 
