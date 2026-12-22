@@ -10937,6 +10937,20 @@ describe('fetch in flight', () => {
                 expect(urls()).toHaveLength(2);
             });
 
+            it('warns naming the URL only when a flushed request gets no response', async () => {
+                await page(FORM('post', '/save', { keep_alive: true }));
+                const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+                submit('f');
+                q().value = 'secret';
+                submit('f');
+                pagehide();
+                pending[1].reject(new TypeError('Failed to fetch'));
+                await flush();
+                const said = warn.mock.calls.map((c) => String(c[0]));
+                expect(said.filter((m) => m.includes('/save'))).toHaveLength(1);
+                expect(said.some((m) => m.includes('secret'))).toBe(false);
+            });
+
             it('lets go of the slot and form of what it flushed', async () => {
                 await page(FORM('post', '/save', { keep_alive: true }, 'az-form-reset'));
                 const { heldNodes } = await import('./arizona-commands.js');

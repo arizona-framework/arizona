@@ -1053,7 +1053,9 @@ function drainFetch(flight, slot) {
  */
 function sendDetached(req) {
     try {
-        fetch(req.target, req.init).catch(() => {});
+        fetch(req.target, req.init).catch(() =>
+            console.warn(`[arizona] keep_alive fetch "${req.url}" got no response`),
+        );
     } catch (err) {
         console.error('[arizona] keep_alive fetch threw', err);
     }
