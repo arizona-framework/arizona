@@ -239,7 +239,8 @@ the page, so a `Location` taken from the request (a `next` parameter) would be s
 injection.
 
 This is a SPA navigation over the existing WebSocket, so it suits same-identity
-redirects. After an **identity change** (login/logout) use `arizona_js:reload/0`
+redirects. After an **identity change** (login/logout), or a rotation that gives a
+server-side session a new id (see `arizona_js:fetch/2`), use `arizona_js:reload/0`
 instead, so the socket re-handshakes with the new session.
 """.
 -spec reply_redirect(Location) -> reply() when

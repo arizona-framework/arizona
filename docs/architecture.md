@@ -2287,7 +2287,8 @@ It needs a server-side record of the session: here the `session_store` env, set 
 
 Check all that the middleware demands, not only that the session exists: `clear_session/1` deletes
 it, but a sign-out by `arizona_req:delete_session/2` leaves it without its user, and a sign-in that
-does not clear it first changes the user in place. The store's keys are binaries.
+does not clear it first changes the user in place. A session's keys are binaries in the store:
+`put_session(Req, user_id, _)` is read back as `~"user_id"`.
 
 The bindings are as old as the last navigation and the socket never sees a cookie the browser gets
 later, so look up by id whatever may have changed, and refuse when the lookup fails. When the session
@@ -2297,16 +2298,18 @@ gets a new id (`clear_session/1` then `put_session/3`), the page holds the old o
   is refused, and its next `navigate` runs the middlewares on the old id, which sends a signed-in user
   to the login page. A `push_event` in that response is refused too, unless listed as safe; a safe
   event runs for anyone, a revoked session included, so its handler must be harmless.
+  The user's other tabs hold the old id too, until they are reloaded.
 - **Rotate in a controller, not in a middleware.** One that rotates after the id was bound leaves the
-  hook an id that no longer exists, so every event is refused. One that rotates before it does so
-  after each `navigate` and `patch`, which commit no session.
+  hook an id that no longer exists, so every event is refused. One that rotates before the id is bound
+  works at connect, but a `navigate` or `patch` commits no session, so after each of them the hook
+  holds an id that was never stored.
 
 **Choosing the effects of a halt:**
 
-- **`arizona_js:reload/0`, only for a refusal the route's own middlewares also make.** They decide
-  with the cookie the browser holds now, letting a rotated session back in and redirecting a
-  signed-out one. When they still let the user in, the same page comes back, and one that raises an
-  event as it mounts reloads in a tight loop.
+- **`arizona_js:reload/0`, only for a refusal that a fresh load settles.** The route's middlewares
+  decide with the cookie the browser holds now: they redirect a signed-out user, or bind values the
+  hook then accepts (a rotated session, another user). When the hook would refuse the new page as
+  well, a page that raises an event as it mounts reloads in a tight loop.
 - **Any other refusal needs another effect.** For a role check behind a login middleware, leave for
   a page this hook does not guard (loading one it does loops the same way), or load nothing:
 
