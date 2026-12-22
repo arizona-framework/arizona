@@ -1738,8 +1738,9 @@ new handler omits from its mount return
   handler/bindings plus each child view's), read via `sys:get_state/1` so a wedged view still
   answers and nothing is added to the process's own protocol. Backs the dev MCP's `view_state`.
 - `disconnect/2` -- `disconnect(Pid, Effects)` ends the page from outside: `Effects` are pushed, then
-  the process stops with `{shutdown, disconnect}` and the socket closes 1000. Before the first mount
-  (a deferred reconnect resync) it stops at once and sends nothing. See
+  the process stops with `{shutdown, disconnect}` and the socket closes 1000. Effects that cannot be
+  encoded raise in the caller. Before the first mount (a deferred reconnect resync) the effects ship
+  too, to the page the client still shows, and no page is rendered. See
   [Ending live pages](#ending-live-pages----arizona_livedisconnect2)
 - `apply_on_mount/2` -- folds the `on_mount` hook chain: `apply_on_mount(OnMount, Bindings)`.
   Each hook is `fun((Bindings) -> Bindings)` or `{Module, Function}`
@@ -2091,12 +2092,19 @@ subscribes the page:
 
 ```erlang
 {live, ~"/members", members_page, #{
-    middlewares => [{arizona_middleware, fetch_session}, {my_auth, require_login}],
+    middlewares => [
+        {arizona_middleware, fetch_session}, {my_auth, no_store}, {my_auth, require_login}
+    ],
     on_mount => [{my_auth, join_pages}]
 }}
 ```
 
 ```erlang
+%% Middleware. Without it, Back after a logout can show the page from the browser's
+%% cache, with no request for require_login/2 to refuse.
+no_store(Req, Bindings) ->
+    {cont, arizona_req:put_resp_header(Req, ~"cache-control", ~"no-store"), Bindings}.
+
 %% Middleware. The session cookie carries a login id; `my_logins` is the app's
 %% server-side record of the ones still valid.
 require_login(Req, #{session := #{~"login" := Login}} = Bindings) ->
@@ -2147,9 +2155,10 @@ end_pages(Channel, Url) ->
 - **Check again after joining.** A revocation between the middleware and the join reads a subscriber
   list this page is not on yet. The failed match crashes the mount, so nothing of the page ships: a
   connect or a reconnect closes `4501` and the browser reloads the page, a navigate is answered with
-  the load of its URL, and either way the middleware answers over HTTP. On several nodes a join takes
-  a moment to reach the others, so a page connecting to one node as another bans its user can still
-  be missed; authorize in the handler where that matters.
+  the load of its URL, and either way the middleware answers over HTTP. It is a view crash like any
+  other, so each refusal is logged as one. On several nodes a join takes a moment to reach the
+  others, so a page connecting to one node as another bans its user can still be missed; authorize
+  in the handler where that matters.
 - **Read a key only the middleware sets** (`auth` here), and return it from no view. A navigate
   carries the old page's bindings into the hook, so a key a view also uses (`user`, on a page showing
   somebody's profile) can subscribe the page to the wrong user.
@@ -2157,14 +2166,21 @@ end_pages(Channel, Url) ->
   one without it reaches the other unsubscribed.
 - **A cookie cannot be revoked.** With a cookie-only session the check needs a server-side record,
   as `my_logins` above. In store mode the store is that record: delete the entry
-  (`arizona_session_store_ets:delete/1`) and `fetch_session` reads an empty session.
+  (`arizona_session_store_ets:delete/1`) and `fetch_session` reads an empty session. The session id
+  then stands for the login: the middleware puts `arizona_req:session_id/1` in its bindings for the
+  hook to check again (`arizona_session_store_ets:get/1`), and the app keeps an index from each user
+  to their session ids, which ending all of a user's logins needs.
+- **A page with no open socket is not ended**: one in its reconnect backoff, or rendered and not
+  connected yet, when the ban lands. The middleware refuses its upgrade, so it stays on screen, dead,
+  until the user leaves it.
 - **Do not end other pages from a mount hook** ("one tab at a time"): each page that reloads ends the
   others, which reload and end it, without end.
-- **Effects.** `arizona_js:navigate/2` with `#{full => true}` works on every client.
-  `arizona_js:reload/0` does nothing on a `?json` client. A page that loads nothing (no such effect,
-  or a load the user cancels at a `beforeunload` prompt) stays on screen, dead: it can send nothing
-  and gets nothing more. A `flash` opt raises `flash_outside_live_effect`, since the socket that would
-  carry it is closing; name the reason in the URL.
+- **Effects.** `arizona_js:navigate/2` with `#{full => true}` loads any URL in a browser. A `?json`
+  client connects to it instead, so there it must name a live route, and `arizona_js:reload/0` does
+  nothing. A page that loads nothing (no such effect, or a load the user cancels at a `beforeunload`
+  prompt) stays on screen, dead: it can send nothing and gets nothing more. A `flash` opt raises
+  `flash_outside_live_effect`, since the socket that would carry it is closing; name the reason in
+  the URL.
 
 ### Logout
 
@@ -2183,16 +2199,19 @@ logout(Req, #{bindings := #{auth := #{login := Login}}}) ->
     Reply = arizona_controller:reply_effects([arizona_js:push_event(~"logged_out")]),
     {Reply, arizona_req:clear_session(Req)}.
 
-%% The view holding the logout form ({az_submit, arizona_js:fetch(~"/logout")}),
-%% whose mount/1 kept `login => Login`.
+%% The view holding the logout form
+%% ({az_submit, arizona_js:fetch(~"/logout", #{method => post})}), whose mount/1 kept
+%% `login => Login`.
 handle_event(~"logged_out", _Payload, #{login := Login} = Bindings) ->
     ok = my_auth:end_login_pages(Login),
     {Bindings, #{}, []}.
 ```
 
-The timer must outlast a slow response; when the event came first it finds no page left. A plain form
-POST has no effects to raise the event with, so there only the timer ends the pages. End the pages of
-the login (`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
+The timer must outlast a slow response; when the event came first it finds no page left. An app that
+checks the login before each event must let `logged_out` through: the login is already revoked when
+it arrives, and the event is what ends its pages. A plain form POST has no effects to raise the
+event with, so there only the timer ends the pages. End the pages of the login
+(`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
 
 ## API -- `arizona_req.erl`
 
@@ -2715,8 +2734,10 @@ screen live drops it). Nothing clears the record (its entries expire). A load an
 issued after user input (a layout-crossing click, a wizard step whose handler redirects) is never
 counted or delayed.
 
-A `1000` (a deliberate end) is never reconnected: a pending navigation loads the address bar's
-URL, and a navigation issued after it loads its URL. After `disconnect()` nothing runs.
+A `1000` (a deliberate end) is never reconnected: a pending navigation loads the address bar's URL,
+and a navigation issued after it loads its URL. A page load that is already under way when the close
+arrives, such as one among the effects of a `disconnect/2`, wins over the pending navigation. After
+`disconnect()` nothing runs.
 
 A reconnect attempt that never opens tells the client nothing about the page (a proxy restarting
 answers for the app, an upgrade middleware may fail once), so the worker keeps backing off and the

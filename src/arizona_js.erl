@@ -488,9 +488,8 @@ cookie changes, so a fetch that changes *who* the user is (login/logout) must
 session -- `push_event`/`navigate` would re-render over the stale one. Rotating the
 cookie for the *same* identity (e.g. password change) needs no reload. A reload covers
 this page only: the user's other open pages keep the old identity until they reconnect.
-To end those too, answer with a `push_event` whose handler calls
-`arizona_live:disconnect/2` for each, never the action itself: a page it reloads
-cancels this response and loses the cookie.
+`arizona_live:disconnect/2` ends those, but never call it from the action answering
+this fetch: this page would load another one and lose the response and its cookie.
 
 `Opts`:
 
