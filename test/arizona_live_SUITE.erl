@@ -932,7 +932,7 @@ default_patch_rejects_restricted_id(Config) when is_list(Config) ->
     {ok, Pid} = arizona_live:start_link(arizona_route_id_view, #{id => ~"a"}, undefined, []),
     {ok, ~"a", _} = arizona_live:mount(Pid),
     {Reason, ST} =
-        try arizona_live:patch(Pid, #{id => ~"b"}) of
+        try arizona_live:patch(Pid, #{id => ~"b"}, []) of
             Result -> {no_crash, [Result]}
         catch
             exit:{{R, S}, {gen_server, call, _}} when is_list(S) -> {R, S}
@@ -979,7 +979,7 @@ child_callbacks_reject_restricted_id(Config) when is_list(Config) ->
 root_callback_crash(patch, Mode) ->
     restricted_crash(#{}, fun(Pid) ->
         {ok, ~"rroot", _} = arizona_live:mount(Pid),
-        arizona_live:patch(Pid, #{mode => Mode})
+        arizona_live:patch(Pid, #{mode => Mode}, [])
     end);
 root_callback_crash(event, Mode) ->
     restricted_crash(#{}, fun(Pid) ->
@@ -1613,14 +1613,14 @@ reconnected_kept_by_patch_cleared_by_navigate(Config) when is_list(Config) ->
         arizona_reconnect_probe, #{}, self(), [], #{reconnect => true}
     ),
     {ok, ~"reconnect_probe", _} = arizona_live:mount(Pid),
-    {ok, _, _, _} = arizona_live:patch(Pid, #{}),
+    {ok, _, _, _} = arizona_live:patch(Pid, #{}, []),
     ?assertMatch(
         #{bindings := #{at_mount := true, at_patch := true}},
         arizona_live:view_state(Pid)
     ),
     {ok, ~"next_page", _, _} =
         arizona_live:navigate(Pid, arizona_reconnect_probe, #{id => ~"next_page"}),
-    {ok, _, _, _} = arizona_live:patch(Pid, #{}),
+    {ok, _, _, _} = arizona_live:patch(Pid, #{}, []),
     ?assertMatch(
         #{bindings := #{at_mount := false, at_patch := false}},
         arizona_live:view_state(Pid)
@@ -1633,7 +1633,7 @@ live_patch_default_merge(Config) when is_list(Config) ->
         arizona_root_counter, #{}, undefined, []
     ),
     {ok, <<"counter">>, _} = arizona_live:mount(Pid),
-    {ok, Ops, Effects, _} = arizona_live:patch(Pid, #{count => 7}),
+    {ok, Ops, Effects, _} = arizona_live:patch(Pid, #{count => 7}, []),
     ?assertMatch([[?OP_TEXT, _, <<"7">>]], Ops),
     ?assertEqual([], Effects).
 
@@ -1645,7 +1645,7 @@ live_patch_handle_update_effect(Config) when is_list(Config) ->
         arizona_patch_view, #{}, undefined, []
     ),
     {ok, <<"patchview">>, _} = arizona_live:mount(Pid),
-    {ok, Ops, Effects, _} = arizona_live:patch(Pid, #{section => <<"about">>}),
+    {ok, Ops, Effects, _} = arizona_live:patch(Pid, #{section => <<"about">>}, []),
     ?assertMatch([[?OP_TEXT, _, <<"about">>]], Ops),
     %% op 14 = ?EFFECT_SET_TITLE (literal, matching this suite's effect assertions).
     ?assertEqual([{arizona_effect, [14, <<"about">>]}], Effects).
@@ -1658,7 +1658,7 @@ live_patch_no_change_no_ops(Config) when is_list(Config) ->
         arizona_patch_view, #{section => <<"home">>}, undefined, []
     ),
     {ok, <<"patchview">>, _} = arizona_live:mount(Pid),
-    {ok, Ops, Effects, _} = arizona_live:patch(Pid, #{section => <<"home">>}),
+    {ok, Ops, Effects, _} = arizona_live:patch(Pid, #{section => <<"home">>}, []),
     ?assertEqual([], Ops),
     ?assertEqual([{arizona_effect, [14, <<"home">>]}], Effects).
 
@@ -3034,7 +3034,7 @@ on_mount_works_on_navigate(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     %% Navigate with on_mount
     {ok, _, _, _} = arizona_live:navigate(
-        Pid, arizona_timer, #{}, OnMount
+        Pid, arizona_timer, #{}, OnMount, []
     ),
     %% Verify process is alive and functional
     Pid ! {arizona_view, <<"timer">>, {set_message, <<"after_nav">>}},

@@ -36,6 +36,9 @@ every adapter's router compiles from them rather than restating them:
 - `transforms/2` -- the HTTP response transforms, validated, with compression
   outermost and on by default for pages and assets.
 - `live/2`, `controller/1`, `asset_dir/1` -- what each kind is served with.
+
+Only a `live` route has events, so only it takes `on_event`: `kind/1` refuses the
+key on any other, and `live/2` a value that is no list of hooks.
 """.
 
 %% --------------------------------------------------------------------
@@ -165,39 +168,44 @@ every adapter's router compiles from them rather than restating them:
 The kind of `Route`. Raises `{unknown_route, Route}` for a term that is no
 route: a route list is plain data a `sys.config` can spell by hand, so a typo
 lands here rather than at a constructor.
+
+Raises `{on_event_not_live, Kind, Path}` for an `on_event` option on a route that
+is not `live`: nothing would run those hooks.
 """.
 -spec kind(Route) -> kind() when
     Route :: term().
-kind({live, Path, _Handler, _Opts}) when is_binary(Path) ->
+kind(Route) ->
+    Kind = shape(Route),
+    ok = check_on_event_kind(Kind, Route),
+    Kind.
+
+shape({live, Path, _Handler, _Opts}) when is_binary(Path) ->
     live;
-kind({ws, Path, _Opts}) when is_binary(Path) ->
+shape({ws, Path, _Opts}) when is_binary(Path) ->
     ws;
-kind({asset, Path, _Source}) when is_binary(Path) ->
+shape({asset, Path, _Source}) when is_binary(Path) ->
     asset;
-kind({asset, Path, _Source, _Opts}) when is_binary(Path) ->
+shape({asset, Path, _Source, _Opts}) when is_binary(Path) ->
     asset;
-kind({match, _Spec, Path, _Handler, _Opts}) when is_binary(Path) ->
+shape({match, _Spec, Path, _Handler, _Opts}) when is_binary(Path) ->
     controller;
-kind({mcp, Path, _Handler, _Opts}) when is_binary(Path) ->
+shape({mcp, Path, _Handler, _Opts}) when is_binary(Path) ->
     mcp;
-kind({reload, Path, _Opts}) when is_binary(Path) ->
+shape({reload, Path, _Opts}) when is_binary(Path) ->
     reload;
-kind({Verb, Path, _Handler, _Opts} = Route) when is_atom(Verb), is_binary(Path) ->
+shape({Verb, Path, _Handler, _Opts} = Route) when is_atom(Verb), is_binary(Path) ->
     case lists:member(Verb, [get, post, put, patch, delete, head, options]) of
         true -> controller;
         false -> unknown_route(Route)
     end;
-kind(Route) ->
+shape(Route) ->
     unknown_route(Route).
 
 -doc "The path pattern of `Route`.".
 -spec path(Route) -> binary() when
     Route :: route().
 path(Route) ->
-    case kind(Route) of
-        controller when element(1, Route) =:= match -> element(3, Route);
-        _Kind -> element(2, Route)
-    end.
+    route_path(kind(Route), Route).
 
 -doc """
 The method allowlist of `Route`. A page or asset answers `GET` and `HEAD`; a
@@ -263,10 +271,11 @@ transforms(Route, BuildOpts) ->
 
 -doc """
 What a `live` route renders with: its handler, `bindings`, `on_mount`,
-`layouts`, the pipeline `steps/1`, and the listener's `error_page` when it
+`on_event`, `layouts`, the pipeline `steps/1`, and the listener's `error_page` when it
 sets one (none by default: a dev crash is then served as plain text). An
 adapter's `c:arizona_req:resolve_route/3` returns these, minus `handler`, as
-the route options.
+the route options. Raises `{bad_on_event, OnEvent}` for an `on_event` that is not
+a list of hooks, each a 2-arity fun or a `{Module, Function}` pair.
 """.
 -spec live(Route, BuildOpts) -> Live when
     Route :: route(),
@@ -275,6 +284,7 @@ the route options.
         handler := module(),
         bindings := map(),
         on_mount := arizona_live:on_mount(),
+        on_event := arizona_live:on_event(),
         layouts := [arizona_render:layout()],
         middlewares := [arizona_middleware:middleware()],
         error_page => {module(), atom()}
@@ -285,6 +295,7 @@ live({live, _Path, Handler, Opts} = Route, BuildOpts) ->
         layouts => maps:get(layouts, Opts, []),
         bindings => maps:get(bindings, Opts, #{}),
         on_mount => maps:get(on_mount, Opts, []),
+        on_event => check_on_event(maps:get(on_event, Opts, [])),
         middlewares => steps(Route)
     },
     case BuildOpts of
@@ -385,6 +396,24 @@ format_error({asset_middleware_not_transform, Steps}, _ST) ->
             [Steps]
         )
     };
+format_error({bad_on_event, OnEvent}, _ST) ->
+    #{
+        general => io_lib:format(
+            "~0tp is not a route's on_event. on_event must be a list of hooks, each "
+            "a fun((Event, Bindings) -> cont | {halt, Effects}) or a {Module, "
+            "Function} naming one.",
+            [OnEvent]
+        )
+    };
+format_error({on_event_not_live, Kind, Path}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the ~s route ~ts sets on_event, but only a live route takes on_event: "
+            "no other kind has events, so its hooks would never run. A controller "
+            "is gated by its middlewares.",
+            [Kind, Path]
+        )
+    };
 format_error(wildcard_in_method_list, _ST) ->
     #{
         general =>
@@ -408,6 +437,38 @@ format_error({unsupported_route, Kind, Adapter}, _ST) ->
 
 unknown_route(Route) ->
     erlang:error({unknown_route, Route}, [Route], [{error_info, #{module => ?MODULE}}]).
+
+route_path(controller, {match, _Spec, Path, _Handler, _Opts}) -> Path;
+route_path(_Kind, Route) -> element(2, Route).
+
+%% Read off the tuple, not through opts/1: a hand-written route may hold anything
+%% where its options go.
+check_on_event_kind(live, _Route) ->
+    ok;
+check_on_event_kind(Kind, Route) ->
+    case element(tuple_size(Route), Route) of
+        #{on_event := _} ->
+            erlang:error({on_event_not_live, Kind, route_path(Kind, Route)}, none, [
+                {error_info, #{module => ?MODULE}}
+            ]);
+        _Opts ->
+            ok
+    end.
+
+check_on_event(OnEvent) ->
+    case is_hook_list(OnEvent) of
+        true ->
+            OnEvent;
+        false ->
+            erlang:error({bad_on_event, OnEvent}, none, [{error_info, #{module => ?MODULE}}])
+    end.
+
+is_hook_list([]) -> true;
+is_hook_list([Hook | Rest]) -> is_hook(Hook) andalso is_hook_list(Rest);
+is_hook_list(_Other) -> false.
+
+is_hook({Mod, Fun}) -> is_atom(Mod) andalso is_atom(Fun);
+is_hook(Hook) -> is_function(Hook, 2).
 
 opts({live, _Path, _Handler, Opts}) -> Opts;
 opts({asset, _Path, _Source}) -> #{};

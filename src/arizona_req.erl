@@ -299,10 +299,11 @@ Method = arizona_req:method(Req).          %% eager, no thread
 %% - Return `error` for a URL an HTTP request would refuse (a query past the
 %%   adapter's key cap): a navigate then does a full page load, which gets the
 %%   same answer.
-%% - `RouteOpts` is what that route renders with: `bindings`, `on_mount`,
-%%   `layouts` (the socket compares them to decide whether a navigate can swap
-%%   the page in place), and `middlewares` with the `check_origin` step the
-%%   route compiles in.
+%% - `RouteOpts` is what that route renders with, the map `arizona_route:live/2`
+%%   returns minus `handler`: `bindings`, `on_mount`, `on_event` (dropped, the
+%%   page's events run unchecked), `layouts` (the socket compares them to decide
+%%   whether a navigate can swap the page in place), and `middlewares` with the
+%%   `check_origin` step the route compiles in.
 %% - `NavRequest` reports `Path` as its path and `Qs` as its query string, not the
 %%   WebSocket endpoint's, and carries the raw request's headers and cookies.
 -callback resolve_route(path(), qs(), raw()) ->

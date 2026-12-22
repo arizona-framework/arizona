@@ -57,6 +57,7 @@ via `arizona_req:raw/1`.
     handler := module(),
     bindings := map(),
     on_mount := arizona_live:on_mount(),
+    on_event := arizona_live:on_event(),
     layouts := [arizona_render:layout()],
     req := az:request(),
     reconnect := boolean(),
@@ -91,8 +92,8 @@ and emits its own response. Returns `not_found` when the client-supplied
 controller/asset/ws route); the transport rejects the upgrade with a 404
 rather than crashing on an attacker-controllable path. Returns `{cont,
 State}` otherwise; the transport passes `State` (which carries `handler`,
-`bindings`, `on_mount`, `layouts`, `req`, `reconnect`, `fps_follow`) on
-through to `arizona_socket:init/4`.
+`bindings`, `on_mount`, `on_event`, `layouts`, `req`, `reconnect`,
+`fps_follow`) on through to `arizona_socket:init/4`.
 """.
 -spec prepare(QS, Adapter, AdapterState) -> result() when
     QS :: qs(),
@@ -116,6 +117,7 @@ prepare(QS, Adapter, AdapterState) ->
         {ok, H, RouteOpts, ArzReq} ->
             IB = maps:get(bindings, RouteOpts, #{}),
             OnMount = maps:get(on_mount, RouteOpts, []),
+            OnEvent = maps:get(on_event, RouteOpts, []),
             Middlewares = maps:get(middlewares, RouteOpts, []),
             %% The layouts that wrapped THIS page at SSR. The socket keeps them to
             %% compare against a navigate/patch target's, since only the page
@@ -129,6 +131,7 @@ prepare(QS, Adapter, AdapterState) ->
                         handler => H,
                         bindings => Bindings1,
                         on_mount => OnMount,
+                        on_event => OnEvent,
                         layouts => Layouts,
                         req => ArzReq1,
                         reconnect => Reconnect,
@@ -172,6 +175,7 @@ init(#{handler := H, bindings := IB, on_mount := OM, req := ArzReq} = State) ->
         reconnect => maps:get(reconnect, State),
         fps_follow => maps:get(fps_follow, State),
         on_mount => OM,
+        on_event => maps:get(on_event, State),
         layouts => maps:get(layouts, State),
         capabilities => maps:get(capabilities, State)
     }).

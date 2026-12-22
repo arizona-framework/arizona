@@ -277,6 +277,8 @@ and starts its live process.
   client, any non-announcing one) keeps the immediate resync -- zero
   penalty.
 - `on_mount` -- list of `t:arizona_live:on_mount/0` hooks
+- `on_event` -- the route's `t:arizona_live:on_event/0` hooks, handed `Bindings`.
+  They are in place before anything is mounted, a deferred resync included
 - `layouts` -- the route's `t:arizona_render:layout/0` list, i.e. what
   wrapped this page at SSR. A later navigate/patch to a route whose
   layouts differ cannot be served over the wire and degrades to a
@@ -294,6 +296,7 @@ init(Handler, Bindings, Req, Opts) ->
     Reconnect = maps:get(reconnect, Opts, false),
     FpsFollow = maps:get(fps_follow, Opts, false),
     OnMount = maps:get(on_mount, Opts, []),
+    OnEvent = maps:get(on_event, Opts, []),
     Capabilities = maps:get(capabilities, Opts, #{}),
     Layouts = maps:get(layouts, Opts, []),
     %% Track the root handler so a `patch` frame can decide same-view (patch in
@@ -312,7 +315,10 @@ init(Handler, Bindings, Req, Opts) ->
         %% `push_barrier` opts this transport into the ordering marker the
         %% event/patch/navigate drain below relies on -- see drain_pending_pushes/1.
         ConnInfo = #{
-            capabilities => Capabilities, reconnect => Reconnect, push_barrier => true
+            capabilities => Capabilities,
+            reconnect => Reconnect,
+            push_barrier => true,
+            on_event => OnEvent
         },
         {ok, Pid} = arizona_live:start_link(Handler, Bindings, self(), OnMount, ConnInfo),
         init_view(Reconnect, FpsFollow, Handler, Pid, Socket)
@@ -923,9 +929,7 @@ do_navigate(H, RouteOpts, NewReq0, Requested, Socket0) ->
                 carry_consumed(HaltReq, untake_pending_flash(HaltReq, Socket0, Socket))
             );
         {cont, NewReq1, Bindings1} ->
-            replace_view(
-                H, Bindings1, maps:get(on_mount, RouteOpts, []), carry_consumed(NewReq1, Socket)
-            )
+            replace_view(H, Bindings1, RouteOpts, carry_consumed(NewReq1, Socket))
     end.
 
 %% A flash cookie this navigate/patch's middlewares consumed is spent: over HTTP the
@@ -943,17 +947,20 @@ carry_consumed(Req, #socket{carried_cookies = Carried} = Socket) ->
     end.
 
 %% A navigate once the route's middlewares have produced the new page's bindings:
-%% mount it in the live process and replace the view on screen.
-replace_view(H, Bindings1, OnMount, #socket{pid = Pid, view_id = OldVId} = Socket) ->
+%% mount it in the live process, under its route's hooks, and replace the view on
+%% screen.
+replace_view(H, Bindings1, RouteOpts, #socket{pid = Pid, view_id = OldVId} = Socket) ->
+    OnMount = maps:get(on_mount, RouteOpts, []),
+    OnEvent = maps:get(on_event, RouteOpts, []),
     %% A crash under this call -- the new page's mount, or the old page's
     %% unmount -- or a reply that cannot be encoded is the navigate's failure,
     %% answered with a full load of its URL (nav_frame/5).
     %%
-    %% The socket is the only caller of arizona_live:navigate/4 (it is
+    %% The socket is the only caller of arizona_live:navigate/5 (it is
     %% transport-facing): the drain below relies on every push before the
     %% barrier belonging to a page this socket put on screen.
     {ok, NewVId, PageHTML, Observed} =
-        arizona_live:navigate(Pid, H, Bindings1, OnMount),
+        arizona_live:navigate(Pid, H, Bindings1, OnMount, OnEvent),
     %% The old page's pushes queued ahead of the reply ship in the
     %% same frame, their ops ahead of the replace: one may carry the
     %% first statics of a fingerprint the replace then references
@@ -982,7 +989,9 @@ replace_view(H, Bindings1, OnMount, #socket{pid = Pid, view_id = OldVId} = Socke
 %% their own -- they live on the request until an extract([path_bindings]) step
 %% copies them over. Runs the route middlewares first, exactly like navigate
 %% -- but deliberately does NOT read `on_mount` (contrast do_navigate): on_mount
-%% is a mount-phase hook and a patch does not remount (see arizona_live:patch/2).
+%% is a mount-phase hook and a patch does not remount (see arizona_live:patch/3).
+%% The route's `on_event` hooks do replace the ones in place: two routes may share a
+%% handler under different hooks.
 %%
 %% Unless those bindings name an `id` other than the one on screen: that is
 %% another view (a navigate would mount it under that id), and a patch cannot
@@ -1002,17 +1011,16 @@ do_patch(H, RouteOpts, NewReq0, Requested, Socket0) ->
                 carry_consumed(HaltReq, untake_pending_flash(HaltReq, Socket0, Socket))
             );
         {cont, NewReq1, #{id := ViewId} = Bindings1} ->
-            patch_view(Pid, ViewId, Bindings1, carry_consumed(NewReq1, Socket));
+            patch_view(Pid, ViewId, Bindings1, RouteOpts, carry_consumed(NewReq1, Socket));
         {cont, NewReq1, #{id := _OtherId} = Bindings1} ->
-            replace_view(
-                H, Bindings1, maps:get(on_mount, RouteOpts, []), carry_consumed(NewReq1, Socket)
-            );
+            replace_view(H, Bindings1, RouteOpts, carry_consumed(NewReq1, Socket));
         {cont, NewReq1, Bindings1} ->
-            patch_view(Pid, ViewId, Bindings1, carry_consumed(NewReq1, Socket))
+            patch_view(Pid, ViewId, Bindings1, RouteOpts, carry_consumed(NewReq1, Socket))
     end.
 
-patch_view(Pid, ViewId, Bindings1, Socket) ->
-    {ok, Ops, Effects, Observed} = arizona_live:patch(Pid, Bindings1),
+patch_view(Pid, ViewId, Bindings1, RouteOpts, Socket) ->
+    OnEvent = maps:get(on_event, RouteOpts, []),
+    {ok, Ops, Effects, Observed} = arizona_live:patch(Pid, Bindings1, OnEvent),
     reply_after_pending(
         flatten_ops(ViewId, Ops), Effects, Observed, Socket#socket{halt_redirects = 0}
     ).

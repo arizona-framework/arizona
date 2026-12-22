@@ -11,13 +11,14 @@ diff pipeline.
 1. **Mount** -- `mount/1` or `mount_and_render/1` calls the root handler's
    `mount/1`, runs `on_mount` hooks, renders the first template, and
    stores the resulting snapshot.
-2. **Events** -- `handle_event/4` dispatches a client event to either
+2. **Events** -- `handle_event/4` runs the route's `on_event` hooks, then
+   dispatches a client event to either
    the root handler or a nested child view (located via `ViewId`),
    then diffs the resulting template against the prior snapshot and
    pushes ops back over the transport.
 3. **Info messages** -- `handle_info/2` invokes the handler's optional
    `handle_info/2` callback, diffs, and pushes the resulting ops.
-4. **Navigate** -- `navigate/3,4` unmounts the old page (embedded child
+4. **Navigate** -- `navigate/3,5` unmounts the old page (embedded child
    views first, then the root -- the same removal semantics as a diff
    removal; `terminate/2` unmounts in the same order), cancels pending
    timers, and mounts the new handler. The previous root's final
@@ -30,6 +31,54 @@ diff pipeline.
 5. **Disconnect** -- `disconnect/2` ends the page from outside: its effects
    ship, then the process stops and the socket closes `1000`.
 
+## Event hooks -- `on_event`
+
+A route's middlewares run at connect, navigate and patch, never on an ordinary
+event. Its `on_event` hooks run before every event of the page, the root's or a
+child's:
+
+```erlang
+{live, ~"/admin", admin_page, #{
+    middlewares => [{my_auth, require_user}],
+    on_event => [{my_auth, check_event}]
+}}
+
+%% Checked unless listed as safe: an event added later is checked.
+check_event(#{event := ~"toggle_help"}, _Bindings) ->
+    cont;
+check_event(_Event, #{session_id := Id}) ->
+    case my_sessions:get(Id) of
+        {ok, _Session} -> cont;
+        _GoneOrUnreadable -> {halt, [arizona_js:reload()]}
+    end.
+```
+
+- A hook is a 2-arity fun or a `{Module, Function}` pair, called with the event
+  (`t:event/0`) and the bindings the route's middlewares produced at the last
+  connect, navigate or patch. Those are not the view's bindings: nothing a view
+  does changes them. They are as old as that navigation, so look up by id
+  whatever may have changed since.
+- Hooks run in list order. `cont` goes on to the next one, then to the handler.
+  The first `{halt, Effects}` stops there: the handler never runs, no state
+  changes, and `Effects` are the event's reply.
+- A hook that raises, or returns anything else, crashes the view, so the handler
+  does not run either.
+- A navigate or a patch replaces the hooks with those of the new route, a patch
+  within the same handler included. One that puts no page on screen (halted, or
+  served as a full page load) leaves the page there with its own.
+- A halt refuses the event only. The page stays, and so do its pushes and its
+  `handle_info/2`.
+- Hooks run in the live process, so a slow one delays everything the page does.
+  They run in no render: SSR, static generation and layouts have no events.
+
+For a session that is gone, `arizona_js:reload/0` is the effect to halt with:
+the page's own middlewares then decide with the cookie the browser holds now, so
+a rotated session is let back in and a signed-out one redirected. Refuse only
+what those middlewares would refuse too, or the page reloads for nothing.
+
+A denied submit was sent, so an `az-form-reset` form resets. A check that belongs
+to one event needs no hook: write it in `handle_event/3`.
+
 ## Process dictionary keys
 
 - `$arizona_connected` -- set to `true` while a transport is attached;
@@ -39,8 +88,8 @@ diff pipeline.
   read by `capabilities/0` / `capability/1`. A UI/effect hint only.
 - `$arizona_reconnected` -- `true` when this connection is a reconnection (vs the
   first connect); set while a transport is attached and read by `reconnected/0`.
-  Erased by `navigate/3,4` (the new page's mount is its first), kept across
-  `patch/2` (the same view stays mounted; the socket turns a patch to a
+  Erased by `navigate/3,5` (the new page's mount is its first), kept across
+  `patch/3` (the same view stays mounted; the socket turns a patch to a
   different handler into a navigate).
 - `$arizona_timers` -- `#{ViewId => {Count, Limit, [Ref]}}` from
   `send_after/3`. A fired ref is pruned when its message is delivered, and a
@@ -48,7 +97,7 @@ diff pipeline.
   past `Limit` (twice the live count at the last prune); a removed child view's
   timers are cancelled synchronously (and its queued view messages
   flushed) on unmount -- including a child whose id a render keeps but
-  whose handler it swaps; `navigate/3,4` cancels them all so stale timers
+  whose handler it swaps; `navigate/3,5` cancels them all so stale timers
   don't fire after a page change.
 - `$arizona_deps` -- per-dynamic dependency capture set, used by
   `arizona_eval` and `arizona_template:track/1`.
@@ -84,8 +133,8 @@ fingerprints already shipped in the initial HTML.
 -export([stop/1]).
 -export([disconnect/2]).
 -export([navigate/3]).
--export([navigate/4]).
--export([patch/2]).
+-export([navigate/5]).
+-export([patch/3]).
 -export([handle_event/4]).
 -export([seed_fps/2]).
 -export([merge_seed_fps/2]).
@@ -145,6 +194,10 @@ fingerprints already shipped in the initial HTML.
 
 -export_type([on_mount/0]).
 -export_type([on_mount_hook/0]).
+-export_type([event/0]).
+-export_type([on_event/0]).
+-export_type([on_event_hook/0]).
+-export_type([on_event_result/0]).
 -export_type([route_opts/0]).
 
 %% --------------------------------------------------------------------
@@ -155,6 +208,19 @@ fingerprints already shipped in the initial HTML.
     fun((map()) -> map()) | {module(), atom()}.
 -nominal on_mount() :: [on_mount_hook()].
 
+%% The event an `on_event` hook is asked about: the view it targets, the root or
+%% a child, and that view's handler.
+-nominal event() :: #{
+    view_id := binary(),
+    handler := module(),
+    event := arizona_stateful:event_name(),
+    payload := arizona_stateful:event_payload()
+}.
+-nominal on_event_result() :: cont | {halt, arizona_stateful:effects()}.
+-nominal on_event_hook() ::
+    fun((event(), arizona_template:bindings()) -> on_event_result()) | {module(), atom()}.
+-nominal on_event() :: [on_event_hook()].
+
 %% Route's static config: the map a router associates with each route
 %% declaration. Consumed by `arizona_http`, `arizona_render`, and the
 %% live runtime; produced by routers and the `arizona_req:resolve_route/3`
@@ -162,6 +228,8 @@ fingerprints already shipped in the initial HTML.
 -nominal route_opts() :: #{
     bindings => arizona_template:bindings(),
     on_mount => on_mount(),
+    %% Run before every event of the page (see "Event hooks" in the module doc).
+    on_event => on_event(),
     layouts => [arizona_render:layout()],
     %% One list, two kinds of entry: request-to-bindings steps, and HTTP
     %% response transforms (`arizona_middleware:etag/0`, `cors/1`, ...) the
@@ -202,6 +270,10 @@ fingerprints already shipped in the initial HTML.
     %% #{ViewId => #{handler, bindings, snapshot}}
     views :: map(),
     on_mount :: on_mount(),
+    %% The route's hooks with the bindings its middlewares produced, one value so
+    %% neither is replaced without the other. `none` for a route without hooks,
+    %% which then keeps no copy of those bindings.
+    on_event :: none | {on_event(), map()},
     transport_pid :: pid() | undefined,
     %% #{fingerprint_binary() => true}
     sent_fps :: map(),
@@ -267,9 +339,9 @@ suppress one-shot OS commands: `connected() andalso not reconnected()` fires a
 one-shot (`notify`, `focus`) on the first connect only, while a declarative
 re-assert (`set_title`, `fullscreen`) can fire on every connect.
 
-It describes the current page's mount, not the socket: a `navigate/3,4` after a
+It describes the current page's mount, not the socket: a `navigate/3,5` after a
 reconnect mounts a page this connection has not shown before, so it reads
-`false` from that mount on, and its first-connect one-shots fire. A `patch/2`
+`false` from that mount on, and its first-connect one-shots fire. A `patch/3`
 keeps the view mounted, so it keeps the value; the socket only patches within
 the same handler, and a patch to another handler arrives here as a navigate.
 """.
@@ -294,7 +366,7 @@ send(ViewId, Msg) ->
 Like `send/2` but delivers after `Time` milliseconds. Returns the timer
 ref, which is also tracked in the process dictionary (keyed by `ViewId`)
 so a removed child view's pending timers can be cancelled on unmount and
-`navigate/3,4` can cancel them all on page change. A fired ref is pruned
+`navigate/3,5` can cancel them all on page change. A fired ref is pruned
 from the tracked set when its message is delivered. A ref the caller
 cancelled itself with `erlang:cancel_timer/1` delivers nothing, so arming
 also prunes `ViewId`'s dead refs, once its set has grown to twice the live
@@ -344,9 +416,13 @@ start_link(Handler, InitBindings, TransportPid, OnMount) ->
 
 -doc """
 Like `start_link/4` but also threads the connection context the transport knows --
-`#{capabilities => map(), reconnect => boolean(), push_barrier => boolean()}` --
-into the live process, where `capability/1` and `reconnected/0` read the first
-two. Browser/SSR callers use `start_link/4` (empty context).
+`#{capabilities => map(), reconnect => boolean(), push_barrier => boolean(),
+on_event => on_event()}` -- into the live process, where `capability/1` and
+`reconnected/0` read the first two. Browser/SSR callers use `start_link/4` (empty
+context).
+
+`on_event` is the route's hooks (see "Event hooks" above). They are in place from
+the start, before the page mounts, and are handed `InitBindings` as they are here.
 
 `push_barrier` is the transport's own contract, not client data: set it when the
 transport folds queued `{arizona_push, ...}` messages into a synchronous
@@ -362,7 +438,10 @@ when
     TransportPid :: pid() | undefined,
     OnMount :: on_mount(),
     ConnInfo :: #{
-        capabilities => map(), reconnect => boolean(), push_barrier => boolean()
+        capabilities => map(),
+        reconnect => boolean(),
+        push_barrier => boolean(),
+        on_event => on_event()
     }.
 start_link(Handler, InitBindings, TransportPid, OnMount, ConnInfo) ->
     %% Capture caller-side logger metadata (typically set by roadrunner
@@ -481,6 +560,10 @@ disconnect(Pid, Effects) ->
 Dispatches a client event to a view. If `ViewId` matches a nested
 child, the event goes to that view; otherwise it goes to the root
 handler. Returns `{ok, Ops, Effects, Observed}`.
+
+The route's `on_event` hooks run first, once the target view is known. When one
+halts, the handler does not run and the reply is `{ok, [], Effects, Observed}`,
+the effects the hook's.
 """.
 -spec handle_event(Pid, ViewId, Event, Payload) -> {ok, Ops, Effects, Observed} when
     Pid :: pid(),
@@ -496,7 +579,7 @@ handle_event(Pid, ViewId, Event, Payload) ->
 -doc """
 SPA navigation: unmounts the current root handler, mounts a new one,
 and returns fresh page content. Equivalent to
-`navigate(Pid, NewHandler, InitBindings, [])`.
+`navigate(Pid, NewHandler, InitBindings, [], [])`.
 
 Transport-facing: the transport driving the live process (`arizona_socket`)
 calls it to serve a navigate frame. Apps navigate through the
@@ -509,23 +592,25 @@ when
     NewHandler :: module(),
     InitBindings :: map().
 navigate(Pid, NewHandler, InitBindings) ->
-    navigate(Pid, NewHandler, InitBindings, []).
+    navigate(Pid, NewHandler, InitBindings, [], []).
 
 -doc """
-SPA navigation with `on_mount` hooks for the new handler.
+SPA navigation with the new route's `on_mount` and `on_event` hooks. `OnEvent`
+replaces the old page's hooks, which never carry over, and is handed
+`InitBindings`.
 
-Transport-facing, like `navigate/3`: apps navigate through the
-`arizona_js:navigate/1,2` and `arizona_js:patch/1,2` effects.
+Transport-facing, like `navigate/3`.
 """.
--spec navigate(Pid, NewHandler, InitBindings, OnMount) ->
+-spec navigate(Pid, NewHandler, InitBindings, OnMount, OnEvent) ->
     {ok, binary(), binary() | map(), arizona_event_attrs:observed()}
 when
     Pid :: pid(),
     NewHandler :: module(),
     InitBindings :: map(),
-    OnMount :: on_mount().
-navigate(Pid, NewHandler, InitBindings, OnMount) ->
-    gen_server:call(Pid, {navigate, NewHandler, InitBindings, OnMount}, infinity).
+    OnMount :: on_mount(),
+    OnEvent :: on_event().
+navigate(Pid, NewHandler, InitBindings, OnMount, OnEvent) ->
+    gen_server:call(Pid, {navigate, NewHandler, InitBindings, OnMount, OnEvent}, infinity).
 
 -doc """
 In-place SPA navigation (`patch`): keeps the current root view mounted and
@@ -535,7 +620,10 @@ all survive; only the changed slots produce ops. Returns the diff ops plus
 any effects the reaction emitted (`handle_update`'s, folded with children's).
 
 The caller (the socket) only invokes this when the patched route resolves to
-the *same* root handler; a different handler must go through `navigate/4`.
+the *same* root handler; a different handler must go through `navigate/5`.
+
+`OnEvent` is the patched route's `on_event` hooks. They replace the ones in place
+and are handed `Params`: two routes may share a handler under different hooks.
 
 `mount/1` and `on_mount` do **not** re-run on a patch -- they belong to the
 mount phase, and a patch by definition does not remount (it would otherwise
@@ -546,13 +634,14 @@ socket's `do_patch`), so per-arrival, request-shaped derivation (session,
 path params, ...) flows in as `Params`; handler-specific per-navigation logic
 goes in `handle_update/3`, which sees both the new `Params` and the live state.
 """.
--spec patch(Pid, Params) ->
+-spec patch(Pid, Params, OnEvent) ->
     {ok, [arizona_diff:op()], [arizona_stateful:effect()], arizona_event_attrs:observed()}
 when
     Pid :: pid(),
-    Params :: map().
-patch(Pid, Params) ->
-    gen_server:call(Pid, {patch, Params}, infinity).
+    Params :: map(),
+    OnEvent :: on_event().
+patch(Pid, Params, OnEvent) ->
+    gen_server:call(Pid, {patch, Params, OnEvent}, infinity).
 
 -doc """
 Seeds the live process's `sent_fps` set with fingerprints already
@@ -619,7 +708,10 @@ when
     OnMount :: on_mount(),
     ParentMetadata :: logger:metadata() | undefined,
     ConnInfo :: #{
-        capabilities => map(), reconnect => boolean(), push_barrier => boolean()
+        capabilities => map(),
+        reconnect => boolean(),
+        push_barrier => boolean(),
+        on_event => on_event()
     }.
 init({Handler, InitBindings, TransportPid, OnMount, ParentMetadata, ConnInfo}) ->
     proc_lib:set_label({arizona_live, Handler}),
@@ -652,6 +744,7 @@ init({Handler, InitBindings, TransportPid, OnMount, ParentMetadata, ConnInfo}) -
         bindings = InitBindings,
         views = #{},
         on_mount = OnMount,
+        on_event = event_gate(maps:get(on_event, ConnInfo, []), InitBindings),
         transport_pid = TransportPid,
         sent_fps = #{},
         push_barrier = Barrier
@@ -702,15 +795,25 @@ handle_call(render_current, _From, #state{snapshot = Snap0, views = V} = State) 
     Snap = apply_pending_refresh(#{Id => true || Id := _ <- V}, V, Snap0),
     HTML = arizona_render:snapshot_html(Snap),
     {reply, {ok, iolist_to_binary(HTML), arizona_event_attrs:drain()}, State};
-handle_call({event, ViewId, Event, Payload}, From, #state{views = V0, bindings = B0} = State) ->
+handle_call(
+    {event, ViewId, Event, Payload},
+    From,
+    #state{handler = RootH, views = V0, bindings = B0} = State
+) ->
     ok = push_barrier(From, State),
     case V0 of
-        #{ViewId := _} ->
-            handle_child_event(ViewId, Event, Payload, From, State);
+        #{ViewId := #{handler := H}} ->
+            case run_on_event(ViewId, H, Event, Payload, State) of
+                cont -> handle_child_event(ViewId, Event, Payload, From, State);
+                {halt, Effects} -> halt_event(Effects, State)
+            end;
         #{} ->
             case maps:get(id, B0) of
                 ViewId ->
-                    handle_root_event(Event, Payload, State);
+                    case run_on_event(ViewId, RootH, Event, Payload, State) of
+                        cont -> handle_root_event(Event, Payload, State);
+                        {halt, Effects} -> halt_event(Effects, State)
+                    end;
                 RootId ->
                     %% Unknown view id -- neither the root nor a known child. Drop
                     %% it (no ops, no effects) instead of dispatching to the root,
@@ -737,10 +840,10 @@ handle_call({event, ViewId, Event, Payload}, From, #state{views = V0, bindings =
                     {reply, {ok, [], [], {[], []}}, State}
             end
     end;
-handle_call({navigate, NewHandler, NewIB, NewOnMount}, From, State) ->
+handle_call({navigate, NewHandler, NewIB, NewOnMount, NewOnEvent}, From, State) ->
     ok = push_barrier(From, State),
-    do_navigate_call(NewHandler, NewIB, NewOnMount, From, State);
-handle_call({patch, Params}, From, #state{handler = H, bindings = B0} = State) ->
+    do_navigate_call(NewHandler, NewIB, NewOnMount, NewOnEvent, From, State);
+handle_call({patch, Params, NewOnEvent}, From, #state{handler = H, bindings = B0} = State) ->
     ok = push_barrier(From, State),
     %% In-place navigation: the root view stays mounted. Deliver Params to its
     %% handle_update/3 (navigation as the root's prop source), then re-render
@@ -753,7 +856,11 @@ handle_call({patch, Params}, From, #state{handler = H, bindings = B0} = State) -
         patch_callback(H), H, B1, Resets, Effects, State
     ),
     {reply, {ok, Ops1, Effects1, arizona_event_attrs:drain()}, NewState#state{
-        bindings = B3, snapshot = Snap1, views = V1, sent_fps = Fps1
+        bindings = B3,
+        snapshot = Snap1,
+        views = V1,
+        sent_fps = Fps1,
+        on_event = event_gate(NewOnEvent, Params)
     }};
 handle_call(view_state, _From, #state{handler = H, bindings = B, views = V} = State) ->
     Views =
@@ -763,7 +870,7 @@ handle_call(view_state, _From, #state{handler = H, bindings = B, views = V} = St
         },
     {reply, #{handler => H, bindings => B, views => Views}, State}.
 
-handle_continue({navigate_mount, From, NewHandler, Merged, NewOnMount}, State) ->
+handle_continue({navigate_mount, From, NewHandler, Merged, NewOnMount, NewGate}, State) ->
     #state{transport_pid = TPid, sent_fps = Fps0, push_barrier = Barrier} = State,
     {NewViewId, {Snap, V1}, B2} = do_mount(NewHandler, Merged, #{}, NewOnMount),
     {PageContent1, Fps1, _Changed} = dedup_fp_val(page_content(Snap), Fps0),
@@ -774,6 +881,7 @@ handle_continue({navigate_mount, From, NewHandler, Merged, NewOnMount}, State) -
         snapshot = Snap,
         views = V1,
         on_mount = NewOnMount,
+        on_event = NewGate,
         transport_pid = TPid,
         sent_fps = Fps1,
         push_barrier = Barrier
@@ -909,6 +1017,15 @@ format_error({unknown_view, ViewId, Msg}, [{_M, _F, [_, _B, V0], _Info} | _]) ->
             "was embedded.",
             [ViewId, Msg, lists:sort(maps:keys(V0))]
         )
+    };
+format_error({bad_on_event_return, Hook, Value}, _ST) ->
+    #{
+        general => io_lib:format(
+            "on_event hook ~0tp returned ~0tp; it must return cont or "
+            "{halt, Effects}, with Effects a list. The event's handler did not "
+            "run.",
+            [Hook, Value]
+        )
     }.
 
 %% Internal: the one place a child view leaves the live process. Cancels its
@@ -1017,7 +1134,7 @@ page_content(#{f := _} = Snap) ->
 page_content(Snap) ->
     iolist_to_binary(arizona_render:snapshot_html(Snap)).
 
-do_navigate_call(NewHandler, NewIB, NewOnMount, From, State) ->
+do_navigate_call(NewHandler, NewIB, NewOnMount, NewOnEvent, From, State) ->
     #state{handler = OldH, bindings = OldB, views = OldV} = State,
     ok = cancel_pending_timers(),
     %% The outgoing page's children are discarded wholesale (the views map is
@@ -1060,7 +1177,8 @@ do_navigate_call(NewHandler, NewIB, NewOnMount, From, State) ->
     %% terminate/2 reads them only beside a snapshot). The mount runs in a
     %% continue -- before any other message -- from that state.
     {noreply, State#state{snapshot = undefined, views = #{}, pending_refresh = #{}},
-        {continue, {navigate_mount, From, NewHandler, Merged, NewOnMount}}}.
+        {continue,
+            {navigate_mount, From, NewHandler, Merged, NewOnMount, event_gate(NewOnEvent, NewIB)}}}.
 
 %% Every mount renders the snapshot only: the frame it answers carries the
 %% fingerprint payload, the document snapshot_html/1 rebuilds for a root with no
@@ -1080,6 +1198,38 @@ do_mount(H, B0, V0, OnMount) ->
     B3 = arizona_stream:clear_stream_pending(B2, arizona_stream:stream_keys(B2)),
     B4 = maps:merge(B3, Resets),
     {ViewId, Rendered, B4}.
+
+event_gate([], _Bindings) -> none;
+event_gate(OnEvent, Bindings) -> {OnEvent, Bindings}.
+
+%% The hooks see the bindings the route's middlewares produced, never the view's:
+%% a view can drop or overwrite any key of its own.
+run_on_event(_ViewId, _H, _Event, _Payload, #state{on_event = none}) ->
+    cont;
+run_on_event(ViewId, H, Event, Payload, #state{on_event = {Hooks, Bindings}}) ->
+    run_on_event_hooks(
+        Hooks, #{view_id => ViewId, handler => H, event => Event, payload => Payload}, Bindings
+    ).
+
+run_on_event_hooks([], _Event, _Bindings) ->
+    cont;
+run_on_event_hooks([Hook | Rest], Event, Bindings) ->
+    case call_on_event(Hook, Event, Bindings) of
+        cont ->
+            run_on_event_hooks(Rest, Event, Bindings);
+        {halt, Effects} when is_list(Effects) ->
+            {halt, Effects};
+        Other ->
+            erlang:error({bad_on_event_return, Hook, Other}, none, [
+                {error_info, #{module => ?MODULE}}
+            ])
+    end.
+
+call_on_event({Mod, Fun}, Event, Bindings) -> Mod:Fun(Event, Bindings);
+call_on_event(Fun, Event, Bindings) -> Fun(Event, Bindings).
+
+halt_event(Effects, State) ->
+    {reply, {ok, [], Effects, arizona_event_attrs:drain()}, State}.
 
 handle_root_event(Event, Payload, #state{handler = H, bindings = B0} = State) ->
     {B1, Resets, Effects} = arizona_stateful:call_handle_event(H, Event, Payload, B0),
@@ -1657,7 +1807,7 @@ push(Pid, ViewId, Ops, Effects) ->
 %% which ships them in a later frame, in order.
 %%
 %% Emitted only when the CALLER is the folding transport itself. `handle_event/4`,
-%% `patch/2` and `navigate/3,4` are exported, so any process can call them on a live process
+%% `patch/3` and `navigate/3,5` are exported, so any process can call them on a live process
 %% whose transport folds -- and a marker sent for someone else's call is one
 %% nobody drains, which would offset the transport's drain by one from then on
 %% (every later drain eats the previous cycle's marker, folds nothing, and lets a
