@@ -6,8 +6,10 @@ flight, with an effect dispatching a DOM event that carries what it answered and
 request's place in its page's order (`arizona_req:fetch_seq/1`, `none` when it has
 none). `save/2` also logs each request under the `token` its body carries, as
 `Value:Seq`, and marks the token `overlap` when a request arrives while another for
-it is still being handled; `log/2` answers that log. The table is created by
-`init/0`, from the test server's long-lived process. Drives
+it is still being handled; `log/2` answers that log. `hold/2` makes `save/2` keep its
+answer for a token until `release/2` (or a 10s timeout), so a test can act while a
+request is surely still running on the server. The table is created by `init/0`,
+from the test server's long-lived process. Drives
 `e2e/parallel/arizona_fetch_latest.spec.js`.
 """.
 
@@ -15,8 +17,12 @@ it is still being handled; `log/2` answers that log. The table is created by
 -export([search/2]).
 -export([save/2]).
 -export([log/2]).
+-export([hold/2]).
+-export([release/2]).
 
 -define(TABLE, ?MODULE).
+-define(HOLD_POLL_MS, 10).
+-define(HOLD_TRIES, 1000).
 
 -spec init() -> ok.
 init() ->
@@ -55,6 +61,7 @@ save(Req0, #{state := #{delay_ms := Ms}}) ->
         end,
     true = ets:insert(?TABLE, {{log, Token}, Log ++ [Entry] ++ [~"overlap" || Overlap]}),
     ok = timer:sleep(Ms),
+    ok = await_release(Token, ?HOLD_TRIES),
     _Remaining = ets:update_counter(?TABLE, {active, Token}, -1),
     Effect = arizona_js:dispatch_event(~"saved", #{value => Value, seq => Seq}),
     {arizona_controller:reply_effects([Effect]), Req2}.
@@ -64,14 +71,49 @@ save(Req0, #{state := #{delay_ms := Ms}}) ->
     Ctx :: arizona_controller:context(),
     Reply :: arizona_controller:reply().
 log(Req0, _Ctx) ->
-    {Qs, Req1} = arizona_req:params(Req0),
-    Token = proplists:get_value(~"token", Qs),
+    {Token, Req1} = token(Req0),
     Entries =
         case ets:lookup(?TABLE, {log, Token}) of
             [{_, Log}] -> Log;
             [] -> []
         end,
     {{200, [{~"content-type", ~"text/plain"}], lists:join(~",", Entries)}, Req1}.
+
+-spec hold(Req, Ctx) -> {Reply, Req} when
+    Req :: arizona_req:request(),
+    Ctx :: arizona_controller:context(),
+    Reply :: arizona_controller:reply().
+hold(Req0, _Ctx) ->
+    {Token, Req1} = token(Req0),
+    true = ets:insert(?TABLE, {{hold, Token}}),
+    {{204, [], <<>>}, Req1}.
+
+-spec release(Req, Ctx) -> {Reply, Req} when
+    Req :: arizona_req:request(),
+    Ctx :: arizona_controller:context(),
+    Reply :: arizona_controller:reply().
+release(Req0, _Ctx) ->
+    {Token, Req1} = token(Req0),
+    true = ets:delete(?TABLE, {hold, Token}),
+    {{204, [], <<>>}, Req1}.
+
+-spec token(Req) -> {binary(), Req} when Req :: arizona_req:request().
+token(Req0) ->
+    {Qs, Req1} = arizona_req:params(Req0),
+    {proplists:get_value(~"token", Qs), Req1}.
+
+%% Bounded, so a test that never releases cannot keep a handler running for good.
+-spec await_release(binary(), non_neg_integer()) -> ok.
+await_release(Token, Tries) ->
+    case ets:member(?TABLE, {hold, Token}) of
+        false ->
+            ok;
+        true when Tries > 0 ->
+            ok = timer:sleep(?HOLD_POLL_MS),
+            await_release(Token, Tries - 1);
+        true ->
+            error({hold_not_released, Token})
+    end.
 
 -spec seq(Req) -> {binary(), Req} when Req :: arizona_req:request().
 seq(Req0) ->

@@ -419,6 +419,10 @@ routes() ->
             action => save, state => #{delay_ms => 400}
         }},
         {get, <<"/fetch-latest/log">>, arizona_fetch_latest_controller, #{action => log}},
+        {post, <<"/fetch-latest/hold">>, arizona_fetch_latest_controller, #{action => hold}},
+        {post, <<"/fetch-latest/release">>, arizona_fetch_latest_controller, #{
+            action => release
+        }},
         %% arizona_js:push_event on_repeat -- a slow handler, so a repeat is raised while
         %% the first event awaits its reply (drop vs the default allow).
         {live, <<"/push-repeat">>, arizona_push_repeat, #{
