@@ -9699,27 +9699,50 @@ describe('fetch in flight', () => {
         expect(urls()).toEqual(['/save', '/save']);
     });
 
-    // A plain-list `?each` diffs by position: deleting a row patches its node to
-    // show the next row and removes the last node. The node is the holder, so its
-    // request stays on it: the row now shown there reads busy and a submit of it
-    // under `drop` is a repeat. Rows holding requests come from a stream.
+    // A plain-list `?each` has no row identity. A deletion that is all that changed
+    // removes the deleted row's own node ([OP_LIST_PATCH, [[REMOVE, idx]]]), so its
+    // request leaves with it, as with a stream...
+    const listRow = (n, text, fetch) =>
+        `<li az="r"><!--az:r-->${text}<!--/az--><form id="r${n}" method="post"${
+            fetch ? ` az-submit='${cmd([22, '/save', DROP])}'` : ''
+        }></form></li>`;
+    const list = (rows) => `<ul az="0"><!--az:0-->${rows.join('')}<!--/az--></ul>`;
+
+    it('lets a plain-list row deleted on its own take its busy mark and guard with it', async () => {
+        await page(list([listRow(0, 'a', true), listRow(1, 'b', true), listRow(2, 'c', true)]));
+        submit('r1');
+        mock.simulateMessage([[10, 'page:0', [[6, 1]]]], null);
+        expect(document.getElementById('r1')).toBeNull();
+        expect(document.getElementById('r2').hasAttribute('az-busy')).toBe(false);
+        submit('r2');
+        expect(urls()).toEqual(['/save', '/save']);
+    });
+
+    // ...but a deletion in the same update as a change to a later row is patched by
+    // position: the deleted row's node is rewritten to show its successor and the
+    // last node removed. The node is the holder, so its request stays on it: the row
+    // now shown there reads busy and a submit of it under `drop` is a repeat. Rows
+    // holding requests come from a stream.
     it('keeps a plain-list row node reused by position busy and guarded', async () => {
-        const form = `<form id="r0" method="post" az-submit='${cmd([22, '/save', DROP])}'></form>`;
-        await page(
-            `<ul az="0"><li><span az="1">a</span>${form}</li>` +
-                `<li az="2"><span>b</span><form id="r1" method="post"></form></li></ul>`,
-        );
-        submit('r0');
+        await page(list([listRow(0, 'a', true), listRow(1, 'b', true), listRow(2, 'c', true)]));
+        submit('r1');
         mock.simulateMessage(
             [
-                [0, 'page:1', 'b'],
-                [4, 'page:2'],
+                [
+                    10,
+                    'page:0',
+                    [
+                        [7, 1, [[0, 'r', 'C']]],
+                        [6, 2],
+                    ],
+                ],
             ],
             null,
         );
-        const reused = document.getElementById('r0');
+        const reused = document.getElementById('r1');
+        expect(reused.closest('li').textContent).toBe('C');
         expect(reused.hasAttribute('az-busy')).toBe(true);
-        submit('r0');
+        submit('r1');
         expect(urls()).toEqual(['/save']);
     });
 
