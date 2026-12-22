@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { constants as zlibConstants } from 'node:zlib';
-import filesize from 'rollup-plugin-filesize';
 import license from 'rollup-plugin-license';
 import { visualizer } from 'rollup-plugin-visualizer';
 import { build, createLogger, defineConfig } from 'vite';
@@ -59,7 +58,6 @@ export default defineConfig(({ mode }) => ({
                 },
             },
         }),
-        filesize({ showBrotliSize: true }),
         // Emit precompressed `.br` and `.gz` siblings so `roadrunner_static` can
         // serve them (nginx `brotli_static` / `gzip_static` style) over the
         // zero-copy sendfile path, preferring brotli for clients that accept it.
