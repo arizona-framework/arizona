@@ -1054,12 +1054,34 @@ handle_event(~"inc", _P, B) ->
   (`arizona_controller:reply_redirect/1`), not an HTTP 3xx. `keep_alive` (default `false`) maps to
   the browser's `fetch(url, { keepalive: true })` so a request fired just before a navigation
   completes instead of being cancelled (browser inflight-body cap ~64KB). `on_repeat` (`allow`,
-  the default, or `drop`) decides what a repeat does while the previous request is in flight -- the
-  same method and URL from the same holder (the form the request posts, else the trigger); `drop`
-  issues none and dispatches `arizona:fetch-dropped` instead. The holder carries `az-busy` while a
-  request it holds is in flight, under either policy (and while a `push_event` it holds under
-  `drop` awaits its reply); a reconnect resync moves the request, and a
-  pending `az-form-reset`, onto the node that replaces its holder. See "HTTP fetch" in `CLAUDE.md`.
+  the default, `drop` or `latest`) decides what a repeat does while the previous request is in
+  flight -- the same method and URL from the same holder (the form the request posts, else the
+  trigger); `drop` issues none and dispatches `arizona:fetch-dropped` (`reason: 'in_flight'`)
+  instead. `latest` keeps the newest: a GET/HEAD repeat aborts the older request and is issued,
+  any other method's is queued (one, built as raised, a newer one replacing it) and sent once the
+  request in flight got a response (any status) and its effects or `on_error` ran -- `latest`
+  orders sends, not server execution, so behind a request that got none (a network failure, a
+  page load cancelling it) the queued one is not sent but reported `reason: 'failed'` after its
+  `on_error`, a `keep_alive` one excepted; the aborted or replaced one runs
+  nothing of its answer and is reported with `reason: 'superseded'`. Every `latest` request carries
+  `az-fetch-seq: <page>:<n>` (`arizona_req:fetch_seq/1`): a random id of the document and its
+  rising count, ordered only within one page, a client claim the endpoint compares atomically with
+  its write; `az-*` request headers are reserved, and a cross-origin endpoint's `cors/1` must list
+  `~"az-fetch-seq"` in `headers`; `az-form-reset` resets
+  on the 2xx of the slot's last request only; a queued request whose page was replaced (a new
+  page put on screen since it was raised) is dropped with a warning and no
+  `arizona:fetch-dropped`, which would reach the new page's listeners -- as is the report of a
+  superseded or failed one from such a page -- while one whose turn comes as a navigate's reply is
+  still owed is sent (the page may stay: a full-load answer held back or cancelled), its response
+  judged as any is; a queued `keep_alive` one is sent anyway (at `pagehide` too), beside the one it
+  waited for.
+  The queue is per holder node, so a form a non-resync re-render replaces sends beside the old
+  one's request (`az-fetch-seq` orders them), and a 2xx landing between the user leaving and the
+  unload still sends the queued request, which the unload then cancels (use `keep_alive`).
+  The holder carries `az-busy` while a request it holds is in flight or queued, under any policy
+  (and while a `push_event` it holds under `drop` awaits its reply); a reconnect resync moves the
+  request, any request queued behind it, and a pending `az-form-reset`, onto the node that
+  replaces its holder. See "HTTP fetch" in `CLAUDE.md`.
 - `transition/1,2` -- wrap a command (or list) so its DOM change animates in a view
   transition (opts: `#{types => [binary()]}`); see "View transitions" below
 - `focus/1`, `blur/1` -- focus management

@@ -126,6 +126,35 @@ describe('static client (no server)', () => {
         }
     });
 
+    // A navigate here loads a page, so a keep_alive fetch queued under `latest`
+    // goes out as the page is hidden rather than after a settle that never runs.
+    it('sends a queued keep_alive fetch at pagehide, and not once stopped', async () => {
+        const { start } = await fresh();
+        const fetch = vi.fn(() => new Promise(() => {}));
+        vi.stubGlobal('fetch', fetch);
+        try {
+            const opts = { method: 'post', on_repeat: 'latest', keep_alive: true };
+            document.body.innerHTML =
+                `<form id="f" method="post" az-submit='${attr([22, '/save', opts])}'><input name="q" value="a"></form>` +
+                embed(['az-submit']);
+            stop = start();
+            const form = /** @type {HTMLFormElement} */ (document.getElementById('f'));
+            form.requestSubmit();
+            form.requestSubmit();
+            expect(fetch).toHaveBeenCalledTimes(1);
+            window.dispatchEvent(new Event('pagehide'));
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(fetch.mock.calls[1][1].keepalive).toBe(true);
+            form.requestSubmit();
+            stop();
+            stop = null;
+            window.dispatchEvent(new Event('pagehide'));
+            expect(fetch).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('switches a ?local tab in the browser', async () => {
         const { start, get } = await fresh();
         document.body.innerHTML =

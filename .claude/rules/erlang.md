@@ -171,7 +171,8 @@ Four names are reserved because the framework writes them itself: `az` (the elem
 address) and `az-local` (the `?local` descriptor), where a duplicate would misroute a patch,
 `az-ctl`, where an authored one would mark a control the server does not render, and
 `az-busy`, the client's marker on a holder while a request its policy tracks is in flight
-(a `fetch`, or a `push_event` under `on_repeat => drop` awaiting its reply), where an
+(a `fetch`, one queued under `on_repeat => latest` included, or a `push_event` under
+`on_repeat => drop` awaiting its reply), where an
 authored one would show a form busy with nothing in flight. Any of them in a
 template is a compile error (`reserved_attr`), in any form (`{az, V}`, bare `az`,
 `<<"az">>`, `az_local`, `az_ctl`, `az_busy`).

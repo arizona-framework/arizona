@@ -17,6 +17,9 @@
 -export([headers_lazy_loads_and_caches/1]).
 -export([user_agent_returns_header/1]).
 -export([user_agent_absent_is_empty/1]).
+-export([fetch_seq_reads_page_and_seq/1]).
+-export([fetch_seq_absent_is_error/1]).
+-export([fetch_seq_malformed_is_error/1]).
 -export([body_threads_updated_raw/1]).
 -export([body_read_error_is_returned/1]).
 -export([put_resp_header_accumulates/1]).
@@ -60,6 +63,9 @@ groups() ->
             headers_lazy_loads_and_caches,
             user_agent_returns_header,
             user_agent_absent_is_empty,
+            fetch_seq_reads_page_and_seq,
+            fetch_seq_absent_is_error,
+            fetch_seq_malformed_is_error,
             body_threads_updated_raw,
             body_read_error_is_returned,
             put_resp_header_accumulates,
@@ -188,6 +194,56 @@ user_agent_absent_is_empty(Config) when is_list(Config) ->
     Req = arizona_req_test_adapter:new(#{headers => #{}}),
     {Got, _Req1} = arizona_req:user_agent(Req),
     ?assertEqual(<<>>, Got).
+
+%% The `az-fetch-seq` a `latest` fetch carries: its page and its place on it.
+fetch_seq_reads_page_and_seq(Config) when is_list(Config) ->
+    Page = ~"AbCdEfGhIjKlMnOpQr-_09",
+    Req0 = arizona_req_test_adapter:new(#{headers => #{~"az-fetch-seq" => <<Page/binary, ":42">>}}),
+    {Got, Req1} = arizona_req:fetch_seq(Req0),
+    ?assertEqual({ok, {Page, 42}}, Got),
+    %% Built on headers/1, which caches; a second read short-circuits.
+    ?assertEqual({Got, Req1}, arizona_req:fetch_seq(Req1)).
+
+fetch_seq_absent_is_error(Config) when is_list(Config) ->
+    Req = arizona_req_test_adapter:new(#{headers => #{}}),
+    ?assertMatch({error, _}, arizona_req:fetch_seq(Req)).
+
+%% The header is a client claim: anything but `<page>:<n>` -- 22 base64url
+%% characters, then a positive decimal integer of at most 16 digits, no sign or
+%% leading zero -- is `error`, never a crash.
+fetch_seq_malformed_is_error(Config) when is_list(Config) ->
+    Page = ~"AbCdEfGhIjKlMnOpQr-_09",
+    [
+        %% Paired with the value, so a failure names it.
+        ?assertMatch(
+            {Value, {error, _}},
+            {Value,
+                arizona_req:fetch_seq(
+                    arizona_req_test_adapter:new(#{headers => #{~"az-fetch-seq" => Value}})
+                )}
+        )
+     || Value <- [
+            <<>>,
+            ~"1",
+            Page,
+            <<Page/binary, ":">>,
+            <<Page/binary, "1">>,
+            <<"AbCdEfGhIjKlMnOpQr-_0:1">>,
+            <<"AbCdEfGhIjKlMnOpQr-_090:1">>,
+            <<"AbCdEfGhIjKlMnOpQr+/09:1">>,
+            <<"AbCdEfGhIjKlMnOpQr-_0=:1">>,
+            <<"AbCdEfGhIjKlMnOpQr-_\x{e9}9:1">>,
+            <<Page/binary, ":0">>,
+            <<Page/binary, ":01">>,
+            <<Page/binary, ":-1">>,
+            <<Page/binary, ":+1">>,
+            <<Page/binary, ":1.5">>,
+            <<Page/binary, ":1 ">>,
+            <<Page/binary, ":1:2">>,
+            <<Page/binary, ":12345678901234567">>,
+            <<Page/binary, ":1, ", Page/binary, ":2">>
+        ]
+    ].
 
 body_threads_updated_raw(Config) when is_list(Config) ->
     %% read_body in the test adapter returns {ok, Body, Raw#{body_read => true}}.

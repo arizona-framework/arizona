@@ -409,6 +409,12 @@ The default Origin check still runs on the request that follows a preflight,
 so an origin listed here must also be in `csrf_origins` (or the route sets
 `check_origin => false`); otherwise the browser gets a preflight `204` and
 then a `403`.
+
+A request header the browser does not safelist is allowed only when listed in
+`headers` (default `[]`). An `arizona_js:fetch/2` under `on_repeat => latest`
+sends `az-fetch-seq`, so a cross-origin endpoint it reaches lists
+`~"az-fetch-seq"` there; otherwise every preflight fails and the request runs
+its `on_error`.
 """.
 -spec cors(Config) -> http_transform() when
     Config :: map().
