@@ -431,19 +431,12 @@ Ends the page of the live process `Pid`: `Effects` go to the client, then the
 process stops with `{shutdown, disconnect}`, its `unmount/1` runs and the socket
 closes `1000`, which clients do not reconnect from.
 
-Call it from anywhere, for any reason the app has to end a page: a ban, a revoked
-login, a suspended tenant. Nothing in the framework subscribes pages for it, so
-name them yourself, one channel per thing that can be ended, and end each:
-
-```erlang
-ok = my_accounts:ban(UserId),
-Effects = [arizona_js:navigate(~"/login?reason=banned", #{full => true})],
-[ok = arizona_live:disconnect(Pid, Effects)
- || Pid <- arizona_pubsub:subscribers({user_pages, UserId})]
-```
-
-Revoke first. The close is what a client that ignores the effects gets; what keeps
-it from opening the page again is the route's middlewares refusing it.
+The framework subscribes no page for it: the app does, and revokes the access
+before it ends the pages, since only the route's middlewares keep a client from
+opening them again. "Ending live pages" in `docs/architecture.md` has the whole
+recipe, for a ban and for a logout. Two callers must not use it: the action that
+sets the user's own cookie (the load it starts cancels that response), and a mount
+hook ending other pages (a reload loop).
 
 It is a message, so it takes its turn:
 
@@ -452,35 +445,35 @@ It is a message, so it takes its turn:
 - From a handler, `disconnect(self(), Effects)` ends the page once the event is
   answered, its ops and effects first.
 - A process that is gone is `ok`, and one on another node works the same.
-- A process that has not mounted yet (a reconnect still to resync) stops at once
-  and sends nothing: it has no page, and none is rendered.
+- A process that has not mounted yet (a reconnect still to resync) sends the
+  effects, to the page the client still shows, and stops without rendering one.
 
-`Effects` is a flat list, as a handler returns, and has no default since clients
-differ. `arizona_js:navigate/2` with `#{full => true}` works on all of them.
-Without a load the page stays on screen, dead: it gets nothing more and can send
-nothing. That is what `[]` does, `arizona_js:reload/0` on a `?json` client (only a
-browser runs it), and a load the user cancels (a `beforeunload` prompt).
+`Effects` is a flat list, as a handler returns. Without a page load among them the
+page stays on screen, dead: it gets nothing more and can send nothing. `[]` does
+that, as does a load the user cancels (a `beforeunload` prompt).
+`arizona_js:navigate/2` with `#{full => true}` loads any URL in a browser; a
+`?json` client connects to it instead, so it must name a live route, and
+`arizona_js:reload/0` does nothing there.
 
-A `navigate`/`patch` with a `flash` opt raises `flash_outside_live_effect` in the
-caller: the socket that would carry the flash is closing. Name the reason in the
-URL.
+Effects the client cannot be sent raise here, in the caller: a payload JSON has no
+form for, a binary that is not UTF-8, or a `flash` opt (`flash_outside_live_effect`:
+the socket that would carry it is closing, so name the reason in the URL).
 
 `Pid` started without a transport has nobody to send `Effects` to and just stops.
 An `unmount/1` that raises is a crash like on any exit: the effects still go out
 first, but the socket closes `4500` and the client may reconnect, for the route's
 middlewares to refuse.
-
-Do not call it from the action that sets the user's own cookie, nor for other pages
-from a mount hook. See "Ending live pages" in `docs/architecture.md` for why, the
-hook that subscribes the pages, and logout.
 """.
 -spec disconnect(Pid, Effects) -> ok when
     Pid :: pid(),
     Effects :: arizona_stateful:effects().
 disconnect(Pid, Effects) ->
-    %% Checked here, where the caller can see it: raised in the socket, it would
-    %% turn the deliberate close into a crash the client reconnects from.
-    ok = arizona_effect:refuse_flashes(Effects),
+    %% Encoded here for its errors alone: raised in the socket, they would turn the
+    %% deliberate close into a crash the client reconnects from.
+    ok = lists:foreach(
+        fun({arizona_effect, _} = Effect) -> <<_/binary>> = arizona_effect:encode_json(Effect) end,
+        Effects
+    ),
     Pid ! {arizona_live_disconnect, Effects},
     ok.
 
@@ -828,14 +821,13 @@ handle_info({arizona_drain, _Deadline}, State) ->
     %% `{stop, Bindings, []}` `call_handle_drain/3` returns for a handler that
     %% does not export the callback.
     {stop, {shutdown, drain}, State};
-handle_info({arizona_live_disconnect, _Effects}, #state{snapshot = undefined} = State) ->
-    %% No page was delivered on this connection (a deferred reconnect resync).
-    %% Dropped below, the disconnect would let the resync mount and ship one.
-    {stop, {shutdown, disconnect}, State};
-handle_info({arizona_live_disconnect, Effects}, #state{transport_pid = TPid} = State) ->
+handle_info(
+    {arizona_live_disconnect, Effects}, #state{transport_pid = TPid, bindings = B} = State
+) ->
     %% Pushed before the exit, so the transport forwards the effects ahead of the
-    %% close, and before unmount/1, which may raise.
-    push(TPid, root_view_id(State), [], Effects),
+    %% close, and before unmount/1, which may raise. Not mounted yet (a deferred
+    %% reconnect resync), there may be no `id`: a push with no ops needs none.
+    push(TPid, maps:get(id, B, undefined), [], Effects),
     {stop, {shutdown, disconnect}, State};
 handle_info(_Info, #state{snapshot = undefined} = State) ->
     {noreply, State};

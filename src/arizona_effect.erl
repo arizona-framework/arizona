@@ -51,7 +51,6 @@ content shipped to the page.
 -export([to_wire/1]).
 -export([nest/2]).
 -export([mapfold_nested/3]).
--export([refuse_flashes/1]).
 -export([format_error/2]).
 
 %% --------------------------------------------------------------------
@@ -264,19 +263,6 @@ capture, this module's flash refusal).
 mapfold_nested(Fun, Acc0, [Op | Args0]) ->
     {Args, Acc} = lists:mapfoldl(fun(A, Acc1) -> nested_arg(Fun, A, Acc1) end, Acc0, Args0),
     {[Op | Args], Acc}.
-
--doc """
-Checks a flat list of effects no handler returns (`arizona_live:disconnect/2`):
-raises `flash_outside_live_effect` for a `navigate`/`patch` with a `flash` opt, at
-any depth, and `function_clause` for anything but a flat list of commands.
-""".
--spec refuse_flashes(Effects) -> ok when
-    Effects :: [cmd()].
-refuse_flashes([]) ->
-    ok;
-refuse_flashes([{?MODULE, Cmd} | Rest]) ->
-    ok = refuse_flash(Cmd),
-    refuse_flashes(Rest).
 
 -doc """
 Formats the errors this module raises with an `error_info` annotation. Picked up

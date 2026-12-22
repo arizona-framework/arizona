@@ -169,12 +169,13 @@
     stream_children_rendered_by_drain_mount_once/1,
     disconnect_pushes_effects_then_stops/1,
     disconnect_runs_nothing_queued_behind_it/1,
-    disconnect_before_mount_stops_at_once/1,
+    disconnect_before_mount_ships_the_effects/1,
     disconnect_without_a_transport_stops/1,
     disconnect_of_a_dead_process_is_ok/1,
     disconnect_with_raising_unmount_keeps_the_effects/1,
     disconnect_refuses_a_flash/1,
     disconnect_refuses_what_is_not_an_effect_list/1,
+    disconnect_refuses_effects_the_wire_cannot_carry/1,
     on_mount_transforms_bindings/1,
     on_mount_works_on_navigate/1,
     on_mount_empty_is_noop/1,
@@ -363,12 +364,13 @@ groups() ->
         {disconnect, [parallel], [
             disconnect_pushes_effects_then_stops,
             disconnect_runs_nothing_queued_behind_it,
-            disconnect_before_mount_stops_at_once,
+            disconnect_before_mount_ships_the_effects,
             disconnect_without_a_transport_stops,
             disconnect_of_a_dead_process_is_ok,
             disconnect_with_raising_unmount_keeps_the_effects,
             disconnect_refuses_a_flash,
-            disconnect_refuses_what_is_not_an_effect_list
+            disconnect_refuses_what_is_not_an_effect_list,
+            disconnect_refuses_effects_the_wire_cannot_carry
         ]},
         {on_mount, [parallel], [
             on_mount_transforms_bindings,
@@ -3603,16 +3605,21 @@ disconnect_runs_nothing_queued_behind_it(Config) when is_list(Config) ->
         [{arizona_push, _, _, _, _}, {unmounted, _}, {'EXIT', Pid, _}], until_exit(Pid)
     ).
 
-disconnect_before_mount_stops_at_once(Config) when is_list(Config) ->
-    %% Nothing has mounted, so there is no page to end: no effects, no unmount/1,
-    %% and a mount queued behind it renders nothing.
+disconnect_before_mount_ships_the_effects(Config) when is_list(Config) ->
+    %% The user of a reconnect has a page on screen before the view mounts, so the
+    %% effects go out. No unmount/1, and a mount queued behind it renders nothing.
+    %% The bindings carry no `id` yet: the handler's mount/1 sets it.
     process_flag(trap_exit, true),
     {ok, Pid} = arizona_live:start_link(
         arizona_disconnectable, #{notify => self()}, self(), []
     ),
     ok = arizona_live:disconnect(Pid, bye_effects()),
     ?assertExit(_, arizona_live:mount(Pid)),
-    ?assertEqual([{'EXIT', Pid, {shutdown, disconnect}}], until_exit(Pid)).
+    Effects = bye_effects(),
+    ?assertMatch(
+        [{arizona_push, _, [], Effects, _}, {'EXIT', Pid, {shutdown, disconnect}}],
+        until_exit(Pid)
+    ).
 
 disconnect_without_a_transport_stops(Config) when is_list(Config) ->
     %% No peer to send the effects to: the process unmounts and stops.
@@ -3663,6 +3670,20 @@ disconnect_refuses_what_is_not_an_effect_list(Config) when is_list(Config) ->
         ?assertError(function_clause, arizona_live:disconnect(Pid, Effects))
      || Effects <- [Reload, [[Reload]], [reload]]
     ],
+    ?assertMatch({ok, [[?OP_TEXT, _, ~"1"]], [], _}, event(Pid, ~"inc")).
+
+disconnect_refuses_effects_the_wire_cannot_carry(Config) when is_list(Config) ->
+    %% Raised in the caller: raised in the socket, it would close the page 4500,
+    %% which the client reconnects from.
+    Pid = disconnectable(self()),
+    ?assertError(
+        {unsupported_type, Pid},
+        arizona_live:disconnect(Pid, [arizona_js:push_event(~"bye", #{pid => Pid})])
+    ),
+    ?assertError(
+        {non_utf8_render, 16#E9, 4},
+        arizona_live:disconnect(Pid, [arizona_js:navigate(<<"/caf", 16#E9>>, #{full => true})])
+    ),
     ?assertMatch({ok, [[?OP_TEXT, _, ~"1"]], [], _}, event(Pid, ~"inc")).
 
 bye_effects() ->

@@ -59,7 +59,7 @@
 -export([disconnect_from_handler_answers_the_event_first/1]).
 -export([disconnect_queued_behind_a_navigate_lets_it_finish/1]).
 -export([navigation_behind_a_disconnect_never_runs/1]).
--export([disconnect_during_deferred_resync_ships_no_page/1]).
+-export([disconnect_during_deferred_resync_ships_only_the_effects/1]).
 -export([disconnect_under_resync_mount_closes_normal/1]).
 -export([disconnect_with_raising_unmount_closes_crash/1]).
 -export([mount_hook_refusal_during_deferred_resync_ships_no_page/1]).
@@ -169,7 +169,7 @@ all() ->
         disconnect_from_handler_answers_the_event_first,
         disconnect_queued_behind_a_navigate_lets_it_finish,
         navigation_behind_a_disconnect_never_runs,
-        disconnect_during_deferred_resync_ships_no_page,
+        disconnect_during_deferred_resync_ships_only_the_effects,
         disconnect_under_resync_mount_closes_normal,
         disconnect_with_raising_unmount_closes_crash,
         mount_hook_refusal_during_deferred_resync_ships_no_page,
@@ -1329,9 +1329,10 @@ navigation_behind_a_disconnect_never_runs(Config) when is_list(Config) ->
      || Frame <- [navigate_frame(~"/rc", 5), patch_frame(~"/same", 6)]
     ].
 
-disconnect_during_deferred_resync_ships_no_page(Config) when is_list(Config) ->
-    %% The view of a deferred reconnect has not mounted: the frame that would have
-    %% flushed the resync finds the process gone, and nothing ships.
+disconnect_during_deferred_resync_ships_only_the_effects(Config) when is_list(Config) ->
+    %% The view of a deferred reconnect has not mounted, but the client shows the
+    %% page it had: it gets the effects, whatever frame would have flushed the
+    %% resync, and no page.
     [
         begin
             Socket = disconnectable_socket(#{reconnect => true, fps_follow => true}),
@@ -1339,14 +1340,17 @@ disconnect_during_deferred_resync_ships_no_page(Config) when is_list(Config) ->
             Ref = erlang:monitor(process, Pid),
             ok = arizona_live:disconnect(Pid, bye_effects()),
             ok = await_down(Ref, Pid),
-            ?assertMatch({[], {close, 1000, <<>>, _}}, settle(Settle(Socket), Socket))
+            {[Bye], Close} = settle(Settle(Socket), Socket),
+            ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+            ?assertMatch({close, 1000, <<>>, _}, Close)
         end
      || Settle <- [
             fun(Socket) -> arizona_socket:handle_in(fps_frame(), Socket) end,
             fun(Socket) ->
                 arizona_socket:handle_in(event_frame(~"disconnectable", ~"inc", 1), Socket)
             end,
-            fun(Socket) -> arizona_socket:handle_info(arizona_resync_timeout, Socket) end
+            fun(Socket) -> arizona_socket:handle_info(arizona_resync_timeout, Socket) end,
+            fun(Socket) -> {ok, Socket} end
         ]
     ].
 
@@ -1360,10 +1364,12 @@ disconnect_under_resync_mount_closes_normal(Config) when is_list(Config) ->
     ok = arizona_live:disconnect(Pid, bye_effects()),
     %% The disconnect, the fingerprints and the mount.
     true = is_pid(spawn_link(fun() -> resume_when_queued(Pid, 3) end)),
-    ?assertMatch(
-        {{[], {close, 1000, <<>>, _}}, 0},
-        error_logs(fun() -> settle(arizona_socket:handle_in(fps_frame(), Socket), Socket) end)
-    ).
+    {{[Bye], Close}, Logs} = error_logs(fun() ->
+        settle(arizona_socket:handle_in(fps_frame(), Socket), Socket)
+    end),
+    ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
+    ?assertMatch({close, 1000, <<>>, _}, Close),
+    ?assertEqual(0, Logs).
 
 disconnect_with_raising_unmount_closes_crash(Config) when is_list(Config) ->
     %% A raising unmount/1 is a crash (4500) here as on every exit; the effects
