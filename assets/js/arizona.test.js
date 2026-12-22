@@ -9589,8 +9589,16 @@ describe('fetch in flight', () => {
     beforeEach(() => {
         originalFetch = globalThis.fetch;
         pending = [];
+        // Honors an AbortSignal as the browser does: the request rejects with an
+        // AbortError, whatever the response.
         globalThis.fetch = vi.fn(
-            () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+            (_url, init) =>
+                new Promise((resolve, reject) => {
+                    pending.push({ resolve, reject });
+                    init?.signal?.addEventListener('abort', () =>
+                        reject(new DOMException('The operation was aborted.', 'AbortError')),
+                    );
+                }),
         );
     });
 
@@ -10314,6 +10322,749 @@ describe('fetch in flight', () => {
                 q().value = 'again';
                 mod.applyEffects([[25, '#f']]);
                 expect(q().value).toBe('');
+            });
+        });
+    });
+
+    describe('under on_repeat latest', () => {
+        const LATEST = { on_repeat: 'latest' };
+        const SEQ = 'az-fetch-seq';
+        /** The `[page, n]` request `i` was stamped with, as the server reads the header. */
+        const seqOf = (i) => {
+            const value = new Headers(init(i).headers).get(SEQ);
+            const m = /^([A-Za-z0-9_-]{22}):([1-9][0-9]*)$/.exec(value ?? '');
+            expect(m, `${SEQ}: ${value}`).not.toBeNull();
+            return [m[1], Number(m[2])];
+        };
+
+        /** The init fetch() was called with for request `i`. */
+        const init = (i) => globalThis.fetch.mock.calls[i][1];
+        const q = () => /** @type {HTMLInputElement} */ (document.querySelector('[name=q]'));
+
+        /** A form fetching `url` under `latest`, holding one field `q`. */
+        const FORM = (method, url = '/save', extra = {}, attrs = '') =>
+            `<form id="f" method="${method}" ${attrs} az-submit='${cmd([22, url, { ...LATEST, ...extra }])}'><input name="q" value="a"></form>`;
+
+        /** Record the events of `type` dispatched while `fn` runs, wherever they bubble. */
+        async function caught(type, fn) {
+            const seen = [];
+            const on = (e) => seen.push(e);
+            document.addEventListener(type, on);
+            try {
+                await fn(seen);
+            } finally {
+                document.removeEventListener(type, on);
+            }
+            return seen;
+        }
+
+        describe('a GET or HEAD repeat', () => {
+            it.each(['get', 'head'])(
+                'aborts the older %s and issues the repeat, reporting it superseded on the holder',
+                async (method) => {
+                    await page(FORM(method, '/search'));
+                    const form = document.getElementById('f');
+                    const M = method.toUpperCase();
+                    const dropped = await caught('arizona:fetch-dropped', async () => {
+                        submit('f');
+                        q().value = 'b';
+                        submit('f');
+                    });
+                    expect(urls()).toEqual(['/search?q=a', '/search?q=b']);
+                    expect(init(0).signal.aborted).toBe(true);
+                    expect(init(1).signal.aborted).toBe(false);
+                    expect(dropped).toHaveLength(1);
+                    expect(dropped[0].target).toBe(form);
+                    expect(dropped[0].bubbles).toBe(true);
+                    expect(dropped[0].cancelable).toBe(false);
+                    expect(dropped[0].detail).toEqual({
+                        url: '/search',
+                        method: M,
+                        reason: 'superseded',
+                    });
+                },
+            );
+
+            it('runs no effects, on_error or fetch-error for the aborted one', async () => {
+                await page(FORM('get', '/search', { on_error: [9, 'err', {}] }));
+                const err = vi.fn();
+                document.addEventListener('err', err);
+                const failed = await caught('arizona:fetch-error', async () => {
+                    submit('f');
+                    submit('f');
+                    await flush();
+                });
+                document.removeEventListener('err', err);
+                expect(init(0).signal.aborted).toBe(true);
+                expect(failed).toHaveLength(0);
+                expect(err).not.toHaveBeenCalled();
+            });
+
+            it('applies nothing from an aborted response whose body was still being read', async () => {
+                await page(FORM('get', '/search'));
+                let finish;
+                const body = new Promise((r) => {
+                    finish = r;
+                });
+                const done = vi.fn();
+                document.addEventListener('done', done);
+                try {
+                    submit('f');
+                    pending[0].resolve({ ok: true, status: 200, text: () => body });
+                    await flush();
+                    submit('f');
+                    finish('{"e":[[9,"done",{}]]}');
+                    await flush();
+                    expect(done).not.toHaveBeenCalled();
+                    pending[1].resolve(response(200, '{"e":[[9,"done",{}]]}'));
+                    await flush();
+                    expect(done).toHaveBeenCalledTimes(1);
+                } finally {
+                    document.removeEventListener('done', done);
+                }
+            });
+
+            it('keeps the holder busy until the latest one settles', async () => {
+                await page(FORM('get', '/search'));
+                const form = document.getElementById('f');
+                submit('f');
+                submit('f');
+                await flush();
+                expect(form.hasAttribute('az-busy')).toBe(true);
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(form.hasAttribute('az-busy')).toBe(false);
+            });
+
+            it('supersedes nothing once the earlier one settled, the holder still busy elsewhere', async () => {
+                const mod = await page('<div id="x"></div>');
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    mod.applyEffects([[22, '/poll', { method: 'get', ...LATEST }]]);
+                    mod.applyEffects([[22, '/other', { body: {} }]]);
+                    pending[0].resolve(response(200, ''));
+                    await flush();
+                    mod.applyEffects([[22, '/poll', { method: 'get', ...LATEST }]]);
+                });
+                expect(dropped).toHaveLength(0);
+                expect(urls()).toEqual(['/poll', '/other', '/poll']);
+            });
+
+            // The holder's flight outlives the request (another slot is busy), so
+            // the repeat its on_error raises finds the settled one still named
+            // the slot's newest unless the settle forgot it first.
+            it('reports nothing superseded when its on_error raises it again', async () => {
+                const retry = [22, '/search', { method: 'get', ...LATEST }];
+                await page(
+                    `<form id="f" method="get" az-submit='${cmd([
+                        [22, '/search', { method: 'get', ...LATEST, on_error: retry }],
+                        [22, '/other', {}],
+                    ])}'><input name="q" value="a"></form>`,
+                );
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    submit('f');
+                    pending[0].reject(new TypeError('Failed to fetch'));
+                    await flush();
+                });
+                expect(dropped).toHaveLength(0);
+                expect(urls()).toEqual(['/search?q=a', '/other?q=a', '/search?q=a']);
+                expect(init(2).signal.aborted).toBe(false);
+            });
+
+            it('reports a server effect GET superseded on the document', async () => {
+                const mod = await page('<div id="x"></div>');
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    mod.applyEffects([[22, '/poll', { method: 'get', ...LATEST }]]);
+                    mod.applyEffects([[22, '/poll', { method: 'get', ...LATEST }]]);
+                });
+                expect(dropped.map((e) => e.target)).toEqual([document]);
+                expect(init(0).signal.aborted).toBe(true);
+            });
+        });
+
+        describe('a repeat of any other method', () => {
+            it('is queued until the request in flight settles, never aborting it', async () => {
+                await page(FORM('post'));
+                const form = document.getElementById('f');
+                submit('f');
+                q().value = 'b';
+                submit('f');
+                expect(urls()).toEqual(['/save']);
+                expect(init(0).signal?.aborted ?? false).toBe(false);
+                expect(form.hasAttribute('az-busy')).toBe(true);
+                pending[0].resolve(response(200, '{"e":[]}'));
+                await flush();
+                expect(urls()).toEqual(['/save', '/save']);
+                expect(String(init(1).body)).toBe('q=b');
+                expect(form.hasAttribute('az-busy')).toBe(true);
+                pending[1].resolve(response(200, '{"e":[]}'));
+                await flush();
+                expect(form.hasAttribute('az-busy')).toBe(false);
+                expect(urls()).toHaveLength(2);
+            });
+
+            it('sends what the form held when the repeat was raised', async () => {
+                await page(FORM('post', '/save', {}, 'az-form-reset'));
+                submit('f');
+                q().value = 'b';
+                submit('f');
+                q().value = 'c';
+                expect(urls()).toEqual(['/save']);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(String(init(1).body)).toBe('q=b');
+            });
+
+            it('sends an explicit body, method and headers as they were raised', async () => {
+                const mod = await page('<div id="x"></div>');
+                const effect = (n) => [
+                    22,
+                    '/put',
+                    { ...LATEST, method: 'put', body: { n }, headers: { 'x-n': String(n) } },
+                ];
+                mod.applyEffects([effect(1)]);
+                mod.applyEffects([effect(2)]);
+                expect(urls()).toEqual(['/put']);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toEqual(['/put', '/put']);
+                expect(init(1).method).toBe('PUT');
+                expect(init(1).body).toBe('{"n":2}');
+                expect(init(1).headers['x-n']).toBe('2');
+                expect(init(1).headers['content-type']).toBe('application/json');
+            });
+
+            it('replaces a queued repeat with a newer one, reporting the replaced one superseded', async () => {
+                await page(FORM('post'));
+                const form = document.getElementById('f');
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    submit('f');
+                    q().value = 'b';
+                    submit('f');
+                    q().value = 'c';
+                    submit('f');
+                });
+                expect(dropped).toHaveLength(1);
+                expect(dropped[0].target).toBe(form);
+                expect(dropped[0].detail).toEqual({
+                    url: '/save',
+                    method: 'POST',
+                    reason: 'superseded',
+                });
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toEqual(['/save', '/save']);
+                expect(String(init(1).body)).toBe('q=c');
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toHaveLength(2);
+                expect(form.hasAttribute('az-busy')).toBe(false);
+            });
+
+            // The queued one goes out once the current one is done with: released,
+            // and its effects or on_error run.
+            it.each([
+                [
+                    'a 2xx with effects',
+                    (p) => p.resolve(response(200, '{"e":[[9,"done",{}]]}')),
+                    'done',
+                ],
+                [
+                    'a 4xx with effects',
+                    (p) => p.resolve(response(422, '{"e":[[9,"done",{}]]}')),
+                    'done',
+                ],
+                ['a non-JSON page', (p) => p.resolve(response(500, '<h1>boom</h1>')), 'err'],
+                ['an empty non-2xx', (p) => p.resolve(response(503, '')), 'err'],
+            ])(
+                'sends the queued one after %s, once its effects or on_error ran',
+                async (_l, settle, ev) => {
+                    await page(FORM('post', '/save', { on_error: [9, 'err', {}] }));
+                    const seen = [];
+                    const on = () => seen.push(urls().length);
+                    document.addEventListener(ev, on);
+                    try {
+                        submit('f');
+                        submit('f');
+                        settle(pending[0]);
+                        await flush();
+                        expect(seen).toEqual([1]);
+                        expect(urls()).toEqual(['/save', '/save']);
+                    } finally {
+                        document.removeEventListener(ev, on);
+                    }
+                },
+            );
+
+            it('sends the queued one after an effect that throws', async () => {
+                await page(FORM('post'));
+                const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+                submit('f');
+                submit('f');
+                expect(urls()).toEqual(['/save']);
+                pending[0].resolve(response(200, '{"e":[[7,"[[[bad","x","y"]]}'));
+                await flush();
+                expect(err).toHaveBeenCalled();
+                expect(urls()).toEqual(['/save', '/save']);
+            });
+
+            it('is queued behind a default request in flight in the same slot', async () => {
+                const mod = await page('<div id="x"></div>');
+                mod.applyEffects([[22, '/p', { body: {} }]]);
+                mod.applyEffects([[22, '/p', { ...LATEST, body: {} }]]);
+                expect(urls()).toEqual(['/p']);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toEqual(['/p', '/p']);
+            });
+
+            it('waits for every request in flight ahead of it, not only the first', async () => {
+                const mod = await page('<div id="x"></div>');
+                mod.applyEffects([[22, '/p', { body: {} }]]);
+                mod.applyEffects([[22, '/p', { body: {} }]]);
+                mod.applyEffects([[22, '/p', { ...LATEST, body: {} }]]);
+                expect(urls()).toEqual(['/p', '/p']);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toEqual(['/p', '/p']);
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toEqual(['/p', '/p', '/p']);
+            });
+
+            it('lets go of its slot and form when its own fetch() throws as it is sent', async () => {
+                await page(FORM('post', '/save', {}, 'az-form-reset'));
+                const { heldNodes } = await import('./arizona-commands.js');
+                const form = document.getElementById('f');
+                const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+                const real = globalThis.fetch;
+                submit('f');
+                submit('f');
+                globalThis.fetch = vi.fn(() => {
+                    throw new TypeError('bad init');
+                });
+                pending[0].resolve(response(200, ''));
+                await flush();
+                globalThis.fetch = real;
+                expect(err).toHaveBeenCalledWith(
+                    '[arizona] queued fetch threw',
+                    expect.any(TypeError),
+                );
+                expect(form.hasAttribute('az-busy')).toBe(false);
+                expect(heldNodes().size).toBe(0);
+            });
+
+            it('holds no form for a queued request it replaced', async () => {
+                await page(FORM('post', '/save', {}, 'az-form-reset'));
+                const { heldNodes } = await import('./arizona-commands.js');
+                submit('f');
+                submit('f');
+                submit('f');
+                pending[0].resolve(response(200, ''));
+                await flush();
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(heldNodes().size).toBe(0);
+            });
+
+            // The request ahead got no answer, so whether the server applied it is
+            // unknown: the queued one is not sent after it.
+            it('drops the queued one when the request ahead gets no response, after its on_error', async () => {
+                await page(FORM('post', '/save', { on_error: [9, 'err', {}] }, 'az-form-reset'));
+                const { heldNodes } = await import('./arizona-commands.js');
+                const form = document.getElementById('f');
+                const order = [];
+                const note = (e) =>
+                    order.push(e.type === 'arizona:fetch-dropped' ? e.detail.reason : e.type);
+                document.addEventListener('err', note);
+                document.addEventListener('arizona:fetch-error', note);
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    submit('f');
+                    q().value = 'b';
+                    submit('f');
+                    document.addEventListener('arizona:fetch-dropped', note);
+                    pending[0].reject(new TypeError('Failed to fetch'));
+                    await flush();
+                });
+                document.removeEventListener('err', note);
+                document.removeEventListener('arizona:fetch-error', note);
+                document.removeEventListener('arizona:fetch-dropped', note);
+                expect(urls()).toEqual(['/save']);
+                expect(order).toEqual(['err', 'arizona:fetch-error', 'failed']);
+                expect(dropped).toHaveLength(1);
+                expect(dropped[0].target).toBe(form);
+                expect(dropped[0].detail).toEqual({
+                    url: '/save',
+                    method: 'POST',
+                    reason: 'failed',
+                });
+                expect(form.hasAttribute('az-busy')).toBe(false);
+                expect(heldNodes().size).toBe(0);
+                expect(q().value).toBe('b');
+            });
+
+            it('drops it when the body of the answer ahead cannot be read', async () => {
+                await page(FORM('post'));
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    submit('f');
+                    submit('f');
+                    pending[0].resolve({
+                        ok: true,
+                        status: 200,
+                        text: () => Promise.reject(new TypeError('network error')),
+                    });
+                    await flush();
+                });
+                expect(urls()).toEqual(['/save']);
+                expect(dropped.map((e) => e.detail.reason)).toEqual(['failed']);
+            });
+
+            it('still sends a keep_alive one queued behind a request that got no response', async () => {
+                await page(FORM('post', '/save', { keep_alive: true }));
+                const form = document.getElementById('f');
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    submit('f');
+                    q().value = 'b';
+                    submit('f');
+                    pending[0].reject(new TypeError('Failed to fetch'));
+                    await flush();
+                });
+                expect(dropped).toHaveLength(0);
+                expect(urls()).toEqual(['/save', '/save']);
+                expect(String(init(1).body)).toBe('q=b');
+                expect(init(1).keepalive).toBe(true);
+                expect(form.hasAttribute('az-busy')).toBe(true);
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(form.hasAttribute('az-busy')).toBe(false);
+            });
+
+            it('lets go of a keep_alive one whose fetch() throws as it is sent after a failure', async () => {
+                await page(FORM('post', '/save', { keep_alive: true }));
+                const { heldNodes } = await import('./arizona-commands.js');
+                const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+                const real = globalThis.fetch;
+                submit('f');
+                submit('f');
+                globalThis.fetch = vi.fn(() => {
+                    throw new TypeError('bad init');
+                });
+                pending[0].reject(new TypeError('Failed to fetch'));
+                await flush();
+                globalThis.fetch = real;
+                expect(err).toHaveBeenCalledWith(
+                    '[arizona] queued fetch threw',
+                    expect.any(TypeError),
+                );
+                expect(document.getElementById('f').hasAttribute('az-busy')).toBe(false);
+                expect(heldNodes().size).toBe(0);
+            });
+
+            // The retry is a new request after a failure, not a repeat of the queued
+            // one: it is issued at once, with what the form holds then, and the
+            // queued one is reported failed, not superseded.
+            it('issues a repeat its on_error raises as a new request, dropping the queued one', async () => {
+                await page(FORM('post', '/save', { on_error: [22, '/save', LATEST] }));
+                submit('f');
+                q().value = 'b';
+                submit('f');
+                q().value = 'c';
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    pending[0].reject(new TypeError('Failed to fetch'));
+                    await flush();
+                });
+                expect(urls()).toEqual(['/save', '/save']);
+                expect(String(init(1).body)).toBe('q=c');
+                expect(dropped.map((e) => e.detail.reason)).toEqual(['failed']);
+            });
+        });
+
+        it('stamps every request it issues with a rising sequence, and no other request', async () => {
+            const mod = await page(FORM('post'));
+            submit('f');
+            submit('f');
+            pending[0].resolve(response(200, ''));
+            await flush();
+            mod.applyEffects([[22, '/g', { ...LATEST, method: 'get' }]]);
+            mod.applyEffects([[22, '/g', { ...LATEST, method: 'get' }]]);
+            mod.applyEffects([[22, '/other', { body: {} }]]);
+            const stamps = [0, 1, 2, 3].map(seqOf);
+            const seqs = stamps.map(([, n]) => n);
+            expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+            expect(new Set(seqs).size).toBe(4);
+            // One page names them all.
+            expect(new Set(stamps.map(([p]) => p)).size).toBe(1);
+            expect(init(4).headers[SEQ]).toBeUndefined();
+        });
+
+        it('names another page in another document', async () => {
+            const first = await page('<div id="x"></div>');
+            first.applyEffects([[22, '/g', { ...LATEST, method: 'get' }]]);
+            const [pageA] = seqOf(0);
+            mock.restore();
+            mock = null;
+            const second = await page('<div id="x"></div>');
+            second.applyEffects([[22, '/g', { ...LATEST, method: 'get' }]]);
+            const [pageB, n] = seqOf(1);
+            expect(pageB).not.toBe(pageA);
+            expect(n).toBe(1);
+        });
+
+        // A header name is case-insensitive: an app's `AZ-Fetch-Seq` beside the
+        // stamp would be sent as one combined value, `x, <page>:1`.
+        it('stamps its sequence over an app header of that name, in any case', async () => {
+            const mod = await page('<div id="x"></div>');
+            mod.applyEffects([
+                [
+                    22,
+                    '/g',
+                    { ...LATEST, method: 'get', headers: { 'AZ-Fetch-Seq': 'x', [SEQ]: 'y' } },
+                ],
+            ]);
+            expect(seqOf(0)[1]).toBe(1);
+        });
+
+        it('sends no app header under the az- prefix the framework reserves', async () => {
+            const mod = await page('<div id="x"></div>');
+            mod.applyEffects([
+                [
+                    22,
+                    '/p',
+                    { body: {}, headers: { 'Az-Custom': 'y', 'az-fetch-seq': 'z', 'x-ok': '1' } },
+                ],
+            ]);
+            const sent = new Headers(init(0).headers);
+            expect(sent.get('az-custom')).toBeNull();
+            expect(sent.get(SEQ)).toBeNull();
+            expect(sent.get('x-ok')).toBe('1');
+        });
+
+        describe('az-form-reset', () => {
+            it('resets on the 2xx of the last request only', async () => {
+                await page(FORM('post', '/save', {}, 'az-form-reset'));
+                q().value = 'b';
+                submit('f');
+                q().value = 'c';
+                submit('f');
+                expect(urls()).toEqual(['/save']);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(q().value).toBe('c');
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(q().value).toBe('a');
+            });
+
+            it("keeps a field changed since the last request was raised, by that request's snapshot", async () => {
+                await page(
+                    `<form id="f" method="post" az-form-reset az-submit='${cmd([22, '/save', LATEST])}'><input name="q" value="a"><input name="r" value="a"></form>`,
+                );
+                const r = () =>
+                    /** @type {HTMLInputElement} */ (document.querySelector('[name=r]'));
+                q().value = 'b';
+                submit('f');
+                r().value = 'x';
+                submit('f');
+                r().value = 'y';
+                expect(urls()).toEqual(['/save']);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(q().value).toBe('a');
+                expect(r().value).toBe('y');
+            });
+
+            it('never resets for a superseded GET, and resets on the 2xx of the one that replaced it', async () => {
+                await page(FORM('get', '/search', {}, 'az-form-reset'));
+                q().value = 'b';
+                submit('f');
+                submit('f');
+                await flush();
+                expect(init(0).signal.aborted).toBe(true);
+                expect(q().value).toBe('b');
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(q().value).toBe('a');
+            });
+
+            // A listener of its response effect submits the form again: the request
+            // that sends is the last one now, so the answer that raised it resets
+            // nothing.
+            it('does not reset for an answer whose effects sent the form again', async () => {
+                await page(FORM('post', '/save', {}, 'az-form-reset'));
+                const form = /** @type {HTMLFormElement} */ (document.getElementById('f'));
+                const again = () => form.requestSubmit();
+                document.addEventListener('again', again, { once: true });
+                q().value = 'b';
+                submit('f');
+                pending[0].resolve(response(200, '{"e":[[9,"again",{}]]}'));
+                await flush();
+                expect(urls()).toEqual(['/save', '/save']);
+                expect(q().value).toBe('b');
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(q().value).toBe('a');
+            });
+
+            it('keeps the fields when the last request fails', async () => {
+                await page(FORM('post', '/save', {}, 'az-form-reset'));
+                q().value = 'b';
+                submit('f');
+                submit('f');
+                pending[0].resolve(response(200, ''));
+                await flush();
+                pending[1].resolve(response(422, '{"e":[]}'));
+                await flush();
+                expect(q().value).toBe('b');
+            });
+        });
+
+        describe('keep_alive', () => {
+            const pagehide = () => window.dispatchEvent(new Event('pagehide'));
+
+            it('flushes a queued keep_alive request at pagehide, once', async () => {
+                await page(FORM('post', '/save', { keep_alive: true }));
+                submit('f');
+                q().value = 'b';
+                submit('f');
+                pagehide();
+                expect(urls()).toEqual(['/save', '/save']);
+                expect(init(1).keepalive).toBe(true);
+                expect(String(init(1).body)).toBe('q=b');
+                expect(seqOf(1)[1]).toBeGreaterThan(seqOf(0)[1]);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toHaveLength(2);
+            });
+
+            it('lets go of the slot and form of what it flushed', async () => {
+                await page(FORM('post', '/save', { keep_alive: true }, 'az-form-reset'));
+                const { heldNodes } = await import('./arizona-commands.js');
+                const form = document.getElementById('f');
+                submit('f');
+                submit('f');
+                pagehide();
+                expect(form.hasAttribute('az-busy')).toBe(true);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(form.hasAttribute('az-busy')).toBe(false);
+                expect(heldNodes().size).toBe(0);
+            });
+
+            it('leaves a queued request without keep_alive to its turn', async () => {
+                await page(FORM('post'));
+                submit('f');
+                submit('f');
+                pagehide();
+                expect(urls()).toEqual(['/save']);
+            });
+        });
+
+        describe('across a navigate', () => {
+            const navigate = (mod) => mod.applyEffects([[10, '/next', {}]]);
+
+            it('drops a request queued on the page left behind', async () => {
+                const mod = await page(FORM('post'));
+                const form = document.getElementById('f');
+                submit('f');
+                submit('f');
+                navigate(mod);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toEqual(['/save']);
+                expect(form.hasAttribute('az-busy')).toBe(false);
+            });
+
+            it('still sends a queued keep_alive request, applying nothing it answers', async () => {
+                const mod = await page(
+                    FORM('post', '/save', { keep_alive: true, on_error: [9, 'err', {}] }),
+                );
+                const seen = vi.fn();
+                document.addEventListener('done', seen);
+                document.addEventListener('err', seen);
+                try {
+                    submit('f');
+                    submit('f');
+                    navigate(mod);
+                    pending[0].resolve(response(200, ''));
+                    await flush();
+                    expect(urls()).toEqual(['/save', '/save']);
+                    expect(init(1).keepalive).toBe(true);
+                    pending[1].resolve(response(200, '{"e":[[9,"done",{}]]}'));
+                    await flush();
+                    expect(seen).not.toHaveBeenCalled();
+                } finally {
+                    document.removeEventListener('done', seen);
+                    document.removeEventListener('err', seen);
+                }
+            });
+        });
+
+        describe('across a reconnect resync', () => {
+            function reconnect(html) {
+                mock.simulateClose(1006);
+                mock.simulateOpen(true);
+                mock.simulateMessage(
+                    [[8, 'page', `<div id="page" az-view>${html}</div>`]],
+                    null,
+                    true,
+                );
+            }
+
+            it('moves the queued request, az-busy and its reset onto the new form', async () => {
+                const html = `<form id="f" method="post" az-form-reset az-submit='${cmd([22, '/save', LATEST])}'><input name="q" value="a"><input name="r" value="a"></form>`;
+                await page(html);
+                const r = () =>
+                    /** @type {HTMLInputElement} */ (document.querySelector('[name=r]'));
+                submit('f');
+                q().value = 'b';
+                submit('f');
+                reconnect(html);
+                const fresh = document.getElementById('f');
+                expect(fresh.hasAttribute('az-busy')).toBe(true);
+                expect(urls()).toEqual(['/save']);
+                r().value = 'x';
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(urls()).toEqual(['/save', '/save']);
+                expect(String(init(1).body)).toBe('q=b&r=a');
+                expect(fresh.hasAttribute('az-busy')).toBe(true);
+                pending[1].resolve(response(200, ''));
+                await flush();
+                expect(fresh.hasAttribute('az-busy')).toBe(false);
+                expect(q().value).toBe('a');
+                expect(r().value).toBe('x');
+            });
+
+            it('lets a repeat on the new form replace the queued request it carries', async () => {
+                const html = FORM('post');
+                await page(html);
+                submit('f');
+                submit('f');
+                reconnect(html);
+                const fresh = document.getElementById('f');
+                q().value = 'z';
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    submit('f');
+                });
+                expect(dropped.map((e) => e.target)).toEqual([fresh]);
+                pending[0].resolve(response(200, ''));
+                await flush();
+                expect(String(init(1).body)).toBe('q=z');
+            });
+
+            it('aborts a GET the resync carried over when the new form repeats it', async () => {
+                const html = FORM('get', '/search');
+                await page(html);
+                submit('f');
+                reconnect(html);
+                const fresh = document.getElementById('f');
+                const dropped = await caught('arizona:fetch-dropped', async () => {
+                    submit('f');
+                });
+                expect(init(0).signal.aborted).toBe(true);
+                expect(dropped.map((e) => e.target)).toEqual([fresh]);
+                expect(fresh.hasAttribute('az-busy')).toBe(true);
             });
         });
     });

@@ -500,7 +500,9 @@ cookie for the *same* identity (e.g. password change) needs no reload.
   out: any other atom is sent as its name, so `undefined` arrives as the text
   `"undefined"`. A GET `body` that is not a map is not sent, with a console
   warning.
-- `headers` -- extra request headers, merged on top.
+- `headers` -- extra request headers, merged on top. A name starting `az-`, in
+  any case, is reserved for the framework (`az-fetch-seq`) and raises
+  `{reserved_header, Name}`.
 - `credentials` -- cookie/credential mode. Default `same_origin`.
 - `on_error` -- a command (or list) run on a non-2xx with no effects body, or a
   network error.
@@ -520,11 +522,45 @@ cookie for the *same* identity (e.g. password change) needs no reload.
   document root (`<html>`) or detached. Use `drop` for actions a duplicate would repeat (login,
   delete, place an order), never for state sync (autosave) or search, where the
   newer request matters. Only the fetch is dropped: the commands beside it run.
-  There is no client timeout: a hung request keeps its slot until the browser
-  fails it or the holder is re-rendered. Under either value the holder carries
-  an `az-busy` attribute while a request it holds is in flight, or a
-  `push_event/3` under `drop` it holds awaits its reply (never the document
-  root `<html>` or a detached element).
+  `latest` keeps the newest request: a GET or HEAD repeat aborts the older
+  request and is issued; any other method is never aborted (it may already have
+  reached the server), so the repeat is queued -- built as it is raised, body and
+  headers included -- and sent once the request in flight gets a response (any
+  status) and its effects or `on_error` ran, a newer repeat replacing the queued
+  one. `latest` orders sends, not what the server runs: a request that gets no
+  response (a network failure, or the page left, which cancels it) may still be
+  running there, so after its `on_error` the queued one is not sent but reported
+  by `arizona:fetch-dropped` with `reason => failed` -- a `keep_alive` one
+  excepted, which goes out beside it. A repeat `on_error` raises is a new
+  request, issued at once. The aborted or
+  replaced request runs no effects, no `on_error` and no `arizona:fetch-error`,
+  and `arizona:fetch-dropped` reports it with `reason => superseded`. Every
+  request issued under `latest` carries an `az-fetch-seq` header,
+  `<page>:<n>`, which `arizona_req:fetch_seq/1` reads: a random id of the
+  document that sent it (kept across a SPA navigate, a reconnect and a bfcache
+  restore, new on a reload or in another tab) and its count of `latest`
+  requests, so the endpoint can refuse an older write arriving after a newer one
+  -- between two values of one page only, compared atomically with the write,
+  and never as authorization. A cross-origin endpoint must list
+  `~"az-fetch-seq"` in its `arizona_middleware:cors/1` `headers`, or the
+  preflight fails and the request runs `on_error`. `az-form-reset` resets on
+  the 2xx of the last request only.
+  A queued request whose page was replaced is dropped with a console warning
+  and no `arizona:fetch-dropped`, which would reach the new page's listeners
+  (so is a superseded or failed one from such a page), and a queued
+  `keep_alive` one is sent anyway (at `pagehide` if the page is left first),
+  beside the request it was queued behind, so both may reach the server. The
+  queue is per holder node: a form a re-render (other than a reconnect resync)
+  replaces is a new holder whose submit goes out beside the old request, which
+  `az-fetch-seq` orders. A response that lands after the user left but before
+  the unload still sends the queued request, and the unload cancels it, as any
+  fetch at unload: give a write that must survive `keep_alive`. Use it
+  for state sync (autosave, a search box). There is no client timeout: a hung
+  request keeps its slot until the browser fails it or the holder is
+  re-rendered. Under any value the holder carries an `az-busy` attribute while a
+  request it holds is in flight or queued, or a `push_event/3` under `drop` it
+  holds awaits its reply (never the document root `<html>` or a detached
+  element).
 
 To send the user elsewhere, return an `arizona_js:navigate/1` effect from the
 controller (e.g. via `arizona_controller:reply_redirect/1`) rather than an HTTP
@@ -539,10 +575,21 @@ controller (e.g. via `arizona_controller:reply_redirect/1`) rather than an HTTP
         credentials => same_origin | include | omit,
         on_error => arizona_effect:cmd() | arizona_effect:cmds(),
         keep_alive => boolean(),
-        on_repeat => allow | drop
+        on_repeat => allow | drop | latest
     }.
-fetch(Url, #{on_repeat := Repeat} = Opts) when Repeat =/= allow, Repeat =/= drop ->
+fetch(Url, #{on_repeat := Repeat} = Opts) when
+    Repeat =/= allow, Repeat =/= drop, Repeat =/= latest
+->
     erlang:error({bad_on_repeat, Repeat}, [Url, Opts], [{error_info, #{module => ?MODULE}}]);
+fetch(Url, #{headers := Headers} = Opts) ->
+    case [Name || Name := _ <- Headers, is_reserved_header(Name)] of
+        [] ->
+            {arizona_effect, [?EFFECT_FETCH, Url, nest_on_error(Opts)]};
+        [Name | _] ->
+            erlang:error({reserved_header, Name}, [Url, Opts], [
+                {error_info, #{module => ?MODULE}}
+            ])
+    end;
 fetch(Url, Opts) ->
     {arizona_effect, [?EFFECT_FETCH, Url, nest_on_error(Opts)]}.
 
@@ -790,8 +837,16 @@ format_error({not_a_selector, Fun, Sel}, _Stacktrace) ->
     #{general => io_lib:format("~ts: a selector must be a binary, got ~tp", [Fun, Sel])};
 format_error({not_a_name, Fun, Attr}, _Stacktrace) ->
     #{general => io_lib:format("~ts: an attribute name must be a binary, got ~tp", [Fun, Attr])};
+format_error({reserved_header, Name}, _Stacktrace) ->
+    #{
+        general => io_lib:format(
+            "fetch: az-* request headers are reserved for the framework (it sends "
+            "az-fetch-seq itself), got ~tp",
+            [Name]
+        )
+    };
 format_error({bad_on_repeat, Value}, _Stacktrace) ->
-    #{general => io_lib:format("fetch: on_repeat must be allow or drop, got ~tp", [Value])};
+    #{general => io_lib:format("fetch: on_repeat must be allow, drop or latest, got ~tp", [Value])};
 format_error({mixed_toggle_values, Attr}, _Stacktrace) ->
     #{
         general => io_lib:format(
@@ -856,6 +911,12 @@ join_cmds_kind(empty, Kind) -> Kind.
 encode_key(Key) when is_atom(Key) -> [Key];
 encode_key(Keys) when is_list(Keys) -> Keys;
 encode_key(Pattern) when is_binary(Pattern) -> Pattern.
+
+%% `az-*`, in any case: the client stamps its own (`az-fetch-seq`).
+is_reserved_header(<<Prefix:3/binary, _/binary>>) ->
+    string:lowercase(Prefix) =:= ~"az-";
+is_reserved_header(_Name) ->
+    false.
 
 %% A fetch's on_error commands run later, if the request fails.
 nest_on_error(#{on_error := Cmds} = Opts) ->

@@ -18,6 +18,7 @@
  */
 
 import { applyChoosers } from './arizona-attrs.js';
+import { flushKeepAlive } from './arizona-commands.js';
 import { closeAllPip } from './arizona-docs.js';
 import {
     bindDocumentEvents,
@@ -81,6 +82,9 @@ function start(opts = {}) {
     }
     const controller = new AbortController();
     bindDocumentEvents(document, controller.signal);
+    // A queued keep_alive fetch goes out as the page is left (a navigate here
+    // loads a page), not after a settle that never runs.
+    window.addEventListener('pagehide', flushKeepAlive, { signal: controller.signal });
     if (opts.attrs) noteAzAttrs(opts.attrs);
     else noteEmbeddedAttrs(controller.signal);
     mountHooks(document);

@@ -68,6 +68,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([cookies/1]).
 -export([headers/1]).
 -export([user_agent/1]).
+-export([fetch_seq/1]).
 -export([body/1]).
 -export([call_resolve_route/4]).
 -export([redirect/2]).
@@ -119,6 +120,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -ignore_xref([cookies/1]).
 -ignore_xref([headers/1]).
 -ignore_xref([user_agent/1]).
+-ignore_xref([fetch_seq/1]).
 -ignore_xref([body/1]).
 -ignore_xref([redirect/2]).
 -ignore_xref([redirect/3]).
@@ -498,6 +500,38 @@ extract it with `arizona_middleware:extract([params])`.
 user_agent(Req0) ->
     {Headers, Req1} = headers(Req0),
     {iolist_to_binary(maps:get(~"user-agent", Headers, <<>>)), Req1}.
+
+-doc """
+Returns where an `arizona_js:fetch/2` request under `on_repeat => latest` stands
+in its page's order, read from its `az-fetch-seq` header (`<page>:<n>`): `Page`
+names the document that sent it (22 base64url characters) and `Seq` counts that
+document's `latest` requests, from 1.
+
+Two values are ordered only when their `Page` is equal: the page survives a SPA
+navigate or patch, a reconnect and a bfcache restore, while a reload, a new tab
+or a duplicated tab is another page, whose `Seq` starts again at 1. How writes
+from different pages compare is the app's conflict policy.
+
+The header is a client claim, never authorization: key what you store by the
+principal, the resource and `Page`, and compare atomically with the write that
+depends on it, so a late older write is refused, not applied --
+
+```sql
+UPDATE drafts SET body = $1, last_seq = $2
+ WHERE user_id = $3 AND doc_id = $4 AND page = $5 AND last_seq < $2
+```
+
+Returns `error` when the header is missing or is anything but that shape (a
+`Seq` of at most 16 digits, no sign or leading zero); it never raises.
+""".
+-spec fetch_seq(request()) -> {{ok, {Page, Seq}} | error, request()} when
+    Page :: binary(),
+    Seq :: pos_integer().
+fetch_seq(Req0) ->
+    case headers(Req0) of
+        {#{~"az-fetch-seq" := Value}, Req1} -> {parse_fetch_seq(iolist_to_binary(Value)), Req1};
+        {#{}, Req1} -> {error, Req1}
+    end.
 
 -doc """
 Consumes the request body. Lazy-loaded; the underlying raw request is
@@ -1273,3 +1307,34 @@ forwarded_scheme(#{~"x-forwarded-proto" := Proto}) ->
     end;
 forwarded_scheme(#{}) ->
     http.
+
+%% `<page>:<n>`, as `fetch_seq/1` documents it.
+parse_fetch_seq(<<Page:22/binary, $:, Seq/binary>>) when byte_size(Seq) =< 16 ->
+    case is_base64url(Page) andalso is_pos_decimal(Seq) of
+        true -> {ok, {Page, binary_to_integer(Seq)}};
+        false -> error
+    end;
+parse_fetch_seq(_Value) ->
+    error.
+
+is_base64url(<<C, Rest/binary>>) when
+    (C >= $A andalso C =< $Z) orelse (C >= $a andalso C =< $z) orelse
+        (C >= $0 andalso C =< $9) orelse C =:= $- orelse C =:= $_
+->
+    is_base64url(Rest);
+is_base64url(<<>>) ->
+    true;
+is_base64url(_Bin) ->
+    false.
+
+is_pos_decimal(<<C, Rest/binary>>) when C >= $1, C =< $9 ->
+    is_decimal(Rest);
+is_pos_decimal(_Bin) ->
+    false.
+
+is_decimal(<<C, Rest/binary>>) when C >= $0, C =< $9 ->
+    is_decimal(Rest);
+is_decimal(<<>>) ->
+    true;
+is_decimal(_Bin) ->
+    false.

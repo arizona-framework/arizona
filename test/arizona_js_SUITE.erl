@@ -18,6 +18,8 @@
 -export([fetch_empty_on_error_list/1]).
 -export([fetch_encodes_on_repeat/1]).
 -export([fetch_refuses_a_bad_on_repeat/1]).
+-export([fetch_refuses_a_reserved_header/1]).
+-export([fetch_keeps_other_headers/1]).
 -export([transition_empty_cmd_list/1]).
 -export([on_key_empty_cmd_list/1]).
 -export([set_attr_writes_a_command_as_an_array/1]).
@@ -55,7 +57,9 @@ groups() ->
         ]},
         {fetch_on_repeat, [parallel], [
             fetch_encodes_on_repeat,
-            fetch_refuses_a_bad_on_repeat
+            fetch_refuses_a_bad_on_repeat,
+            fetch_refuses_a_reserved_header,
+            fetch_keeps_other_headers
         ]},
         {empty_cmd_lists, [parallel], [
             fetch_empty_on_error_list,
@@ -151,7 +155,7 @@ fetch_encodes_on_repeat(Config) when is_list(Config) ->
             [?EFFECT_FETCH, ~"/x", #{~"on_repeat" := Name}],
             json:decode(arizona_effect:encode_json(arizona_js:fetch(~"/x", #{on_repeat => Repeat})))
         )
-     || {Repeat, Name} <- [{allow, ~"allow"}, {drop, ~"drop"}]
+     || {Repeat, Name} <- [{allow, ~"allow"}, {drop, ~"drop"}, {latest, ~"latest"}]
     ].
 
 %% Any other value is refused where it is written, not ignored by the client
@@ -162,12 +166,35 @@ fetch_refuses_a_bad_on_repeat(Config) when is_list(Config) ->
             Fun = fun() -> arizona_js:fetch(~"/x", #{on_repeat => Bad}) end,
             ?assertError({bad_on_repeat, Bad}, Fun()),
             ?assertNotEqual(
-                nomatch, string:find(formatted_error(Fun), ~"on_repeat must be allow or drop")
+                nomatch,
+                string:find(formatted_error(Fun), ~"on_repeat must be allow, drop or latest")
             ),
             ?assertMatch({arizona_js, fetch, _, _}, top_frame(Fun))
         end
-     || Bad <- [queue, ~"drop", true]
+     || Bad <- [queue, ~"drop", ~"latest", true]
     ].
+
+%% `az-*` request headers are the framework's (`az-fetch-seq`): an app's, in any
+%% case, is refused where it is written, not silently left out by the client.
+fetch_refuses_a_reserved_header(Config) when is_list(Config) ->
+    [
+        begin
+            Fun = fun() -> arizona_js:fetch(~"/x", #{headers => #{Name => ~"1"}}) end,
+            ?assertError({reserved_header, Name}, Fun()),
+            ?assertNotEqual(
+                nomatch, string:find(formatted_error(Fun), ~"az-* request headers are reserved")
+            ),
+            ?assertMatch({arizona_js, fetch, _, _}, top_frame(Fun))
+        end
+     || Name <- [~"az-fetch-seq", ~"AZ-Fetch-Seq", ~"az-custom", ~"Az-"]
+    ].
+
+fetch_keeps_other_headers(Config) when is_list(Config) ->
+    Headers = #{~"x-az-thing" => ~"1", ~"azure" => ~"2", ~"accept" => ~"text/plain"},
+    ?assertMatch(
+        {arizona_effect, [_, ~"/x", #{headers := Headers}]},
+        arizona_js:fetch(~"/x", #{headers => Headers})
+    ).
 
 %% --------------------------------------------------------------------
 %% Empty command lists

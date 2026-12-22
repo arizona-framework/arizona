@@ -2,6 +2,7 @@ import { applyChooser, applyChoosers, shownDefault, syncsProp } from './arizona-
 import {
     applyEffects,
     executeJS,
+    flushKeepAlive,
     formFields,
     heldNodes,
     JS_NAVIGATE,
@@ -2537,6 +2538,9 @@ export function connect(endpoint, params = {}) {
         () => {
             stampUnloadScroll();
             _unloadingToOtherPage = false;
+            // A queued keep_alive fetch must not wait for a settle the page may
+            // never run.
+            flushKeepAlive();
             if (_worker) {
                 // Preserve typed form fields first: the pageshow reconnect asks
                 // the server for a full resync, whose OP_REPLACE rebuilds the

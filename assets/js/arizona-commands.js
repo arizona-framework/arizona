@@ -605,9 +605,42 @@ export function socketNeeds(cmds, acc, conditional) {
 /**
  * A holder's requests in flight: the count of each slot -- `METHOD url` for a fetch
  * (see `JS_FETCH`), `event [view, name]` for a push_event under `on_repeat: 'drop'`
- * awaiting its reply (see `sendPush`) -- and the node holding them now.
- * @typedef {{holder: Element, slots: Map<string, number>}} Flight
+ * awaiting its reply (see `sendPush`) -- and the node holding them now. A fetch slot
+ * under `on_repeat: 'latest'` also names its newest request issued (`latest`) and
+ * the one request queued behind those in flight (`queued`), which counts in the
+ * slot until it is sent, so the holder stays busy and a resync moves it along.
+ * @typedef {{holder: Element, slots: Map<string, number>,
+ *   latest: Map<string, FetchRequest>, queued: Map<string, FetchRequest>}} Flight
  */
+
+/**
+ * A fetch as it was raised: what it sends, built then (the URL with any GET query,
+ * the init with its body and headers), and what its settle runs against.
+ * `latest` marks one under `on_repeat: 'latest'`; `ctl` aborts it (a GET or HEAD
+ * under `latest`) and `superseded` says a newer repeat replaced it, so its settle
+ * runs nothing. A queued one holds its slot count (`release`) in its `flight`.
+ * @typedef {{url: string, method: string, target: string, init: RequestInit,
+ *   el: Element, view: string|null, event: Event|null, opts: Object<string, *>, prefix: string,
+ *   index: number, reset: PendingReset|null, later: (fn: () => void) => void,
+ *   epoch: number, latest: boolean, ctl: AbortController|null, superseded: boolean,
+ *   flight?: Flight, release?: () => void}} FetchRequest
+ */
+
+/**
+ * The header carrying a request's place in the page's order of `latest` fetches,
+ * `<page>:<n>`: `<page>` names this document and `<n>` counts its `latest`
+ * requests, so a server can tell an older write that arrives late from the newer
+ * one it already applied -- between two values of one page only. The page is 16
+ * random bytes as unpadded base64url (22 characters, never a `:`), made once per
+ * document and never stored, so a reload or a new tab is another page.
+ * (`crypto.randomUUID` would need a secure context; `getRandomValues` does not.)
+ */
+const SEQ_HEADER = 'az-fetch-seq';
+const PAGE_ID = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+let _fetchSeq = 0;
 
 /**
  * The flights, per holder. Keyed by the node, so a holder a re-render replaces is
@@ -727,7 +760,7 @@ function fetchHref(holder, url) {
 function enterSlot(holder, slot) {
     let flight = _inFlight.get(holder);
     if (!flight) {
-        flight = { holder, slots: new Map() };
+        flight = { holder, slots: new Map(), latest: new Map(), queued: new Map() };
         _inFlight.set(holder, flight);
         _flights.add(flight);
     }
@@ -750,6 +783,287 @@ function enterSlot(holder, slot) {
             notifyUpdated(now);
         }
     };
+}
+
+/**
+ * Report a fetch that was not sent, or no longer counts: `in_flight` for a repeat
+ * `on_repeat: 'drop'` refused, `superseded` for one a newer `latest` repeat aborted
+ * or replaced in the queue, `failed` for one queued behind a request that got no
+ * response. On the holder while it is a page element, else on the
+ * document, which every listener can reach.
+ * @param {Element} holder
+ * @param {string} url
+ * @param {string} method
+ * @param {'in_flight'|'superseded'|'failed'} reason
+ */
+function reportDropped(holder, url, method, reason) {
+    (busyMarks(holder) ? holder : document).dispatchEvent(
+        new CustomEvent('arizona:fetch-dropped', {
+            bubbles: true,
+            detail: { url, method, reason },
+        }),
+    );
+}
+
+/**
+ * Whether a request raised at `epoch` belongs to a page no longer on screen: a
+ * navigate, or a patch the server degraded to a replace, put another there since,
+ * or its page is possibly being replaced as this is judged (a navigate's reply
+ * still owed). Its response, its send and its report are judged by it alike.
+ * @param {number} epoch
+ * @returns {boolean}
+ */
+function pageLeft(epoch) {
+    return host.swapping() || epoch !== host.epoch();
+}
+
+/**
+ * Report `req`, superseded or unsent behind a failed request, where `reportDropped`
+ * does -- unless its page was replaced: the event would reach the new page's
+ * listeners (on the document, or bubbling from a holder outside the view), so it is
+ * only warned, named by URL only (a GET's query carries the form's fields).
+ * @param {Element} holder
+ * @param {FetchRequest} req
+ * @param {'superseded'|'failed'} reason
+ */
+function reportLost(holder, req, reason) {
+    if (pageLeft(req.epoch)) {
+        console.warn(`[arizona] dropped fetch "${req.url}" (${reason}): its page was replaced`);
+    } else reportDropped(holder, req.url, req.method, reason);
+}
+
+/**
+ * Issue `req` in `slot` of `holder` (a queued one, of the flight it waited in) and
+ * settle it: release, then its effects or `on_error`, its form reset, and the
+ * request queued behind it. Under `latest` a GET or HEAD is abortable, and issuing
+ * it aborts the one it repeats. A synchronous throw from `fetch()` leaves nothing in
+ * flight: the slot is taken once the request is out.
+ * @param {Element} holder
+ * @param {string} slot
+ * @param {FetchRequest} req
+ */
+function issueFetch(holder, slot, req) {
+    const { url, method, el, view, event, opts, reset, later, epoch } = req;
+    const stale = () => {
+        if (!pageLeft(epoch)) return false;
+        console.warn(`[arizona] dropped the response of fetch "${url}": its page was replaced`);
+        return true;
+    };
+    const abortable = req.latest && (method === 'GET' || method === 'HEAD');
+    if (abortable) {
+        req.ctl = new AbortController();
+        req.init.signal = req.ctl.signal;
+    }
+    const sent = fetch(req.target, req.init);
+    const release = req.release ?? enterSlot(holder, slot);
+    const flight = req.flight ?? /** @type {Flight} */ (_inFlight.get(holder));
+    if (reset) _resets.add(reset);
+    if (req.latest) {
+        const prev = flight.latest.get(slot);
+        flight.latest.set(slot, req);
+        if (prev?.ctl) {
+            prev.superseded = true;
+            prev.ctl.abort();
+            reportLost(flight.holder, prev, 'superseded');
+        }
+    }
+    const onError = (/** @type {object} */ detail) => {
+        // Contained: a throw from the response leg would fall into the
+        // network .catch and run on_error a second time, and the DOM event
+        // must still report the failure.
+        try {
+            if (opts.on_error) runCommands(el, event, opts.on_error, `${req.prefix}${req.index}e.`);
+        } catch (err) {
+            console.error('[arizona] fetch on_error threw', err);
+        }
+        document.dispatchEvent(new CustomEvent('arizona:fetch-error', { detail }));
+    };
+    // Settled before its effects or on_error run, so either (or the user, at
+    // once) may issue the same request again -- as a new request, which this
+    // finished one is no longer the newest of; the request queued behind it goes
+    // out after them. One that got no response (`failed`) may still be running on
+    // the server, so the request queued behind it is not sent: it is taken out
+    // before on_error runs (a retry there is a new request, not its repeat) and
+    // reported after it -- unless it is keep_alive, whose contract is to go out.
+    const settle = (/** @type {() => void} */ fn, failed = false) =>
+        later(() => {
+            release();
+            if (reset) _resets.delete(reset);
+            if (flight.latest.get(slot) === req) flight.latest.delete(slot);
+            const lost = failed ? unqueueFetch(flight, slot) : null;
+            if (!req.superseded && !stale()) fn();
+            if (lost) reportLost(flight.holder, lost, 'failed');
+            drainFetch(flight, slot);
+        });
+    sent.then((resp) =>
+        resp.text().then((text) =>
+            settle(() => {
+                // Apply the effects body whenever it parses -- even on a 4xx, so
+                // the server can drive inline validation with a real status. The
+                // effects run against a stand-in for the trigger that names the view
+                // its own events go to (its az-target, else its enclosing view), so a
+                // `push_event` in the response re-renders that view via handle_event
+                // (no pubsub) -- without scraping the form's fields into the event
+                // payload (the stand-in is no form or field, so autoPayload is
+                // empty; the controller passes any result explicitly). An empty 2xx
+                // body (a cookie-only response) applies nothing. on_error runs only
+                // when there is no usable effects body: a non-JSON page or an empty
+                // non-2xx.
+                let effects = null;
+                if (text) {
+                    try {
+                        effects = JSON.parse(text).e || [];
+                    } catch {
+                        effects = null;
+                    }
+                } else if (resp.ok) {
+                    effects = [];
+                }
+                // Effect application is isolated from the trailing network
+                // .catch: a throw here is an app bug on a request that
+                // SUCCEEDED (the body parsed), so it is logged -- letting it
+                // flow into the .catch would fire on_error/arizona:fetch-error
+                // as a phantom network failure, after effects partially applied.
+                if (effects !== null) {
+                    // A detached stand-in carrying the trigger's target, never
+                    // a live element: as a push_event trigger a form or a field
+                    // would put what was typed in the payload, and any element
+                    // inside a <form> (a view nested in one too) would hand a
+                    // fetch in the response that form's fields to post.
+                    let trigger = el;
+                    if (el) {
+                        trigger = el.ownerDocument.createElement('div');
+                        if (view) trigger.setAttribute('az-target', view);
+                    }
+                    try {
+                        const from = resp.url || pageUrl(req.target).href;
+                        executeJS(trigger, null, responseNavs(effects, from));
+                    } catch (err) {
+                        console.error('[arizona] fetch response effect threw', err);
+                    }
+                } else onError({ url, status: resp.status });
+                // Honor az-form-reset only on a 2xx success, so a validation
+                // error (a non-2xx) keeps the typed fields, and only the
+                // fields still showing what was sent -- and only for the last
+                // request of its slot: one queued behind it sends the form again,
+                // and so, under `latest`, does any request of the slot on the
+                // holder by now (one these effects raised included). Same
+                // isolation as the effects above.
+                const last = req.latest
+                    ? !_inFlight.get(flight.holder)?.slots.has(slot)
+                    : !flight.queued.has(slot);
+                if (resp.ok && reset && last) {
+                    try {
+                        // The form as it is now: a reconnect resync may have
+                        // re-homed the reset onto the form that replaced it.
+                        maybeResetForm(reset.form, reset.sent);
+                    } catch (err) {
+                        console.error('[arizona] az-form-reset failed', err);
+                    }
+                }
+            }),
+        ),
+    ).catch((error) => settle(() => onError({ url, error }), true));
+}
+
+/**
+ * Take the request queued in `slot` of `flight` out of it, unsent, letting go of
+ * its count and its reset -- unless it is keep_alive, which stays to be sent.
+ * @param {Flight} flight
+ * @param {string} slot
+ * @returns {FetchRequest|null} the request taken out
+ */
+function unqueueFetch(flight, slot) {
+    const next = flight.queued.get(slot);
+    if (!next || next.init.keepalive) return null;
+    flight.queued.delete(slot);
+    if (next.reset) _resets.delete(next.reset);
+    /** @type {() => void} */ (next.release)();
+    return next;
+}
+
+/**
+ * Queue `req`, a `latest` repeat of a request other than GET/HEAD, behind those in
+ * flight in `slot` of `flight`: never aborted, as one may already have reached the
+ * server. It replaces a request queued there before, which is reported superseded,
+ * and takes over its count in the slot; else it takes one of its own, keeping the
+ * holder busy until it is sent and settles.
+ * @param {Flight} flight
+ * @param {string} slot
+ * @param {FetchRequest} req
+ */
+function queueFetch(flight, slot, req) {
+    const prev = flight.queued.get(slot);
+    if (prev) {
+        prev.superseded = true;
+        if (prev.reset) _resets.delete(prev.reset);
+        req.release = prev.release;
+        reportLost(flight.holder, prev, 'superseded');
+    } else req.release = enterSlot(flight.holder, slot);
+    req.flight = flight;
+    flight.queued.set(slot, req);
+    if (req.reset) _resets.add(req.reset);
+}
+
+/**
+ * Send the request queued in `slot` of `flight` once nothing else there is in
+ * flight. One whose page was replaced (`pageLeft`) is dropped with a warning and
+ * no `arizona:fetch-dropped`, which would reach the new page's listeners -- unless
+ * it is `keep_alive`, which goes out with nothing of its answer applied.
+ * @param {Flight} flight
+ * @param {string} slot
+ */
+function drainFetch(flight, slot) {
+    const next = flight.queued.get(slot);
+    if (!next || /** @type {number} */ (flight.slots.get(slot)) > 1) return;
+    flight.queued.delete(slot);
+    const release = /** @type {() => void} */ (next.release);
+    if (pageLeft(next.epoch)) {
+        if (next.reset) _resets.delete(next.reset);
+        release();
+        if (next.init.keepalive) sendDetached(next);
+        else console.warn(`[arizona] dropped queued fetch "${next.url}": its page was replaced`);
+        return;
+    }
+    try {
+        issueFetch(flight.holder, slot, next);
+    } catch (err) {
+        if (next.reset) _resets.delete(next.reset);
+        release();
+        console.error('[arizona] queued fetch threw', err);
+    }
+}
+
+/**
+ * Send `req` with nothing waiting on its answer: a `keep_alive` request queued on a
+ * page being left, which no effect, `on_error` or reset of it may touch.
+ * @param {FetchRequest} req
+ */
+function sendDetached(req) {
+    try {
+        fetch(req.target, req.init).catch(() => {});
+    } catch (err) {
+        console.error('[arizona] keep_alive fetch threw', err);
+    }
+}
+
+/**
+ * Send every `keep_alive` request still queued, as the page is hidden (`pagehide`):
+ * the browser lets a keepalive request outlive the page, but a queued one would
+ * otherwise wait for a settle that never runs. It goes out beside the request it
+ * was queued behind, so both may reach the server, in either order; its
+ * `az-fetch-seq` is the higher.
+ */
+export function flushKeepAlive() {
+    for (const flight of Array.from(_flights)) {
+        for (const [slot, req] of flight.queued) {
+            if (!req.init.keepalive) continue;
+            flight.queued.delete(slot);
+            if (req.reset) _resets.delete(req.reset);
+            /** @type {() => void} */ (req.release)();
+            sendDetached(req);
+        }
+    }
 }
 
 /**
@@ -1327,17 +1641,21 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
             const holder =
                 opts.body === undefined && form ? form : (el ?? document.documentElement);
             const slot = `${method} ${fetchHref(holder, url)}`;
-            if (opts.on_repeat === 'drop' && _inFlight.get(holder)?.slots.has(slot)) {
+            const busy = _inFlight.get(holder)?.slots.has(slot) === true;
+            if (opts.on_repeat === 'drop' && busy) {
                 // Dropped, not queued: a queued repeat is the duplicate request.
-                (busyMarks(holder) ? holder : document).dispatchEvent(
-                    new CustomEvent('arizona:fetch-dropped', {
-                        bubbles: true,
-                        detail: { url, method, reason: 'in_flight' },
-                    }),
-                );
+                reportDropped(holder, url, method, 'in_flight');
                 break;
             }
-            const headers = { accept: 'application/json', ...(opts.headers || {}) };
+            const latest = opts.on_repeat === 'latest';
+            // `az-*` request headers are the framework's (`az-fetch-seq`): an app's,
+            // in any case, is left out -- a header name is case-insensitive, so one
+            // beside the framework's would be sent as a single combined value.
+            /** @type {Record<string, string>} */
+            const headers = { accept: 'application/json' };
+            for (const [name, value] of Object.entries(opts.headers || {})) {
+                if (!/^az-/i.test(name)) headers[name] = value;
+            }
             let target = url;
             let body;
             if (method === 'GET' || method === 'HEAD') {
@@ -1359,132 +1677,46 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
                 // (multipart / file uploads are a documented non-goal.)
                 body = new URLSearchParams(/** @type {any} */ (formData(form)));
             }
-            const onError = (/** @type {object} */ detail) => {
-                // Contained: a throw from the response leg would fall into the
-                // network .catch and run on_error a second time, and the DOM event
-                // must still report the failure.
-                try {
-                    if (opts.on_error) runCommands(el, event, opts.on_error, `${prefix}${index}e.`);
-                } catch (err) {
-                    console.error('[arizona] fetch on_error threw', err);
-                }
-                document.dispatchEvent(new CustomEvent('arizona:fetch-error', { detail }));
-            };
-            // What the form showed as it was sent, for a reset on the 2xx to keep what
-            // the user changed while the request was in flight.
-            /** @type {PendingReset|null} */
-            const reset = form && {
-                form,
-                sent: form.hasAttribute('az-form-reset')
-                    ? withAllControls(form, () => formSnapshot(form))
-                    : undefined,
-            };
-            // A synchronous throw here leaves nothing in flight: the slot and the
-            // frame origin are taken once the request is out.
-            const req = fetch(target, {
+            // Stamped as raised, so a queued request keeps its place in the order.
+            if (latest) headers[SEQ_HEADER] = `${PAGE_ID}:${++_fetchSeq}`;
+            /** @type {FetchRequest} */
+            const req = {
+                url,
                 method,
-                body,
-                credentials: CREDENTIALS[opts.credentials] || 'same-origin',
-                headers,
-                keepalive: opts.keep_alive === true,
-            });
-            const later = host.keepOrigin();
-            // The view the trigger's events go to, as the request is raised: a
-            // re-render may replace the trigger before the response lands, and a
-            // detached one names no view.
-            const view = el ? resolveTarget(el) : null;
-            const release = enterSlot(holder, slot);
-            if (reset) _resets.add(reset);
-            // The page it was raised on. Replaced by the time the request settles (a
-            // navigate, or a patch the server degraded to a replace), or possibly being
-            // replaced as it settles (a navigate's reply still owed), it applies
-            // nothing, as a full page load would: its effects, on_error and reset
-            // belong to a page no longer on screen. Named by URL only: a GET's query
-            // carries the form's fields.
-            const epoch = host.epoch();
-            const stale = () => {
-                if (!host.swapping() && epoch === host.epoch()) return false;
-                console.warn(
-                    `[arizona] dropped the response of fetch "${url}": its page was replaced`,
-                );
-                return true;
+                target,
+                init: {
+                    method,
+                    body,
+                    credentials: CREDENTIALS[opts.credentials] || 'same-origin',
+                    headers,
+                    keepalive: opts.keep_alive === true,
+                },
+                el,
+                // The view the trigger's events go to, as the request is raised.
+                view: el ? resolveTarget(el) : null,
+                event,
+                opts,
+                prefix,
+                index,
+                // What the form showed as it was sent, for a reset on the 2xx to keep
+                // what the user changed while the request was in flight.
+                reset: form && {
+                    form,
+                    sent: form.hasAttribute('az-form-reset')
+                        ? withAllControls(form, () => formSnapshot(form))
+                        : undefined,
+                },
+                later: host.keepOrigin(),
+                epoch: host.epoch(),
+                latest,
+                ctl: null,
+                superseded: false,
             };
-            req.then((resp) =>
-                resp.text().then((text) =>
-                    later(() => {
-                        // Apply the effects body whenever it parses -- even on a 4xx, so
-                        // the server can drive inline validation with a real status. The
-                        // effects run against a stand-in for the trigger that names the view
-                        // its own events go to (its az-target, else its enclosing view), so a
-                        // `push_event` in the response re-renders that view via handle_event
-                        // (no pubsub) -- without scraping the form's fields into the event
-                        // payload (the stand-in is no form or field, so autoPayload is
-                        // empty; the controller passes any result explicitly). An empty 2xx
-                        // body (a cookie-only response) applies nothing. on_error runs only
-                        // when there is no usable effects body: a non-JSON page or an empty
-                        // non-2xx.
-                        let effects = null;
-                        if (text) {
-                            try {
-                                effects = JSON.parse(text).e || [];
-                            } catch {
-                                effects = null;
-                            }
-                        } else if (resp.ok) {
-                            effects = [];
-                        }
-                        // Settled before its effects or on_error run, so either (or
-                        // the user, at once) may issue the same request again.
-                        release();
-                        if (reset) _resets.delete(reset);
-                        if (stale()) return;
-                        // Effect application is isolated from the trailing network
-                        // .catch: a throw here is an app bug on a request that
-                        // SUCCEEDED (the body parsed), so it is logged -- letting it
-                        // flow into the .catch would fire on_error/arizona:fetch-error
-                        // as a phantom network failure, after effects partially applied.
-                        if (effects !== null) {
-                            // A detached stand-in carrying the trigger's target, never
-                            // a live element: as a push_event trigger a form or a field
-                            // would put what was typed in the payload, and any element
-                            // inside a <form> (a view nested in one too) would hand a
-                            // fetch in the response that form's fields to post.
-                            let trigger = el;
-                            if (el) {
-                                trigger = el.ownerDocument.createElement('div');
-                                if (view) trigger.setAttribute('az-target', view);
-                            }
-                            try {
-                                // The response's URL after redirects; the request's,
-                                // resolved as fetch() resolved it, when none is known.
-                                const from = resp.url || pageUrl(target).href;
-                                executeJS(trigger, null, responseNavs(effects, from));
-                            } catch (err) {
-                                console.error('[arizona] fetch response effect threw', err);
-                            }
-                        } else onError({ url, status: resp.status });
-                        // Honor az-form-reset only on a 2xx success, so a validation
-                        // error (a non-2xx) keeps the typed fields, and only the
-                        // fields still showing what was sent. Same isolation as the
-                        // effects above.
-                        if (resp.ok && reset) {
-                            try {
-                                // The form as it is now: a reconnect resync may have
-                                // re-homed the reset onto the form that replaced it.
-                                maybeResetForm(reset.form, reset.sent);
-                            } catch (err) {
-                                console.error('[arizona] az-form-reset failed', err);
-                            }
-                        }
-                    }),
-                ),
-            ).catch((error) =>
-                later(() => {
-                    release();
-                    if (reset) _resets.delete(reset);
-                    if (!stale()) onError({ url, error });
-                }),
-            );
+            if (latest && busy && method !== 'GET' && method !== 'HEAD') {
+                // Never aborted: the request in flight may already have reached the
+                // server, so the repeat waits its turn.
+                queueFetch(/** @type {Flight} */ (_inFlight.get(holder)), slot, req);
+            } else issueFetch(holder, slot, req);
             break;
         }
         case JS_FOCUS:
