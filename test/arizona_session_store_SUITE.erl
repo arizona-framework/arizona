@@ -12,6 +12,8 @@
 -export([ets_put_get_round_trips/1]).
 -export([ets_get_missing_is_no_session/1]).
 -export([ets_delete_removes/1]).
+-export([ets_update_replaces_a_stored_session/1]).
+-export([ets_update_never_stores_a_missing_one/1]).
 -export([ets_get_lazy_expires/1]).
 -export([ets_expiry_drop_spares_refreshed_row/1]).
 -export([ets_expiry_drop_removes_still_expired_row/1]).
@@ -24,6 +26,9 @@
 -export([req_session_id_available_after_write/1]).
 -export([req_read_session_from_store/1]).
 -export([req_put_session_merges_onto_stored/1]).
+-export([req_write_never_restores_a_revoked_session/1]).
+-export([req_write_during_store_outage_never_restores_a_revoked_session/1]).
+-export([req_rotation_stores_the_fresh_id/1]).
 -export([req_clear_session_deletes_from_store/1]).
 -export([req_clear_session_without_read_deletes_from_store/1]).
 -export([req_login_rotation_without_read_drops_incoming_entry/1]).
@@ -49,6 +54,8 @@ all() ->
         ets_put_get_round_trips,
         ets_get_missing_is_no_session,
         ets_delete_removes,
+        ets_update_replaces_a_stored_session,
+        ets_update_never_stores_a_missing_one,
         ets_get_lazy_expires,
         ets_expiry_drop_spares_refreshed_row,
         ets_expiry_drop_removes_still_expired_row,
@@ -61,6 +68,9 @@ all() ->
         req_session_id_available_after_write,
         req_read_session_from_store,
         req_put_session_merges_onto_stored,
+        req_write_never_restores_a_revoked_session,
+        req_write_during_store_outage_never_restores_a_revoked_session,
+        req_rotation_stores_the_fresh_id,
         req_clear_session_deletes_from_store,
         req_clear_session_without_read_deletes_from_store,
         req_login_rotation_without_read_drops_incoming_entry,
@@ -118,6 +128,19 @@ ets_delete_removes(Config) when is_list(Config) ->
     ok = arizona_session_store_ets:put(Id, #{~"u" => ~"1"}, 3600),
     ok = arizona_session_store_ets:delete(Id),
     ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
+
+ets_update_replaces_a_stored_session(Config) when is_list(Config) ->
+    Id = arizona_session:new_id(),
+    Expiry = fun() -> ets:lookup_element(?STORE_TABLE, Id, 3) end,
+    ok = arizona_session_store_ets:put(Id, #{~"a" => 1}, 60),
+    Short = Expiry(),
+    ?assertEqual(ok, arizona_session_store_ets:update(Id, #{~"b" => 2}, 3600)),
+    ?assertEqual({ok, #{~"b" => 2}}, arizona_session_store_ets:get(Id)),
+    ?assert(Expiry() > Short).
+
+ets_update_never_stores_a_missing_one(Config) when is_list(Config) ->
+    ?assertEqual(no_session, arizona_session_store_ets:update(~"gone", #{~"a" => 1}, 3600)),
+    ?assertEqual([], ets:lookup(?STORE_TABLE, ~"gone")).
 
 ets_get_lazy_expires(Config) when is_list(Config) ->
     %% A row past its deadline reads as error and is dropped on access.
@@ -258,6 +281,43 @@ req_put_session_merges_onto_stored(Config) when is_list(Config) ->
     %% Same id reused; the store holds the merged map.
     ?assertEqual({ok, Id}, arizona_session:decode_id(Value)),
     ?assertEqual({ok, #{~"a" => 1, ~"b" => 2}}, arizona_session_store_ets:get(Id)).
+
+%% The request read the session before it was revoked and writes it after.
+req_write_never_restores_a_revoked_session(Config) when is_list(Config) ->
+    Id = arizona_session:new_id(),
+    ok = arizona_session_store_ets:put(Id, #{~"user_id" => ~"7"}, 3600),
+    Req0 = arizona_req_test_adapter:new(#{
+        cookies => [{~"az_session", arizona_session:encode_id(Id)}]
+    }),
+    Req1 = arizona_req:put_session(Req0, theme, ~"dark"),
+    ok = arizona_session_store_ets:delete(Id),
+    ok = arizona_req:commit_session(Req1),
+    ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
+
+req_write_during_store_outage_never_restores_a_revoked_session(Config) when is_list(Config) ->
+    application:set_env(arizona, session_store, arizona_failing_session_store),
+    Id = arizona_session:new_id(),
+    Req0 = arizona_req_test_adapter:new(#{
+        cookies => [{~"az_session", arizona_session:encode_id(Id)}]
+    }),
+    Req1 = arizona_req:put_session(Req0, theme, ~"dark"),
+    ok = arizona_req:commit_session(Req1),
+    ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
+
+%% The fresh id has no entry yet, unlike the one the request came with.
+req_rotation_stores_the_fresh_id(Config) when is_list(Config) ->
+    Id = arizona_session:new_id(),
+    ok = arizona_session_store_ets:put(Id, #{~"user_id" => ~"7"}, 3600),
+    Req0 = arizona_req_test_adapter:new(#{
+        cookies => [{~"az_session", arizona_session:encode_id(Id)}]
+    }),
+    {_Session, Req1} = arizona_req:read_session(Req0),
+    Req2 = arizona_req:put_session(arizona_req:clear_session(Req1), user_id, ~"8"),
+    ok = arizona_req:commit_session(Req2),
+    FreshId = arizona_req:session_id(Req2),
+    ?assertNotEqual(Id, FreshId),
+    ?assertEqual({ok, #{~"user_id" => ~"8"}}, arizona_session_store_ets:get(FreshId)),
+    ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
 
 req_clear_session_deletes_from_store(Config) when is_list(Config) ->
     Id = arizona_session:new_id(),

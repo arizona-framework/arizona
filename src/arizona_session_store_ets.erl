@@ -4,7 +4,7 @@ In-memory `arizona_session_store` backed by a public ETS table.
 
 A supervised `gen_server` owns the table (created in `init/1`, so it outlives
 request churn) and runs a periodic sweep that reaps expired rows; `get/1`/`put/3`/
-`delete/1` are direct ETS operations from the calling request process, so the owner
+`update/3`/`delete/1` are direct ETS operations from the calling request process, so the owner
 is never on the hot path. Rows are `{Id, Session, ExpiresAt}` with `ExpiresAt` in
 absolute seconds; `get/1` also lazily drops a row it finds past its deadline.
 
@@ -27,6 +27,7 @@ of the owner drops every session. For multi-node or restart-survival, provide an
 -export([start_link/0]).
 -export([get/1]).
 -export([put/3]).
+-export([update/3]).
 -export([delete/1]).
 
 %% --------------------------------------------------------------------
@@ -109,7 +110,7 @@ get(Id) ->
             no_session
     end.
 
--doc "Stores `Session` under `Id` for `TtlSecs` seconds, overwriting any prior value.".
+-doc "Stores a new `Session` under `Id` for `TtlSecs` seconds.".
 -spec put(Id, Session, TtlSecs) -> ok when
     Id :: binary(),
     Session :: arizona_req:session(),
@@ -118,6 +119,21 @@ put(Id, Session, TtlSecs) ->
     ExpiresAt = erlang:system_time(second) + TtlSecs,
     true = ets:insert(?TABLE, {Id, Session, ExpiresAt}),
     ok.
+
+-doc """
+Replaces the session stored under `Id` and restarts its `TtlSecs` lifetime, or answers
+`no_session` and stores nothing when there is none.
+""".
+-spec update(Id, Session, TtlSecs) -> ok | no_session when
+    Id :: binary(),
+    Session :: arizona_req:session(),
+    TtlSecs :: pos_integer().
+update(Id, Session, TtlSecs) ->
+    ExpiresAt = erlang:system_time(second) + TtlSecs,
+    case ets:update_element(?TABLE, Id, [{2, Session}, {3, ExpiresAt}]) of
+        true -> ok;
+        false -> no_session
+    end.
 
 -doc "Removes the session for `Id`.".
 -spec delete(Id) -> ok when Id :: binary().

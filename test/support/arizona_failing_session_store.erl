@@ -18,6 +18,7 @@ read outage.
 
 -export([get/1]).
 -export([put/3]).
+-export([update/3]).
 -export([delete/1]).
 
 -spec get(Id) -> {error, term()} when Id :: binary().
@@ -30,6 +31,13 @@ get(_Id) ->
     TtlSecs :: pos_integer().
 put(Id, Session, TtlSecs) ->
     arizona_session_store_ets:put(Id, Session, TtlSecs).
+
+-spec update(Id, Session, TtlSecs) -> ok | no_session when
+    Id :: binary(),
+    Session :: arizona_req:session(),
+    TtlSecs :: pos_integer().
+update(Id, Session, TtlSecs) ->
+    arizona_session_store_ets:update(Id, Session, TtlSecs).
 
 -spec delete(Id) -> ok when Id :: binary().
 delete(Id) ->

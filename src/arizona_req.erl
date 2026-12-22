@@ -197,8 +197,9 @@ Method = arizona_req:method(Req).          %% eager, no thread
     %% Set by clear_session/1: the next write rotates to a fresh id (store mode).
     session_reset => boolean(),
     session_id => binary(),
-    %% The pre-rotation id, dropped from the store on flush (store mode).
-    session_prev_id => binary(),
+    %% The id the client came with. `session_id` differs once this request minted
+    %% its own (store mode).
+    session_in_id => binary(),
     session_error => {error, term()}
 }.
 
@@ -763,7 +764,9 @@ session_outcome(_Req) ->
 
 -doc """
 Commits a written session to the server-side store (store mode): a dirty
-non-empty session is `put` under its id -- and, on a rotation (`clear_session/1`
+non-empty session is `put` under its id when this request minted it, or replaces
+the entry it was read from (`update`), unless that one was revoked meanwhile, in
+which case the write is dropped -- and, on a rotation (`clear_session/1`
 then `put_session/3`, the login pattern), the pre-rotation entry is dropped so a
 fixated id cannot be reused -- while a cleared one (logout) is deleted. A no-op
 in cookie mode or when the session is untouched.
@@ -784,20 +787,21 @@ commit_session(Req) ->
     end.
 
 commit_session_store(Store, Req) ->
-    case session_outcome(Req) of
-        {write, SessionOut} ->
-            ok = Store:put(maps:get(session_id, Req), SessionOut, arizona_session:max_age()),
+    case {session_outcome(Req), Req} of
+        {{write, Session}, #{session_id := Id, session_in_id := Id}} ->
+            %% Revoked since this request read it: it stays revoked, the write dropped.
+            case Store:update(Id, Session, arizona_session:max_age()) of
+                ok -> ok;
+                no_session -> ok
+            end;
+        {{write, Session}, #{session_id := Id}} ->
+            ok = Store:put(Id, Session, arizona_session:max_age()),
             %% On a rotation (clear_session then put_session, e.g. login) drop the
             %% pre-rotation entry so a pre-login / fixated id cannot be reused.
-            maybe_delete_stored(Store, maps:get(session_prev_id, Req, undefined));
-        clear ->
-            %% Cleared (logout): drop the store entry if we know the id -- and
-            %% the pre-rotation one too, so a rotation whose writes all got
-            %% removed again (clear_session, put_session, delete_session) does
-            %% not leave the pre-login entry resolvable.
-            ok = maybe_delete_stored(Store, maps:get(session_id, Req, undefined)),
-            maybe_delete_stored(Store, maps:get(session_prev_id, Req, undefined));
-        untouched ->
+            maybe_delete_stored(Store, maps:get(session_in_id, Req, undefined));
+        {clear, _Req} ->
+            maybe_delete_stored(Store, maps:get(session_in_id, Req, undefined));
+        {untouched, _Req} ->
             ok
     end.
 
@@ -1217,8 +1221,7 @@ read_session(Req0) ->
 %% reads as an empty session with no id, so a later write mints a fresh one rather than
 %% resurrecting a revoked id. A store *failure* ({error, Reason}) also reads empty (a
 %% failed read must never grant access), but records the error so an app can tell an outage
-%% from a signed-out request (session_error/1); like absence it stashes no session_id, so an
-%% outage-time write mints a fresh id rather than trusting one the store could not confirm.
+%% from a signed-out request (session_error/1).
 read_session_value(Value, Req) ->
     case session_store() of
         undefined ->
@@ -1229,7 +1232,9 @@ read_session_value(Value, Req) ->
                 {ok, Id} ->
                     case Store:get(Id) of
                         {ok, Session} ->
-                            {Session, Req#{session_in => Session, session_id => Id}};
+                            {Session, Req#{
+                                session_in => Session, session_id => Id, session_in_id => Id
+                            }};
                         no_session ->
                             {#{}, Req#{session_in => #{}}};
                         {error, _Reason} = Error ->
@@ -1241,7 +1246,10 @@ read_session_value(Value, Req) ->
                             %% captured cookie -- live until TTL. The session
                             %% DATA stays empty; a failed read grants nothing.
                             {#{}, Req#{
-                                session_in => #{}, session_id => Id, session_error => Error
+                                session_in => #{},
+                                session_id => Id,
+                                session_in_id => Id,
+                                session_error => Error
                             }}
                     end;
                 error ->
@@ -1269,26 +1277,13 @@ ensure_session_out(Req0) ->
 
 %% In store mode a write needs an id. A reset (clear_session) rotates to a fresh id
 %% at the first following write so the new session never lands under the incoming
-%% id; the old id (if a read resolved one) is kept as session_prev_id to drop from
-%% the store on flush. Otherwise reuse the id `read_session` resolved, else mint a
-%% fresh one. No-op in cookie mode, or when an unreset id is already present.
-%%
-%% Only the FIRST rotation records session_prev_id. A second clear+put in the same
-%% request would otherwise overwrite it with the first rotation's fresh id, which
-%% was never stored (the store write happens once, at flush), and the incoming
-%% entry -- the one that must die -- would stay resolvable until its TTL.
+%% id, whose entry the flush drops. Otherwise reuse the id `read_session` resolved, else
+%% mint a fresh one. No-op in cookie mode, or when an unreset id is already present.
 ensure_session_id(#{session_reset := true} = Req0) ->
     Req = maps:remove(session_reset, Req0),
     case session_store() of
-        undefined ->
-            Req;
-        _ ->
-            Fresh = Req#{session_id => arizona_session:new_id()},
-            case Req0 of
-                #{session_prev_id := _} -> Fresh;
-                #{session_id := OldId} -> Fresh#{session_prev_id => OldId};
-                #{} -> Fresh
-            end
+        undefined -> Req;
+        _ -> Req#{session_id => arizona_session:new_id()}
     end;
 ensure_session_id(#{session_id := _} = Req) ->
     Req;
