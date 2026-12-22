@@ -186,11 +186,23 @@ fetch_refuses_a_reserved_header(Config) when is_list(Config) ->
             ),
             ?assertMatch({arizona_js, fetch, _, _}, top_frame(Fun))
         end
-     || Name <- [~"az-fetch-seq", ~"AZ-Fetch-Seq", ~"az-custom", ~"Az-"]
+     || Name <- [~"az-fetch-seq", ~"AZ-Fetch-Seq", ~"az-custom", ~"Az-", 'az-x', 'AZ-Fetch-Seq']
     ].
 
+%% A name is judged by its bytes: one whose first three do not end a character
+%% (`abé`), or that is no UTF-8 at all, is an ordinary header.
 fetch_keeps_other_headers(Config) when is_list(Config) ->
-    Headers = #{~"x-az-thing" => ~"1", ~"azure" => ~"2", ~"accept" => ~"text/plain"},
+    Headers = #{
+        ~"x-az-thing" => ~"1",
+        ~"azure" => ~"2",
+        ~"accept" => ~"text/plain",
+        ~"abé" => ~"3",
+        ~"é-x" => ~"4",
+        <<16#FF, "az-">> => ~"5",
+        ~"a" => ~"6",
+        'x-custom' => ~"7",
+        azure => ~"8"
+    },
     ?assertMatch(
         {arizona_effect, [_, ~"/x", #{headers := Headers}]},
         arizona_js:fetch(~"/x", #{headers => Headers})

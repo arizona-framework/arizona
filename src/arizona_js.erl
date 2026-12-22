@@ -501,8 +501,8 @@ cookie for the *same* identity (e.g. password change) needs no reload.
   `"undefined"`. A GET `body` that is not a map is not sent, with a console
   warning.
 - `headers` -- extra request headers, merged on top. A name starting `az-`, in
-  any case, is reserved for the framework (`az-fetch-seq`) and raises
-  `{reserved_header, Name}`.
+  any case, as a binary or an atom, is reserved for the framework
+  (`az-fetch-seq`) and raises `{reserved_header, Name}`.
 - `credentials` -- cookie/credential mode. Default `same_origin`.
 - `on_error` -- a command (or list) run on a non-2xx with no effects body, or a
   network error.
@@ -571,7 +571,7 @@ controller (e.g. via `arizona_controller:reply_redirect/1`) rather than an HTTP
     Opts :: #{
         method => get | post | put | patch | delete,
         body => term(),
-        headers => #{binary() => binary()},
+        headers => #{binary() | atom() => binary()},
         credentials => same_origin | include | omit,
         on_error => arizona_effect:cmd() | arizona_effect:cmds(),
         keep_alive => boolean(),
@@ -912,9 +912,15 @@ encode_key(Key) when is_atom(Key) -> [Key];
 encode_key(Keys) when is_list(Keys) -> Keys;
 encode_key(Pattern) when is_binary(Pattern) -> Pattern.
 
-%% `az-*`, in any case: the client stamps its own (`az-fetch-seq`).
-is_reserved_header(<<Prefix:3/binary, _/binary>>) ->
-    string:lowercase(Prefix) =:= ~"az-";
+%% `az-*`, in any case: the client stamps its own (`az-fetch-seq`). Matched on
+%% bytes, as any name may hold bytes that are not UTF-8; an atom is read as the
+%% encoder writes it.
+is_reserved_header(Name) when is_atom(Name) ->
+    is_reserved_header(atom_to_binary(Name, utf8));
+is_reserved_header(<<A, Z, $-, _/binary>>) when
+    (A =:= $a orelse A =:= $A), (Z =:= $z orelse Z =:= $Z)
+->
+    true;
 is_reserved_header(_Name) ->
     false.
 
