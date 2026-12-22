@@ -1050,7 +1050,9 @@ handle_event(~"inc", _P, B) ->
   event) runs only when there is no usable effects body -- a non-JSON page, an empty non-2xx, or a
   network failure. A response whose page was replaced before it landed (a navigate, or a patch the
   server degraded to a replace) applies nothing, as a full load would: no effects, no `on_error`, no
-  reset. A redirect is an `arizona_js:navigate` effect
+  reset; nor does one landing while a navigate's reply is still owed. A navigate the server answers
+  with a full load replaces nothing until the page unloads, so a response landing after that answer
+  (the load held back, or cancelled) still applies. A redirect is an `arizona_js:navigate` effect
   (`arizona_controller:reply_redirect/1`), not an HTTP 3xx. `keep_alive` (default `false`) maps to
   the browser's `fetch(url, { keepalive: true })` so a request fired just before a navigation
   completes instead of being cancelled (browser inflight-body cap ~64KB). `on_repeat` (`allow`,
