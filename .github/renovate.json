@@ -26,6 +26,12 @@
       "groupName": "package.json deps"
     },
     {
+      "description": "rollup: rollup-plugin-visualizer 7.3.0 accepts rollup 2.x to 4.x only, and npm ci merely warns about the mismatch, so CI would pass on 5. Remove this rule once a visualizer release accepts rollup 5.",
+      "matchDatasources": ["npm"],
+      "matchPackageNames": ["rollup"],
+      "allowedVersions": "<5"
+    },
+    {
       "matchFileNames": ["Dockerfile"],
       "groupName": "Docker deps"
     },
