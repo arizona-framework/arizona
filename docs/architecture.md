@@ -2164,12 +2164,9 @@ end_pages(Channel, Url) ->
   somebody's profile) can subscribe the page to the wrong user.
 - **A patch skips `on_mount`.** Routes that share a handler must share the hook, or a patch from the
   one without it reaches the other unsubscribed.
-- **A cookie cannot be revoked.** With a cookie-only session the check needs a server-side record,
-  as `my_logins` above. In store mode the store is that record: delete the entry
-  (`arizona_session_store_ets:delete/1`) and `fetch_session` reads an empty session. The session id
-  then stands for the login: the middleware puts `arizona_req:session_id/1` in its bindings for the
-  hook to check again (`arizona_session_store_ets:get/1`), and the app keeps an index from each user
-  to their session ids, which ending all of a user's logins needs.
+- **Keep a record of the logins that are valid**, as `my_logins` above. A cookie cannot be revoked,
+  and in store mode deleting the session's entry is not enough: a request already under way that
+  writes the session puts the entry back as it is answered, login and all.
 - **A page with no open socket is not ended**: one in its reconnect backoff, or rendered and not
   connected yet, when the ban lands. The middleware refuses its upgrade, so it stays on screen, dead,
   until the user leaves it.
@@ -2735,9 +2732,9 @@ issued after user input (a layout-crossing click, a wizard step whose handler re
 counted or delayed.
 
 A `1000` (a deliberate end) is never reconnected: a pending navigation loads the address bar's URL,
-and a navigation issued after it loads its URL. A page load that is already under way when the close
-arrives, such as one among the effects of a `disconnect/2`, wins over the pending navigation. After
-`disconnect()` nothing runs.
+and a navigation issued after it loads its URL. A page load an effect started since that navigation
+was issued, such as one among the effects of a `disconnect/2`, wins over it; one the app's own script
+starts (in a listener of a `dispatch_event`) does not. After `disconnect()` nothing runs.
 
 A reconnect attempt that never opens tells the client nothing about the page (a proxy restarting
 answers for the app, an upgrade middleware may fail once), so the worker keeps backing off and the
