@@ -10961,7 +10961,16 @@ describe('fetch in flight', () => {
         });
 
         describe('across a navigate', () => {
-            const navigate = (mod) => mod.applyEffects([[10, '/next', {}]]);
+            // A navigate the server answered with a replace: the page is gone.
+            const navigate = (mod) => {
+                mod.applyEffects([[10, '/next', {}]]);
+                mock.simulateMessage(
+                    [[8, 'page', '<div id="page" az-view></div>']],
+                    null,
+                    false,
+                    mock.lastRef(),
+                );
+            };
 
             it('drops a request queued on the page left behind', async () => {
                 const mod = await page(FORM('post'));

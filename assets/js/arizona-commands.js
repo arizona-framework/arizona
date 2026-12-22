@@ -806,15 +806,27 @@ function reportDropped(holder, url, method, reason) {
 }
 
 /**
- * Whether a request raised at `epoch` belongs to a page no longer on screen: a
- * navigate, or a patch the server degraded to a replace, put another there since,
- * or its page is possibly being replaced as this is judged (a navigate's reply
- * still owed). Its response, its send and its report are judged by it alike.
+ * Whether the page a request was raised on at `epoch` was replaced: a navigate, or
+ * a patch the server degraded to a replace, put another on screen since. Its send
+ * and its report are judged by it: while a navigate's reply is owed the page is
+ * still on screen and may stay (the answer may be a full load that is held back or
+ * cancelled), so what it queued goes out and what it reports reaches it.
+ * @param {number} epoch
+ * @returns {boolean}
+ */
+function replaced(epoch) {
+    return epoch !== host.epoch();
+}
+
+/**
+ * Whether a response to a request raised at `epoch` lands on a page no longer on
+ * screen (`replaced`), or possibly being replaced as it lands (a navigate's reply
+ * still owed): it applies nothing either way, as a full load would.
  * @param {number} epoch
  * @returns {boolean}
  */
 function pageLeft(epoch) {
-    return host.swapping() || epoch !== host.epoch();
+    return host.swapping() || replaced(epoch);
 }
 
 /**
@@ -827,7 +839,7 @@ function pageLeft(epoch) {
  * @param {'superseded'|'failed'} reason
  */
 function reportLost(holder, req, reason) {
-    if (pageLeft(req.epoch)) {
+    if (replaced(req.epoch)) {
         console.warn(`[arizona] dropped fetch "${req.url}" (${reason}): its page was replaced`);
     } else reportDropped(holder, req.url, req.method, reason);
 }
@@ -1007,7 +1019,7 @@ function queueFetch(flight, slot, req) {
 
 /**
  * Send the request queued in `slot` of `flight` once nothing else there is in
- * flight. One whose page was replaced (`pageLeft`) is dropped with a warning and
+ * flight. One whose page was replaced (`replaced`) is dropped with a warning and
  * no `arizona:fetch-dropped`, which would reach the new page's listeners -- unless
  * it is `keep_alive`, which goes out with nothing of its answer applied.
  * @param {Flight} flight
@@ -1018,7 +1030,7 @@ function drainFetch(flight, slot) {
     if (!next || /** @type {number} */ (flight.slots.get(slot)) > 1) return;
     flight.queued.delete(slot);
     const release = /** @type {() => void} */ (next.release);
-    if (pageLeft(next.epoch)) {
+    if (replaced(next.epoch)) {
         if (next.reset) _resets.delete(next.reset);
         release();
         if (next.init.keepalive) sendDetached(next);

@@ -1068,10 +1068,13 @@ handle_event(~"inc", _P, B) ->
   rising count, ordered only within one page, a client claim the endpoint compares atomically with
   its write; `az-*` request headers are reserved, and a cross-origin endpoint's `cors/1` must list
   `~"az-fetch-seq"` in `headers`; `az-form-reset` resets
-  on the 2xx of the slot's last request only; a queued request whose page was replaced (judged
-  as a response is) is dropped with a warning and no `arizona:fetch-dropped`, which would reach
-  the new page's listeners -- as is the report of a superseded or failed one from such a page --
-  and a queued `keep_alive` one is sent anyway (at `pagehide` too), beside the one it waited for.
+  on the 2xx of the slot's last request only; a queued request whose page was replaced (a new
+  page put on screen since it was raised) is dropped with a warning and no
+  `arizona:fetch-dropped`, which would reach the new page's listeners -- as is the report of a
+  superseded or failed one from such a page -- while one whose turn comes as a navigate's reply is
+  still owed is sent (the page may stay: a full-load answer held back or cancelled), its response
+  judged as any is; a queued `keep_alive` one is sent anyway (at `pagehide` too), beside the one it
+  waited for.
   The queue is per holder node, so a form a non-resync re-render replaces sends beside the old
   one's request (`az-fetch-seq` orders them), and a 2xx landing between the user leaving and the
   unload still sends the queued request, which the unload then cancels (use `keep_alive`).

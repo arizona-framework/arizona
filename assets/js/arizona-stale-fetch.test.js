@@ -530,6 +530,84 @@ describe('a fetch response on a page a full load has not left', () => {
         expect(email()).toBe('typed');
     });
 
+    // A `latest` request queued behind one that settles while the navigate's reply is
+    // owed: the page is still on screen and may stay, so it goes out; its response
+    // is judged as any response is, by the page it lands on.
+    describe('a latest request queued behind one settled while the navigate was owed', () => {
+        const calls = () => /** @type {any} */ (globalThis.fetch).mock.calls.length;
+        const twice = () => {
+            /** @type {HTMLElement} */ (document.getElementById('f')).setAttribute(
+                'az-submit',
+                JSON.stringify([[JS_FETCH, '/save', { method: 'post', on_repeat: 'latest' }]]),
+            );
+            submit();
+            /** @type {HTMLInputElement} */ (document.querySelector('[name=email]')).value =
+                'newest';
+            /** @type {HTMLFormElement} */ (document.getElementById('f')).dispatchEvent(
+                new Event('submit', { bubbles: true, cancelable: true }),
+            );
+        };
+
+        it('is sent, and applies after a full load that leaves the page', async () => {
+            await connected();
+            twice();
+            mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+            await respond(effects([]));
+            expect(calls()).toBe(2);
+            expect(/** @type {any} */ (globalThis.fetch).mock.calls[1][1].body.toString()).toBe(
+                'email=newest',
+            );
+            expect(await fullLoadReply()).toBe(1);
+            await respond(effects([[JS_ADD_CLASS, '.banner', 'saved']]));
+            expect(banner()).toBe('banner saved');
+        });
+
+        it('is sent, and applies nothing after an answer that replaced the page', async () => {
+            await connected();
+            twice();
+            mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+            await respond(effects([]));
+            expect(calls()).toBe(2);
+            mock.answer([[OP_REPLACE, 'page', B]]);
+            await respond(effects([[JS_ADD_CLASS, '.banner', 'saved']]));
+            expect(banner()).toBe('banner');
+        });
+
+        it.each([
+            [
+                'superseded',
+                async () => {
+                    /** @type {HTMLFormElement} */ (document.getElementById('f')).dispatchEvent(
+                        new Event('submit', { bubbles: true, cancelable: true }),
+                    );
+                },
+            ],
+            [
+                'failed',
+                async () => {
+                    /** @type {any} */ (pending.shift()).reject(new TypeError('Failed to fetch'));
+                    await new Promise((r) => setTimeout(r, 0));
+                    await new Promise((r) => setTimeout(r, 0));
+                },
+            ],
+        ])('reports one %s on the page while the navigate is owed', async (reason, lose) => {
+            await connected();
+            /** @type {Array<CustomEvent>} */ const dropped = [];
+            const on = (/** @type {Event} */ e) => dropped.push(/** @type {CustomEvent} */ (e));
+            document.addEventListener('arizona:fetch-dropped', on);
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                twice();
+                mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+                await lose();
+                expect(dropped.map((e) => e.detail.reason)).toEqual([reason]);
+                expect(warn.mock.calls.some((c) => String(c[0]).includes(reason))).toBe(false);
+            } finally {
+                document.removeEventListener('arizona:fetch-dropped', on);
+            }
+        });
+    });
+
     it('applies when raised before a navigate an outage lost, the user back on its page', async () => {
         await connected();
         mock.frame(null);
