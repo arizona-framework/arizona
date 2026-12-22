@@ -418,6 +418,36 @@ describe('a fetch response on a page a full load has not left', () => {
         expect(email()).toBe('');
     });
 
+    it('applies when raised while the navigate was owed and the answer was a full load', async () => {
+        await connected();
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        mod.applyEffects([[JS_FETCH, '/x', { body: {} }]]);
+        expect(await fullLoadReply()).toBe(1);
+        await respond(effects([[JS_ADD_CLASS, '.banner', 'w']]));
+        expect(banner()).toBe('banner w');
+    });
+
+    it('applies nothing after back-to-back navigates whose last one replaced the page', async () => {
+        await connected();
+        submit();
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        mod.applyEffects([[JS_NAVIGATE, '/c', {}]]);
+        await fullLoadReply();
+        mock.answer([[OP_REPLACE, 'page', B]]);
+        await respond(effects([[JS_ADD_CLASS, '.banner', 'w']]));
+        expect(banner()).toBe('banner');
+    });
+
+    it('applies nothing after a redirect that ends in a replace', async () => {
+        await connected();
+        submit();
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        mock.answer(null, [[JS_NAVIGATE, '/login', { replace: true }]]);
+        mock.answer([[OP_REPLACE, 'page', B]]);
+        await respond(effects([[JS_ADD_CLASS, '.banner', 'w']]));
+        expect(banner()).toBe('banner');
+    });
+
     it('runs on_error after a load the user cancelled', async () => {
         await connected();
         /** @type {Array<*>} */ const errors = [];

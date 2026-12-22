@@ -1396,14 +1396,14 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
             const release = enterSlot(holder, slot);
             if (reset) _resets.add(reset);
             // The page it was raised on. Replaced by the time the request settles (a
-            // navigate, or a patch the server degraded to a replace), or being replaced
-            // as it was raised (a negative epoch: the navigate swap window), it applies
+            // navigate, or a patch the server degraded to a replace), or possibly being
+            // replaced as it settles (a navigate's reply still owed), it applies
             // nothing, as a full page load would: its effects, on_error and reset
             // belong to a page no longer on screen. Named by URL only: a GET's query
             // carries the form's fields.
             const epoch = host.epoch();
             const stale = () => {
-                if (epoch >= 0 && epoch === host.epoch()) return false;
+                if (!host.swapping() && epoch === host.epoch()) return false;
                 console.warn(
                     `[arizona] dropped the response of fetch "${url}": its page was replaced`,
                 );
@@ -1655,8 +1655,8 @@ const _timers = new WeakMap();
  * while a repeat at the same position collapses -- including one whose command
  * the server re-rendered mid-window (a changed payload), which is why the slot is
  * the position and not the command's value. A deferred send is dropped when it
- * fires after a navigate or `disconnect()`: `send` carries the `_navEpoch` of
- * the event, which both bump.
+ * fires after a new page went on screen or after `disconnect()`: `send` carries
+ * the `_navEpoch` of the event, which both move.
  * @param {Element} el
  * @param {Event|KeyboardEvent} event
  * @param {string} prefix index path of the wrapper holding the command

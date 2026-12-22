@@ -394,6 +394,23 @@ describe('navigate page-swap window', () => {
         expect(events()).toEqual([['page', 'typed', { value: '' }]]);
     });
 
+    it('a debounced send raised while a navigate was owed goes out when the answer was a full load', async () => {
+        vi.useFakeTimers();
+        await connected();
+        document.body.innerHTML =
+            '<main id="page" az-view><input id="inp" az-change=\'[[0,"typed"]]\' az-debounce="200" /></main>';
+        navigate('/next');
+        /** @type {HTMLElement} */ (document.getElementById('inp')).dispatchEvent(
+            new Event('change', { bubbles: true }),
+        );
+        vi.stubGlobal('location', { assign: vi.fn(), href: 'http://localhost/' });
+        mock.answer(null, [[JS_NAVIGATE, '/next', { full: true }]]);
+        await Promise.resolve();
+        vi.unstubAllGlobals();
+        vi.advanceTimersByTime(300);
+        expect(events()).toEqual([['page', 'typed', { value: '' }]]);
+    });
+
     it('a dropped event is reported by name, not silently', async () => {
         await connected();
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

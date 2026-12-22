@@ -2634,12 +2634,12 @@ export function connect(endpoint, params = {}) {
 setHost({
     watchInput: watchUserInput,
     ready: () => _connected,
-    // Raised inside the page-swap window, on the page being replaced: an epoch no
-    // page has, so nothing raised there (a debounced event, a fetch's response)
-    // lands on the new one. Not while an outage awaits its resync: the user may
-    // have come back to the page on screen, dropping the lost navigate, and a
-    // navigate sent again after the resync arms the window anyway.
-    epoch: () => (_navRefs.size > 0 ? -1 : _navEpoch),
+    // The page on screen: it moves only when a new page goes there, so what was
+    // raised on a page a navigate's full-load answer left in place (held back,
+    // or cancelled) still lands on it.
+    epoch: () => _navEpoch,
+    // A navigate's reply is owed: whether it replaces the page is not known yet.
+    swapping: () => _navRefs.size > 0,
     sendEvent,
     awaitsReply: (url) => navRoute(pageUrl(url)) === 'server',
     // An 'any' transition armed inside the page-swap window waits for an event
