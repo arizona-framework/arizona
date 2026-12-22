@@ -28,6 +28,9 @@
 -export([req_put_session_merges_onto_stored/1]).
 -export([req_write_never_restores_a_revoked_session/1]).
 -export([req_write_during_store_outage_never_restores_a_revoked_session/1]).
+-export([req_dropped_write_sends_no_cookie/1]).
+-export([req_dropped_write_keeps_a_rotated_login/1]).
+-export([req_write_during_store_outage_leaves_the_session_alone/1]).
 -export([req_rotation_stores_the_fresh_id/1]).
 -export([req_clear_session_deletes_from_store/1]).
 -export([req_clear_session_without_read_deletes_from_store/1]).
@@ -70,6 +73,9 @@ all() ->
         req_put_session_merges_onto_stored,
         req_write_never_restores_a_revoked_session,
         req_write_during_store_outage_never_restores_a_revoked_session,
+        req_dropped_write_sends_no_cookie,
+        req_dropped_write_keeps_a_rotated_login,
+        req_write_during_store_outage_leaves_the_session_alone,
         req_rotation_stores_the_fresh_id,
         req_clear_session_deletes_from_store,
         req_clear_session_without_read_deletes_from_store,
@@ -291,7 +297,7 @@ req_write_never_restores_a_revoked_session(Config) when is_list(Config) ->
     }),
     Req1 = arizona_req:put_session(Req0, theme, ~"dark"),
     ok = arizona_session_store_ets:delete(Id),
-    ok = arizona_req:commit_session(Req1),
+    ?assertEqual(no_session, arizona_req:commit_session(Req1)),
     ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
 
 req_write_during_store_outage_never_restores_a_revoked_session(Config) when is_list(Config) ->
@@ -301,8 +307,60 @@ req_write_during_store_outage_never_restores_a_revoked_session(Config) when is_l
         cookies => [{~"az_session", arizona_session:encode_id(Id)}]
     }),
     Req1 = arizona_req:put_session(Req0, theme, ~"dark"),
-    ok = arizona_req:commit_session(Req1),
+    ?assertEqual(no_session, arizona_req:commit_session(Req1)),
     ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
+
+%% The other lines still go out.
+req_dropped_write_sends_no_cookie(Config) when is_list(Config) ->
+    Id = stored_session(#{~"user_id" => ~"7"}),
+    Req0 = arizona_req:put_session(req_with_session(Id), theme, ~"dark"),
+    Req1 = arizona_req:put_resp_header(Req0, ~"x-kept", ~"1"),
+    ok = arizona_session_store_ets:delete(Id),
+    ?assertEqual([{~"x-kept", ~"1"}], arizona_req:flush(Req1)).
+
+%% One tab rotates the login while a request of another is under way. The browser keeps the
+%% last cookie it gets, so the late answer must not name the replaced session.
+req_dropped_write_keeps_a_rotated_login(Config) when is_list(Config) ->
+    Id = stored_session(#{~"user_id" => ~"7"}),
+    Late = arizona_req:put_session(req_with_session(Id), theme, ~"dark"),
+    Rotated = arizona_req:put_session(
+        arizona_req:clear_session(req_with_session(Id)), user_id, ~"7"
+    ),
+    ?assertMatch([{~"set-cookie", _}], arizona_req:flush(Rotated)),
+    ?assertEqual([], arizona_req:flush(Late)),
+    ?assertEqual(
+        {ok, #{~"user_id" => ~"7"}},
+        arizona_session_store_ets:get(arizona_req:session_id(Rotated))
+    ).
+
+%% What could not be read cannot be merged onto: the write would replace all of it.
+req_write_during_store_outage_leaves_the_session_alone(Config) when is_list(Config) ->
+    Session = #{~"user_id" => ~"7", ~"cart" => 3},
+    Id = stored_session(Session),
+    application:set_env(arizona, session_store, arizona_failing_session_store),
+    Req = arizona_req:put_session(req_with_session(Id), theme, ~"dark"),
+    ?assertEqual([], arizona_req:flush(Req)),
+    ?assertEqual({ok, Session}, arizona_session_store_ets:get(Id)),
+    %% A login that rotates needs nothing of the old one.
+    Login = arizona_req:put_session(
+        arizona_req:clear_session(req_with_session(Id)), user_id, ~"8"
+    ),
+    ?assertMatch([{~"set-cookie", _}], arizona_req:flush(Login)),
+    ?assertEqual(no_session, arizona_session_store_ets:get(Id)),
+    ?assertEqual(
+        {ok, #{~"user_id" => ~"8"}},
+        arizona_session_store_ets:get(arizona_req:session_id(Login))
+    ).
+
+stored_session(Session) ->
+    Id = arizona_session:new_id(),
+    ok = arizona_session_store_ets:put(Id, Session, 3600),
+    Id.
+
+req_with_session(Id) ->
+    arizona_req_test_adapter:new(#{
+        cookies => [{~"az_session", arizona_session:encode_id(Id)}]
+    }).
 
 %% The fresh id has no entry yet, unlike the one the request came with.
 req_rotation_stores_the_fresh_id(Config) when is_list(Config) ->

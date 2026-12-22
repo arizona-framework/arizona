@@ -763,22 +763,25 @@ session_outcome(_Req) ->
     untouched.
 
 -doc """
-Commits a written session to the server-side store (store mode): a dirty
-non-empty session is `put` under its id when this request minted it, or replaces
-the entry it was read from (`update`), unless that one was revoked meanwhile, in
-which case the write is dropped -- and, on a rotation (`clear_session/1`
-then `put_session/3`, the login pattern), the pre-rotation entry is dropped so a
-fixated id cannot be reused -- while a cleared one (logout) is deleted. A no-op
-in cookie mode or when the session is untouched.
+Commits a written session to the server-side store (store mode); a no-op in cookie
+mode or when the session is untouched.
 
-Called by the transports at response flush, beside serializing `resp_cookies/1`
-(a pure getter that performs no store writes). Flushing is the commit point, so
-the cookie and the store entry always agree: a response that is never built
-commits nothing. A `{live, ...}` render crash is not such a case -- it is caught and
-flushed as a 500 error page, so a session written before the crash does commit.
-Idempotent -- committing the same request again repeats the same put/delete.
+- A session this request started is `put` under its fresh id. On a rotation
+  (`clear_session/1` then `put_session/3`, the login pattern) the entry it replaces is
+  dropped, so a fixated id cannot be reused.
+- A session the client came with is `update`d. The write is dropped, and the answer is
+  `no_session`, when that session was revoked since it was read, or could not be read
+  (`session_error/1`): the entry holds what this request never saw.
+- A cleared one (logout) is deleted.
+
+`flush/1` calls it once, last, and leaves out the session cookie of a dropped write, so
+the cookie and the store always agree. Do not write the session after it. Flushing is
+the commit point: a response that is never built commits nothing. A `{live, ...}` render
+crash is not such a case -- it is caught and flushed as a 500 error page, so a session
+written before the crash does commit. Committing the same request again repeats the same
+store call.
 """.
--spec commit_session(Request) -> ok when
+-spec commit_session(Request) -> ok | no_session when
     Request :: request().
 commit_session(Req) ->
     case session_store() of
@@ -788,12 +791,11 @@ commit_session(Req) ->
 
 commit_session_store(Store, Req) ->
     case {session_outcome(Req), Req} of
+        {{write, _Session}, #{session_id := Id, session_in_id := Id, session_error := _Error}} ->
+            %% Not read, so the write holds none of what the entry does and would wipe it.
+            no_session;
         {{write, Session}, #{session_id := Id, session_in_id := Id}} ->
-            %% Revoked since this request read it: it stays revoked, the write dropped.
-            case Store:update(Id, Session, arizona_session:max_age()) of
-                ok -> ok;
-                no_session -> ok
-            end;
+            Store:update(Id, Session, arizona_session:max_age());
         {{write, Session}, #{session_id := Id}} ->
             ok = Store:put(Id, Session, arizona_session:max_age()),
             %% On a rotation (clear_session then put_session, e.g. login) drop the
@@ -831,14 +833,22 @@ flush(Req) ->
     %% Serialize before committing: a cookie that cannot be sent raises here, and
     %% must do so before the store is written (or, on a login rotation, the old
     %% session revoked) for a response that then never goes out.
-    Lines =
-        [
-            {~"set-cookie", arizona_cookie:serialize(Name, Value, Opts)}
-         || {Name, Value, Opts} <- lists:reverse(resp_cookies(Req))
-        ] ++
-            [{Name, iolist_to_binary(Value)} || {Name, Value} <- lists:reverse(resp_headers(Req))],
-    ok = commit_session(Req),
-    Lines.
+    Lines = flush_lines(Req),
+    case commit_session(Req) of
+        ok ->
+            Lines;
+        no_session ->
+            %% The cookie names a session that is gone, and would replace the one another
+            %% response may have given the browser since.
+            flush_lines(maps:remove(session_dirty, Req))
+    end.
+
+flush_lines(Req) ->
+    [
+        {~"set-cookie", arizona_cookie:serialize(Name, Value, Opts)}
+     || {Name, Value, Opts} <- lists:reverse(resp_cookies(Req))
+    ] ++
+        [{Name, iolist_to_binary(Value)} || {Name, Value} <- lists:reverse(resp_headers(Req))].
 
 -doc """
 The response to a middleware `{halt, Request}`: its status, and its header
@@ -1160,8 +1170,10 @@ was unreachable) -- **not** for a genuinely absent, expired, or revoked session,
 tampered/forged cookie, all of which read as a signed-out request with no error. Lets an
 app at the request boundary (a controller, or a middleware after `fetch_session`) log the
 outage or serve a degraded response; the auth decision is unaffected, since a failed read
-still yields an empty session. The `{error, _}` wrapper keeps any `Reason` (including
-`undefined`) distinct from the no-error sentinel.
+still yields an empty session. A write to the unread session is dropped, since it would
+replace everything stored; one after `clear_session/1` (a login) is kept. The `{error,
+_}` wrapper keeps any `Reason` (including `undefined`) distinct from the no-error
+sentinel.
 """.
 -spec session_error(Request) -> {error, term()} | undefined when
     Request :: request().

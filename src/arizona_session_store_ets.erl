@@ -110,7 +110,7 @@ get(Id) ->
             no_session
     end.
 
--doc "Stores a new `Session` under `Id` for `TtlSecs` seconds.".
+-doc "Stores `Session` under `Id` for `TtlSecs` seconds, overwriting any prior value.".
 -spec put(Id, Session, TtlSecs) -> ok when
     Id :: binary(),
     Session :: arizona_req:session(),

@@ -43,8 +43,8 @@ the in-memory `arizona_session_store_ets`) only ever returns `{ok, _} | no_sessi
     {ok, arizona_req:session()} | no_session | {error, Reason :: term()}.
 
 -doc """
-Stores a new `Session` under `Id` with a `TtlSecs` lifetime. The framework calls it with a
-fresh id only.
+Stores `Session` under `Id` with a `TtlSecs` lifetime, overwriting any prior value. The
+framework calls it for a session it has just started, never for one a client came with.
 """.
 -callback put(Id :: binary(), Session :: arizona_req:session(), TtlSecs :: pos_integer()) -> ok.
 
@@ -54,7 +54,8 @@ Replaces the session stored under `Id` and restarts its `TtlSecs` lifetime, or a
 
 The check and the write must be one atomic step in the store (an
 `UPDATE ... WHERE id = ...`, never a `get/1` then a `put/3`). A request that read the
-session before it was revoked writes it after, and must not bring it back.
+session before it was revoked writes it after, and must not bring it back. An expired
+entry not removed yet may be renewed or answered `no_session`.
 """.
 -callback update(Id :: binary(), Session :: arizona_req:session(), TtlSecs :: pos_integer()) ->
     ok | no_session.

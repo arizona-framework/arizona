@@ -2447,7 +2447,8 @@ is flushed (a flash has its own in-process carry instead).
   re-emits the cookie only on a write. `session_id/1` returns the opaque id in server-side store
   mode (`undefined` in cookie mode or before there is a session), so an app can record it to
   revoke later; `session_error/1` reports a store read failure, kept distinct from a genuinely
-  absent session
+  absent session. A write to a session that was revoked meanwhile, or that could not be read, is
+  dropped and sends no session cookie
 
 ### Session and flash cookie security
 
