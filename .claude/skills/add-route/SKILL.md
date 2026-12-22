@@ -23,7 +23,7 @@ Choose the appropriate route type based on the user's intent:
 - `Handler` -- a handler module that includes `arizona_stateful.hrl` and exports `mount/1`, `render/1`
 - `Opts` -- map with optional keys:
   - `bindings => map()` -- initial bindings passed to `mount/1` (default `#{}`)
-  - `layout => {LayoutMod, LayoutFun}` -- layout to wrap the page (optional)
+  - `layouts => [{LayoutMod, LayoutFun}]` -- layouts to wrap the page, outermost first (optional)
   - `on_mount => [Hook]` -- `on_mount` hooks run before the handler's `mount/1`
   - `on_event => [Hook]` -- hooks run before every event of the page, a 2-arity fun or
     `{Module, Function}` returning `cont` or `{halt, Effects}` (see "Event hooks" in
@@ -69,4 +69,4 @@ Also scaffold the handler module using the `/new-handler` skill pattern (choose 
 After adding the route, check that:
 - The handler module exists
 - The path doesn't conflict with existing routes
-- The layout module exists if `layout` is specified in opts
+- Every layout module named in `layouts` exists
