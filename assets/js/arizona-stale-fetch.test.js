@@ -427,6 +427,60 @@ describe('a fetch response on a page a full load has not left', () => {
         expect(banner()).toBe('banner w');
     });
 
+    it('applies nothing when raised while the navigate was owed and the answer replaced the page', async () => {
+        await connected();
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        mod.applyEffects([[JS_FETCH, '/x', { body: {} }]]);
+        mock.answer([[OP_REPLACE, 'page', B]]);
+        await respond(effects([[JS_ADD_CLASS, '.banner', 'w']]));
+        expect(banner()).toBe('banner');
+    });
+
+    it('applies when raised while the navigate was owed and a redirect ended in a full load', async () => {
+        await connected();
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        mod.applyEffects([[JS_FETCH, '/x', { body: {} }]]);
+        mock.answer(null, [[JS_NAVIGATE, '/login', { replace: true }]]);
+        expect(await fullLoadReply()).toBe(1);
+        await respond(effects([[JS_ADD_CLASS, '.banner', 'w']]));
+        expect(banner()).toBe('banner w');
+    });
+
+    it('applies when raised while the navigate was owed, an outage cut it and the user came back', async () => {
+        await connected();
+        mock.frame(null);
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        mod.applyEffects([[JS_FETCH, '/x', { body: {} }]]);
+        mock.close(1006);
+        mod.applyEffects([[JS_NAVIGATE, '/a', {}]]);
+        mock.open(true);
+        mock.frame([[OP_REPLACE, 'page', A]], null, true);
+        await respond(effects([[JS_ADD_CLASS, '.banner', 'w']]));
+        expect(banner()).toBe('banner w');
+    });
+
+    it('applies nothing when raised while the navigate was owed and the navigate an outage lost replaced the page', async () => {
+        await connected();
+        mock.frame(null);
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        mod.applyEffects([[JS_FETCH, '/x', { body: {} }]]);
+        mock.close(1006);
+        mock.open(true);
+        mock.frame([[OP_REPLACE, 'page', A]], null, true);
+        mock.answer([[OP_REPLACE, 'page', B]]);
+        await respond(effects([[JS_ADD_CLASS, '.banner', 'w']]));
+        expect(banner()).toBe('banner');
+    });
+
+    it('resets its form when submitted while the navigate was owed and the answer was a full load', async () => {
+        await connected();
+        mod.applyEffects([[JS_NAVIGATE, '/b', {}]]);
+        submit();
+        expect(await fullLoadReply()).toBe(1);
+        await respond(effects([]));
+        expect(email()).toBe('');
+    });
+
     it('applies nothing after back-to-back navigates whose last one replaced the page', async () => {
         await connected();
         submit();

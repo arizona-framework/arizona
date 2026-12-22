@@ -751,7 +751,7 @@ let _navAwaitResync = false;
 // Not by sending a navigate: one the server answers with a full load leaves the
 // page on screen, live, until the load unloads it -- or for good, when a
 // `beforeunload` prompt cancels it -- and what it raised applies meanwhile, as on
-// a page a plain full load leaves. Inside the swap window `host.epoch()` is -1.
+// a page a plain full load leaves. While a navigate's reply is owed, `host.swapping()` says so.
 let _navEpoch = 0;
 
 /**
