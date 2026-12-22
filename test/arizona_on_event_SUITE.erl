@@ -38,6 +38,7 @@ A route's `on_event` hooks: in the live process, through `arizona_socket`
 -export([page_left_on_screen_keeps_its_hooks/1]).
 -export([event_ahead_of_a_deferred_resync_is_checked/1]).
 -export([raising_hook_closes_crash/1]).
+-export([exiting_hook_closes_by_its_reason/1]).
 %% Real servers
 -export([revoked_role_blocks_the_next_event/1]).
 -export([deleted_session_blocks_the_next_event/1]).
@@ -74,7 +75,8 @@ groups() ->
             patch_to_another_id_replaces_the_hooks,
             page_left_on_screen_keeps_its_hooks,
             event_ahead_of_a_deferred_resync_is_checked,
-            raising_hook_closes_crash
+            raising_hook_closes_crash,
+            exiting_hook_closes_by_its_reason
         ]}
         | [{Driver, [], real_server_cases()} || Driver <- ?DRIVERS]
     ].
@@ -434,15 +436,21 @@ event_ahead_of_a_deferred_resync_is_checked(Config) when is_list(Config) ->
     ?assertEqual([{~"gated", Upgrade}], hooks_run()).
 
 raising_hook_closes_crash(Config) when is_list(Config) ->
-    Hook = fun(_Event, _Bindings) -> error(store_down) end,
-    Socket0 = socket(arizona_gated_page, #{}, [Hook], #{}),
-    Pid = arizona_socket:live_pid(Socket0),
-    {ok, Socket1} = event(~"gated", 7, Socket0),
-    receive
-        {'EXIT', Pid, _} = Exit ->
-            ?assertMatch({close, 4500, _, _}, arizona_socket:handle_info(Exit, Socket1))
-    after 5000 -> error(no_exit)
-    end.
+    ?assertEqual(4500, close_code(fun(_Event, _Bindings) -> error(store_down) end)),
+    %% Naming no function is found at the first event, and refuses it the same way.
+    ?assertEqual(4500, close_code({arizona_event_gate, no_such_hook})).
+
+exiting_hook_closes_by_its_reason(Config) when is_list(Config) ->
+    [
+        ?assertEqual({Reason, Code}, {Reason, close_code(fun(_, _) -> exit(Reason) end)})
+     || {Reason, Code} <- [
+            {normal, 1000},
+            {shutdown, 1000},
+            {{shutdown, revoked}, 1000},
+            {{shutdown, drain}, 1001},
+            {revoked, 4500}
+        ]
+    ].
 
 %% --------------------------------------------------------------------
 %% Real servers
@@ -567,6 +575,19 @@ socket(Handler, Bindings, Hooks, Routes) ->
     Req = arizona_req_test_adapter:new(#{routes => Routes, headers => #{}}),
     {reply, _, Socket} = arizona_socket:init(Handler, Bindings, Req, #{on_event => Hooks}),
     Socket.
+
+%% What the socket closes with when `Hook` ends the live process on an event. No
+%% frame precedes the close: the event was not handled.
+close_code(Hook) ->
+    Socket0 = socket(arizona_gated_page, #{}, [Hook], #{}),
+    Pid = arizona_socket:live_pid(Socket0),
+    {ok, Socket1} = event(~"gated", 7, Socket0),
+    receive
+        {'EXIT', Pid, _} = Exit ->
+            {close, Code, _, _} = arizona_socket:handle_info(Exit, Socket1),
+            Code
+    after 5000 -> error(no_exit)
+    end.
 
 %% Which hook, for which user, answers an event on `ViewId`; `handled` when the
 %% handler does.
