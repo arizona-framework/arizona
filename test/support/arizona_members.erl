@@ -32,6 +32,7 @@ render(Bindings) ->
             {p, [{id, ~"user"}], [?get(user)]},
             {button, [{id, ~"inc"}, {az_click, arizona_js:push_event(~"inc")}], [~"Add"]},
             {p, [{id, ~"count"}], [?get(count)]},
+            {a, [{id, ~"ban"}, {href, ~"/members/ban-on-arrival"}, az_navigate], [~"Go"]},
             {form,
                 [
                     {id, ~"logout-form"},

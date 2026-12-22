@@ -69,8 +69,12 @@ test('a page that ignores the effects of a ban can do nothing more', async ({
     await page.locator('#inc').click();
     await expect(page.locator('#count')).toHaveText('1');
     // A 204 answers the full navigate, so the members page stays on screen.
-    await page.route('**/login?reason=banned', (route) => route.fulfill({ status: 204 }));
-    const refused = page.waitForResponse('**/login?reason=banned');
+    const refused = new Promise((resolve) => {
+        void page.route('**/login?reason=banned', async (route) => {
+            await route.fulfill({ status: 204 });
+            resolve(undefined);
+        });
+    });
 
     expect(await ban(request, user)).toBe(1);
 
@@ -83,6 +87,45 @@ test('a page that ignores the effects of a ban can do nothing more', async ({
     expect(await ban(request, user)).toBe(1);
     await expect(page.locator('#count')).toHaveText('1');
     await expect(page.locator('html')).toHaveClass(/az-disconnected/);
+});
+
+test('a ban that lands while a navigate is owed its reply still ends on the login page', async ({
+    context,
+}) => {
+    const user = newUser();
+    const [page] = await signedInPages(context, user, 1);
+    // The load is held until the close has reached the page, so it is still under
+    // way then. The page says so itself: it runs no evaluation while it loads.
+    const closed = page.waitForEvent('console', (m) => m.text() === 'closed');
+    await page.evaluate(() => {
+        new MutationObserver(() => {
+            if (document.documentElement.classList.contains('az-disconnected'))
+                console.log('closed');
+        }).observe(document.documentElement, { attributeFilter: ['class'] });
+    });
+    await page.route('**/login?reason=banned', async (route) => {
+        await closed;
+        await route.continue();
+    });
+
+    // The navigate's own middleware bans the user, so its reply never comes.
+    await page.locator('#ban').click();
+
+    await expect(page).toHaveURL(/\/login\?reason=banned$/);
+    await expect(page.locator('h1')).toHaveText('Sign in');
+});
+
+test('Back after a logout does not show the page again', async ({ context }) => {
+    const user = newUser();
+    const [page] = await signedInPages(context, user, 1);
+    await page.locator('#logout-form button').click();
+    await page.waitForURL('**/login');
+
+    await page.goBack();
+
+    await expect(page).toHaveURL(/\/login$/);
+    await expect(page.locator('h1')).toHaveText('Sign in');
+    await expect(page.getByText(user)).toHaveCount(0);
 });
 
 test('a logout with a slow response clears the cookie, then ends every tab', async ({

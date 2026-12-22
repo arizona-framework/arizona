@@ -10,10 +10,14 @@ a test.
 """.
 
 -export([init/0]).
+-export([no_store/2]).
 -export([require_login/2]).
+-export([ban_on_arrival/2]).
 -export([join_pages/1]).
 -export([end_login_pages/1]).
 -export([record_event/1]).
+-export([new_login/1]).
+-export([ban_user/1]).
 -export([login/2]).
 -export([logout/2]).
 -export([ban/2]).
@@ -28,6 +32,11 @@ init() ->
     ?TABLE = ets:new(?TABLE, [named_table, public, set]),
     ok.
 
+%% Middleware: Back to a page of a login that ended must ask the server again.
+-spec no_store(arizona_req:request(), az:bindings()) -> arizona_middleware:middleware_result().
+no_store(Req, Bindings) ->
+    {cont, arizona_req:put_resp_header(Req, ~"cache-control", ~"no-store"), Bindings}.
+
 %% Middleware: the login the session names must still be valid on the server.
 -spec require_login(arizona_req:request(), az:bindings()) ->
     arizona_middleware:middleware_result().
@@ -38,6 +47,14 @@ require_login(Req, #{session := #{~"login" := Login}} = Bindings) ->
     end;
 require_login(Req, _Bindings) ->
     {halt, arizona_req:redirect(Req, ~"/login")}.
+
+%% Middleware: bans the user as the navigate that runs it is under way, so the page
+%% ends with that navigate still owed its reply.
+-spec ban_on_arrival(arizona_req:request(), az:bindings()) ->
+    arizona_middleware:middleware_result().
+ban_on_arrival(Req, #{auth := #{user := User}} = Bindings) ->
+    ok = ban_user(User),
+    {cont, Req, Bindings}.
 
 %% `on_mount` hook. `auth` is the middleware's key alone: no view returns it.
 -spec join_pages(az:bindings()) -> az:bindings().
@@ -78,15 +95,27 @@ record_event(User) ->
     true = N > 0,
     ok.
 
+-spec new_login(binary()) -> binary().
+new_login(User) ->
+    Login = binary:encode_hex(crypto:strong_rand_bytes(16)),
+    true = ets:insert(?TABLE, {{login, Login}, User}),
+    Login.
+
+%% Revoked first: the pages load `/login` or not, no login of the user's is valid.
+-spec ban_user(binary()) -> ok.
+ban_user(User) ->
+    true = ets:match_delete(?TABLE, {{login, '_'}, User}),
+    end_pages({user_pages, User}, ~"/login?reason=banned").
+
 -spec login(Req, Ctx) -> {Reply, Req} when
     Req :: arizona_req:request(),
     Ctx :: arizona_controller:context(),
     Reply :: arizona_controller:reply().
 login(Req0, _Ctx) ->
     {User, Req1} = user_param(Req0),
-    Login = binary:encode_hex(crypto:strong_rand_bytes(16)),
-    true = ets:insert(?TABLE, {{login, Login}, User}),
-    {{204, [], <<>>}, arizona_req:put_session(Req1, ~"login", Login)}.
+    %% Cleared first: nothing of the session from before the login stays.
+    Req2 = arizona_req:clear_session(Req1),
+    {{204, [], <<>>}, arizona_req:put_session(Req2, ~"login", new_login(User))}.
 
 %% The pages end from `logged_out`, once the browser has this response and its
 %% cookie; the timer ends them when that event never comes. The delay stands for a
@@ -103,7 +132,6 @@ logout(Req, #{bindings := #{auth := #{login := Login}}, state := #{delay_ms := M
     Reply = arizona_controller:reply_effects([arizona_js:push_event(~"logged_out")]),
     {Reply, arizona_req:clear_session(Req)}.
 
-%% Revoked first: the pages load `/login` or not, no login of the user's is valid.
 %% Answers how many events the user's pages ran, for a test to compare later.
 -spec ban(Req, Ctx) -> {Reply, Req} when
     Req :: arizona_req:request(),
@@ -111,8 +139,7 @@ logout(Req, #{bindings := #{auth := #{login := Login}}, state := #{delay_ms := M
     Reply :: arizona_controller:reply().
 ban(Req0, _Ctx) ->
     {User, Req1} = user_param(Req0),
-    true = ets:match_delete(?TABLE, {{login, '_'}, User}),
-    ok = end_pages({user_pages, User}, ~"/login?reason=banned"),
+    ok = ban_user(User),
     Events = ets:lookup_element(?TABLE, {events, User}, 2, 0),
     {{200, [{~"content-type", ~"text/plain"}], integer_to_binary(Events)}, Req1}.
 

@@ -484,7 +484,20 @@ routes() ->
             bindings => #{title => <<"Members">>},
             layouts => Layouts,
             middlewares => [
-                {arizona_middleware, fetch_session}, {arizona_members_auth, require_login}
+                {arizona_middleware, fetch_session},
+                {arizona_members_auth, no_store},
+                {arizona_members_auth, require_login}
+            ],
+            on_mount => [{arizona_members_auth, join_pages}]
+        }},
+        %% Reached by navigate: the ban ends the page while the navigate is owed.
+        {live, <<"/members/ban-on-arrival">>, arizona_members, #{
+            layouts => Layouts,
+            middlewares => [
+                {arizona_middleware, fetch_session},
+                {arizona_members_auth, no_store},
+                {arizona_members_auth, require_login},
+                {arizona_members_auth, ban_on_arrival}
             ],
             on_mount => [{arizona_members_auth, join_pages}]
         }},
