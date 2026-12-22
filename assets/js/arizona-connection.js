@@ -1412,6 +1412,9 @@ function dropOwedReplies() {
  */
 function sendNav(kind, path, qs, ref = nextRef(), own = null, href = location.href, acted = null) {
     _lastNavRef = ref;
+    // A load started before it no longer counts as under way: it may have been a
+    // download or a 204, which leave the page on screen and which nothing reports.
+    pageStayed();
     // A navigation issued outside a server frame after a person acted wins over a
     // load still waiting out the failsafe. Any other does not: answered with a load
     // in turn, that load takes the waiting one's place and deadline, so a loop keeps

@@ -54,20 +54,29 @@ export function runTransition(opts, fn) {
         return;
     }
     _updating++;
+    const settle = () => {
+        if (--_updating > 0) return;
+        for (const f of _afterUpdates.splice(0)) queueMicrotask(f);
+    };
     const update = () => {
         try {
             fn();
         } finally {
-            if (--_updating === 0) {
-                for (const f of _afterUpdates.splice(0)) queueMicrotask(f);
-            }
+            settle();
         }
     };
     const types = opts?.types;
-    const vt =
-        types?.length && supportsVTTypes()
-            ? document.startViewTransition({ update, types })
-            : document.startViewTransition(update);
+    let vt;
+    try {
+        vt =
+            types?.length && supportsVTTypes()
+                ? document.startViewTransition({ update, types })
+                : document.startViewTransition(update);
+    } catch (e) {
+        // It never started, so its callback never runs.
+        settle();
+        throw e;
+    }
     // `ready` rejects when the transition is skipped -- a duplicate
     // view-transition-name, or interruption by a newer transition (rapid nav).
     // The DOM still updates; swallow it so it isn't an unhandled rejection.

@@ -1037,6 +1037,50 @@ describe('a page ended while a navigation is owed', () => {
         navigate('/next');
     }
 
+    // A download or a 204 answers such a load without leaving the page.
+    it('loads the navigation issued after a load that left the page on screen', async () => {
+        await connected();
+        recordLoads();
+        mock.frame(null, [[JS_NAVIGATE, '/export.csv', FULL]]);
+        await settle();
+        navigate('/next');
+        await end([]);
+        expect(started).toEqual([
+            'assign http://localhost:3000/export.csv',
+            'replace http://localhost:3000/next',
+        ]);
+    });
+
+    it('loads the one pended after such a load too', async () => {
+        await connected();
+        recordLoads();
+        mock.frame(null, [[JS_NAVIGATE, '/export.csv', FULL]]);
+        await settle();
+        mock.close(1006);
+        navigate('/next');
+        mock.open(true);
+        await end([]);
+        expect(started).toEqual([
+            'assign http://localhost:3000/export.csv',
+            'replace http://localhost:3000/next',
+        ]);
+    });
+
+    it('loads the navigation after a transition that could not start', async () => {
+        const start = vi.fn(() => {
+            throw new TypeError('refused');
+        });
+        document.startViewTransition = start;
+        try {
+            await owing();
+            await end([[JS_TRANSITION, {}, [14, 'Bye']]]);
+            expect(start).toHaveBeenCalledTimes(1);
+            expect(started).toEqual(['replace http://localhost:3000/next']);
+        } finally {
+            delete document.startViewTransition;
+        }
+    });
+
     it('loads what the effects asked for, not the navigation', async () => {
         await owing();
         await end([[JS_NAVIGATE, '/bye', FULL]]);
@@ -1063,7 +1107,7 @@ describe('a page ended while a navigation is owed', () => {
 
     for (const [name, effects] of /** @type {Array<[string, Array<Array<*>>]>} */ ([
         ['no effect', []],
-        ['an effect that loads nothing', [[16, 'Bye']]],
+        ['an effect that loads nothing', [[14, 'Bye']]],
         ['a refused URL', [[JS_NAVIGATE, 'javascript:alert(1)', FULL]]],
         ['a full navigate to a fragment, which only scrolls', [[JS_NAVIGATE, '/next#top', FULL]]],
     ])) {
@@ -1105,7 +1149,7 @@ describe('a page ended while a navigation is owed', () => {
         };
         try {
             await owing();
-            await end([[JS_TRANSITION, {}, [16, 'Bye']]]);
+            await end([[JS_TRANSITION, {}, [14, 'Bye']]]);
             expect(started).toEqual([]);
             updates[0]();
             await settle();
