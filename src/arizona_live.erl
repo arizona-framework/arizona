@@ -35,7 +35,8 @@ diff pipeline.
 
 A route's middlewares run at connect, navigate and patch, never on an ordinary
 event. Its `on_event` hooks run before every event of the page, the root's or a
-child's:
+child's. This one looks up the session the page was opened with, in the
+server-side store (the `session_store` env):
 
 ```erlang
 {live, ~"/admin", admin_page, #{
@@ -43,11 +44,20 @@ child's:
     on_event => [{my_auth, check_event}]
 }}
 
-%% Checked unless listed as safe: an event added later is checked.
+require_user(Req0, Bindings) ->
+    {_Session, Req} = arizona_req:read_session(Req0),
+    case arizona_req:get_session(Req, user_id) of
+        {ok, UserId} ->
+            SessionId = arizona_req:session_id(Req),
+            {cont, Req, Bindings#{user_id => UserId, session_id => SessionId}};
+        error ->
+            {halt, arizona_req:redirect(Req, ~"/login")}
+    end.
+
 check_event(#{event := ~"toggle_help"}, _Bindings) ->
     cont;
 check_event(_Event, #{session_id := Id}) ->
-    case my_sessions:get(Id) of
+    case arizona_session_store_ets:get(Id) of
         {ok, _Session} -> cont;
         _GoneOrUnreadable -> {halt, [arizona_js:reload()]}
     end.
@@ -55,29 +65,34 @@ check_event(_Event, #{session_id := Id}) ->
 
 - A hook is a 2-arity fun or a `{Module, Function}` pair, called with the event
   (`t:event/0`) and the bindings the route's middlewares produced at the last
-  connect, navigate or patch. Those are not the view's bindings: nothing a view
-  does changes them. They are as old as that navigation, so look up by id
-  whatever may have changed since.
+  connect, navigate or patch, never the view's own. They are as old as that
+  navigation, so look up by id whatever may have changed since.
 - Hooks run in list order. `cont` goes on to the next one, then to the handler.
   The first `{halt, Effects}` stops there: the handler never runs, no state
-  changes, and `Effects` are the event's reply.
-- A hook that raises, or returns anything else, crashes the view, so the handler
-  does not run either.
-- A navigate or a patch replaces the hooks with those of the new route, a patch
-  within the same handler included. One that puts no page on screen (halted, or
-  served as a full page load) leaves the page there with its own.
-- A halt refuses the event only. The page stays, and so do its pushes and its
-  `handle_info/2`.
-- Hooks run in the live process, so a slow one delays everything the page does.
-  They run in no render: SSR, static generation and layouts have no events.
+  changes, and `Effects` are the event's reply. The page itself goes on, its
+  pushes and its `handle_info/2` included.
+- A hook that raises, or returns anything else, ends the live process, so the
+  handler does not run either.
+- Write a hook as above, checked unless listed as safe, so an event added later is
+  checked. List as safe an event raised after the session was rotated or revoked
+  (a `push_event` in the response of the `fetch` that did it): the old id is what
+  the hook looks up.
+- Halt with `arizona_js:reload/0` only when the route's own middlewares refuse too.
+  If they still let the user in, a page that raises an event as it mounts reloads
+  in a tight loop. For a role check behind a login middleware, use
+  `arizona_js:navigate(~"/", #{full => true})` or an effect that loads nothing.
+- Never halt with an effect that raises an event the hooks refuse:
+  `{halt, [arizona_js:push_event(~"denied")]}` loops without bound unless `denied`
+  is listed as safe. `arizona_js:dispatch_event/2` raises none.
+- A `?json` client skips `reload/0`: halt with `arizona_js:navigate/2`, `full`, to a
+  live route the user may open.
+- A cookie-only session has nothing to look up: keep a record of your own on the
+  server and bind its id.
+- A misspelled option key is ignored, as for any route option, and a
+  `{Module, Function}` naming nothing raises at the first event.
 
-For a session that is gone, `arizona_js:reload/0` is the effect to halt with:
-the page's own middlewares then decide with the cookie the browser holds now, so
-a rotated session is let back in and a signed-out one redirected. Refuse only
-what those middlewares would refuse too, or the page reloads for nothing.
-
-A denied submit was sent, so an `az-form-reset` form resets. A check that belongs
-to one event needs no hook: write it in `handle_event/3`.
+"Event hooks" in `docs/architecture.md` has the rest: navigations, reconnects and
+what a halt does not cover.
 
 ## Process dictionary keys
 

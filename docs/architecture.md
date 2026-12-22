@@ -2238,8 +2238,11 @@ Hook(#{view_id := ViewId, handler := Handler, event := Event, payload := Payload
   its reply ref is answered with or without them, so a client's pending state (`az-busy`, a
   server-owned control) settles as after any reply. A denied submit was sent, so an `az-form-reset`
   form resets.
-- **Failing closed.** A hook that raises crashes the view (close `4500`) before the handler runs. One
-  that returns anything else raises `{bad_on_event_return, Hook, Value}`, whose message names both.
+- **Failing closed.** A hook that raises crashes the view before the handler runs (close `4500`; one
+  that exits closes by its reason, as any exit of the live process, so `normal` or `shutdown` is
+  `1000`). One that returns anything else raises `{bad_on_event_return, Hook, Value}`, whose message
+  names both. A `{Module, Function}` naming nothing raises at the first event, not while the routes
+  compile.
 - **Replacement.** Hooks and bindings are one value, replaced together by a navigate, a patch (same
   handler or not) and a patch served as a replace because its bindings name another `id`. A
   navigation that puts no page on screen -- halted by a middleware, served as a full page load,
@@ -2250,28 +2253,74 @@ Hook(#{view_id := ViewId, handler := Handler, event := Event, payload := Payload
 - **What it does not cover.** A halt refuses an event, not the page: pushes and `handle_info/2` go
   on. SSR, `arizona_static` and layouts have no events and ignore the option.
 
-Write a hook as **checked unless listed as safe**, so an event added later is checked:
+Write a hook as **checked unless listed as safe**, so an event added later is checked. This one looks
+up the session the page was opened with:
 
 ```erlang
+{live, ~"/admin", admin_page, #{
+    middlewares => [{my_auth, require_user}],
+    on_event => [{my_auth, check_event}]
+}}
+
+require_user(Req0, Bindings) ->
+    {_Session, Req} = arizona_req:read_session(Req0),
+    case arizona_req:get_session(Req, user_id) of
+        {ok, UserId} ->
+            SessionId = arizona_req:session_id(Req),
+            {cont, Req, Bindings#{user_id => UserId, session_id => SessionId}};
+        error ->
+            {halt, arizona_req:redirect(Req, ~"/login")}
+    end.
+
 check_event(#{event := ~"toggle_help"}, _Bindings) ->
     cont;
 check_event(_Event, #{session_id := Id}) ->
-    case my_sessions:get(Id) of
+    case arizona_session_store_ets:get(Id) of
         {ok, _Session} -> cont;
         _GoneOrUnreadable -> {halt, [arizona_js:reload()]}
     end.
 ```
 
+It needs a server-side record of the session: here the `session_store` env, set to
+`arizona_session_store_ets`. With a cookie-only session there is nothing to look up
+(`arizona_req:session_id/1` is `undefined`), so keep a record of your own and bind its id instead.
+
 The bindings are as old as the last navigation and the socket never sees a cookie the browser gets
-later, so look up by id whatever may have changed, and refuse when the lookup fails.
-`arizona_js:reload/0` is the effect for a stale session: the page's own middlewares decide with the
-cookie the browser holds now, letting a rotated session back in and redirecting a signed-out one.
-Refuse only what those middlewares would refuse too, or the reload lands on the same page. A hook
-runs in the live process, so a slow one delays the whole page. A check that belongs to one event
-needs no hook: write it in `handle_event/3`.
+later, so look up by id whatever may have changed, and refuse when the lookup fails. An event raised
+after the session was rotated or revoked (a `push_event` in the response of the `fetch` that did it)
+is still checked against the old id: list it as safe, or it is refused.
+
+**Choosing the effects of a halt:**
+
+- **`arizona_js:reload/0`, only for a refusal the route's own middlewares also make.** They decide
+  with the cookie the browser holds now, letting a rotated session back in and redirecting a
+  signed-out one. When they still let the user in, the same page comes back, and one that raises an
+  event as it mounts reloads in a tight loop.
+- **Any other refusal needs another effect.** For a role check behind a login middleware, leave for
+  a page the user may see, or load nothing:
+
+  ```erlang
+  check_admin(_Event, #{user_id := UserId}) ->
+      case my_users:role(UserId) of
+          admin -> cont;
+          _Other -> {halt, [arizona_js:navigate(~"/", #{full => true})]}
+          %% or, staying on the page: {halt, [arizona_js:dispatch_event(~"denied", #{})]}
+      end.
+  ```
+
+- **Never one that raises an event the hooks refuse.** `{halt, [arizona_js:push_event(~"denied")]}`
+  loops without bound unless `denied` is listed as safe: each refusal raises the next. Tell the user
+  with an effect that raises none, such as `dispatch_event/2` or `set_title/1`.
+- **On a `?json` page, a full navigate.** Those clients skip `reload/0`, so the refused event would
+  show nothing. Halt with `arizona_js:navigate(Path, #{full => true})`, `Path` a live route the user
+  may open, such as the login view.
+
+A hook runs in the live process, so a slow one delays the whole page. A check that belongs to one
+event needs no hook: write it in `handle_event/3`.
 
 `arizona_route` refuses a malformed option (`bad_on_event`) and the key on a route that is not
-`live` (`on_event_not_live`) while the routes compile.
+`live` (`on_event_not_live`) while the routes compile. A misspelled key is ignored, as for any route
+option, and leaves the events unchecked.
 
 ## API -- `arizona_req.erl`
 

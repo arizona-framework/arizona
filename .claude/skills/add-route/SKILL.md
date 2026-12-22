@@ -25,6 +25,9 @@ Choose the appropriate route type based on the user's intent:
   - `bindings => map()` -- initial bindings passed to `mount/1` (default `#{}`)
   - `layout => {LayoutMod, LayoutFun}` -- layout to wrap the page (optional)
   - `on_mount => [Hook]` -- `on_mount` hooks run before the handler's `mount/1`
+  - `on_event => [Hook]` -- hooks run before every event of the page, a 2-arity fun or
+    `{Module, Function}` returning `cont` or `{halt, Effects}` (see "Event hooks" in
+    `docs/architecture.md`)
   - `middlewares => [fun((az:request(), map()) -> {cont, az:request(), map()} | {halt, az:request()})]`
     or `[{Module, Function}]` naming a 2-arity step. Only the pair is a term, so a route declared
     in `config/sys.config` (read by `file:consult/1`) cannot call a builder like

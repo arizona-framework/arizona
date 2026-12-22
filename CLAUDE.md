@@ -169,26 +169,7 @@ A pending flash cannot ride a full page load (a WS frame has no `Set-Cookie` leg
 
 ### Checking events -- `on_event`
 
-A route's middlewares run at connect, navigate and patch, never on an ordinary event, so a page opened while a user had access keeps handling events after the access is gone. The `on_event` route option is a list of hooks run before **every** event of the page, the root's or a child's:
-
-```erlang
-{live, ~"/admin", admin_page, #{
-    middlewares => [{my_auth, require_user}],
-    on_event => [{my_auth, check_event}]
-}}
-
-%% Checked unless listed as safe: an event added later is checked.
-check_event(#{event := ~"toggle_help"}, _Bindings) -> cont;
-check_event(_Event, #{session_id := Id}) ->
-    case my_sessions:get(Id) of
-        {ok, _Session} -> cont;
-        _GoneOrUnreadable -> {halt, [arizona_js:reload()]}
-    end.
-```
-
-A hook (a 2-arity fun or `{Module, Function}`) gets `#{view_id, handler, event, payload}` and the bindings the route's **middlewares** produced at the last connect, navigate or patch: not the view's, which a view may drop or overwrite. They are as old as that navigation, so look up by id whatever may have changed. Hooks run in list order; `cont` goes on, and the first `{halt, Effects}` stops there: the handler never runs, no state changes, and `Effects` are the event's reply (its reply ref is answered). A hook that raises or returns anything else crashes the view (`4500`), so the handler does not run either. A navigate or patch replaces hooks and bindings together, a same-handler patch included (unlike `on_mount`, which a patch skips); one that puts no page on screen (halted, served as a full load) leaves the page there with its own. On a reconnect they are in place before the page mounts, with the upgrade's bindings. An unknown view id is dropped with no hook run. `arizona_route` refuses a malformed `on_event` (`bad_on_event`) and the key on a route that is not `live` (`on_event_not_live`).
-
-Write a hook as **checked unless listed as safe**. For a stale session halt with `arizona_js:reload()`: the page's own middlewares then decide with the cookie the browser holds now, so refuse only what they would refuse too. A halt refuses the event, not the page: pushes and `handle_info/2` go on. A denied submit was sent, so an `az-form-reset` form resets. A check that belongs to one event needs none of this: write it in `handle_event/3`.
+A live route's `on_event` option is a list of hooks (a 2-arity fun or `{Module, Function}`) run before **every** event of the page, the root's or a child's: `Hook(#{view_id, handler, event, payload}, Bindings) -> cont | {halt, Effects}`. Middlewares run only at connect, navigate and patch, so this is where a page checks access that was taken away since. `Bindings` is what they produced, not the view's bindings. Before writing one, read "Event hooks" in [docs/architecture.md](docs/architecture.md): some effects of a halt loop. A check that belongs to one event goes in `handle_event/3` instead.
 
 ### View transitions
 
