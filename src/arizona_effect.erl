@@ -51,6 +51,7 @@ content shipped to the page.
 -export([to_wire/1]).
 -export([nest/2]).
 -export([mapfold_nested/3]).
+-export([refuse_flashes/1]).
 -export([format_error/2]).
 
 %% --------------------------------------------------------------------
@@ -265,6 +266,19 @@ mapfold_nested(Fun, Acc0, [Op | Args0]) ->
     {[Op | Args], Acc}.
 
 -doc """
+Checks a flat list of effects no handler returns (`arizona_live:disconnect/2`):
+raises `flash_outside_live_effect` for a `navigate`/`patch` with a `flash` opt, at
+any depth, and `function_clause` for anything but a flat list of commands.
+""".
+-spec refuse_flashes(Effects) -> ok when
+    Effects :: [cmd()].
+refuse_flashes([]) ->
+    ok;
+refuse_flashes([{?MODULE, Cmd} | Rest]) ->
+    ok = refuse_flash(Cmd),
+    refuse_flashes(Rest).
+
+-doc """
 Formats the errors this module raises with an `error_info` annotation. Picked up
 by `erl_error:format_exception/3`.
 """.
@@ -364,7 +378,8 @@ flash_message(Op) ->
         "template, push an event whose handler returns the ~s; from a controller, "
         "set the flash with arizona_req:put_flash/3 on the request the action "
         "returns and navigate with #{full => true}, so the browser's next GET "
-        "carries the flash cookie",
+        "carries the flash cookie; for arizona_live:disconnect/2, whose socket is "
+        "closing, name the reason in the URL",
         [Op, Op]
     ).
 

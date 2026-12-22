@@ -48,7 +48,8 @@ The live process is linked. Exits map to WebSocket close codes:
 
 - `normal`, `shutdown`, `{shutdown, _other_}` -- graceful close
   `1000`. Client does NOT auto-reconnect (treats it as a deliberate
-  end of session).
+  end of session). `arizona_live:disconnect/2` exits `{shutdown,
+  disconnect}`, behind the push carrying its effects.
 - `{shutdown, drain}` -- graceful close `1001` ("going away"). Client
   auto-reconnects via the form-state-preserving path; new live
   process mounts against the new server version. A frame whose call

@@ -1,4 +1,5 @@
 -module(arizona_live_SUITE).
+-dialyzer({nowarn_function, disconnect_refuses_what_is_not_an_effect_list/1}).
 -include_lib("stdlib/include/assert.hrl").
 -include("arizona_wire.hrl").
 
@@ -166,6 +167,14 @@
     nested_stream_child_mounted_once_on_outer_update_twice/1,
     stream_item_patched_once_on_updates_of_two_fields/1,
     stream_children_rendered_by_drain_mount_once/1,
+    disconnect_pushes_effects_then_stops/1,
+    disconnect_runs_nothing_queued_behind_it/1,
+    disconnect_before_mount_stops_at_once/1,
+    disconnect_without_a_transport_stops/1,
+    disconnect_of_a_dead_process_is_ok/1,
+    disconnect_with_raising_unmount_keeps_the_effects/1,
+    disconnect_refuses_a_flash/1,
+    disconnect_refuses_what_is_not_an_effect_list/1,
     on_mount_transforms_bindings/1,
     on_mount_works_on_navigate/1,
     on_mount_empty_is_noop/1,
@@ -181,6 +190,7 @@ all() ->
         {group, navigation},
         {group, handle_info},
         {group, unmount},
+        {group, disconnect},
         {group, on_mount},
         {group, fingerprint_dedup},
         {group, seed_fps},
@@ -349,6 +359,16 @@ groups() ->
             nested_stream_child_mounted_once_on_outer_update_twice,
             stream_item_patched_once_on_updates_of_two_fields,
             stream_children_rendered_by_drain_mount_once
+        ]},
+        {disconnect, [parallel], [
+            disconnect_pushes_effects_then_stops,
+            disconnect_runs_nothing_queued_behind_it,
+            disconnect_before_mount_stops_at_once,
+            disconnect_without_a_transport_stops,
+            disconnect_of_a_dead_process_is_ok,
+            disconnect_with_raising_unmount_keeps_the_effects,
+            disconnect_refuses_a_flash,
+            disconnect_refuses_what_is_not_an_effect_list
         ]},
         {on_mount, [parallel], [
             on_mount_transforms_bindings,
@@ -3538,6 +3558,157 @@ seed_fps_caps_growth(Config) when is_list(Config) ->
     ?assertEqual(#{~"a" => true, ~"b" => true}, Mixed),
     %% Already-known binaries below the cap merge idempotently.
     ?assertEqual(#{~"a" => true}, arizona_live:merge_seed_fps(#{~"a" => true}, [~"a"])).
+
+%% =============================================================================
+%% disconnect/2 tests
+%% =============================================================================
+
+disconnect_pushes_effects_then_stops(Config) when is_list(Config) ->
+    Pid = disconnectable(self()),
+    Effects = bye_effects(),
+    ?assertEqual(ok, arizona_live:disconnect(Pid, Effects)),
+    ?assertMatch(
+        [
+            {arizona_push, ~"disconnectable", [], Effects, _},
+            {unmounted, ~"disconnectable"},
+            {'EXIT', Pid, {shutdown, disconnect}}
+        ],
+        until_exit(Pid)
+    ).
+
+disconnect_runs_nothing_queued_behind_it(Config) when is_list(Config) ->
+    %% The process is suspended until the whole queue is in place: the event ahead
+    %% of the disconnect runs, and everything behind it (a second disconnect
+    %% included) is lost with the process.
+    Pid = disconnectable(self()),
+    ok = sys:suspend(Pid),
+    Ahead = queue_call(Pid, fun() -> event(Pid, ~"inc") end),
+    ok = arizona_live:disconnect(Pid, bye_effects()),
+    Behind = [
+        queue_call(Pid, Fun)
+     || Fun <- [
+            fun() -> event(Pid, ~"inc") end,
+            fun() -> arizona_live:navigate(Pid, arizona_root_counter, #{}) end,
+            fun() -> arizona_live:patch(Pid, #{count => 9}) end
+        ]
+    ],
+    ok = arizona_live:disconnect(Pid, bye_effects()),
+    ok = sys:resume(Pid),
+    ?assertMatch({ok, [[?OP_TEXT, _, ~"1"]], [], _}, call_result(Ahead)),
+    [
+        ?assertMatch({{shutdown, disconnect}, {gen_server, call, _}}, call_result(Call))
+     || Call <- Behind
+    ],
+    ?assertMatch(
+        [{arizona_push, _, _, _, _}, {unmounted, _}, {'EXIT', Pid, _}], until_exit(Pid)
+    ).
+
+disconnect_before_mount_stops_at_once(Config) when is_list(Config) ->
+    %% Nothing has mounted, so there is no page to end: no effects, no unmount/1,
+    %% and a mount queued behind it renders nothing.
+    process_flag(trap_exit, true),
+    {ok, Pid} = arizona_live:start_link(
+        arizona_disconnectable, #{notify => self()}, self(), []
+    ),
+    ok = arizona_live:disconnect(Pid, bye_effects()),
+    ?assertExit(_, arizona_live:mount(Pid)),
+    ?assertEqual([{'EXIT', Pid, {shutdown, disconnect}}], until_exit(Pid)).
+
+disconnect_without_a_transport_stops(Config) when is_list(Config) ->
+    %% No peer to send the effects to: the process unmounts and stops.
+    Pid = disconnectable(undefined),
+    ok = arizona_live:disconnect(Pid, bye_effects()),
+    ?assertEqual(
+        [{unmounted, ~"disconnectable"}, {'EXIT', Pid, {shutdown, disconnect}}], until_exit(Pid)
+    ).
+
+disconnect_of_a_dead_process_is_ok(Config) when is_list(Config) ->
+    Pid = disconnectable(undefined),
+    ok = arizona_live:stop(Pid),
+    ?assertNot(is_process_alive(Pid)),
+    ?assertEqual(ok, arizona_live:disconnect(Pid, bye_effects())).
+
+disconnect_with_raising_unmount_keeps_the_effects(Config) when is_list(Config) ->
+    %% The effects are pushed before unmount/1 runs, so a raise there costs only
+    %% the exit reason (the socket then closes as for any crash).
+    process_flag(trap_exit, true),
+    {ok, Pid} = arizona_live:start_link(
+        arizona_unmount_raise_parent, #{notify => self(), raise_root => true}, self(), []
+    ),
+    {ok, _, _} = arizona_live:mount(Pid),
+    ok = arizona_live:disconnect(Pid, bye_effects()),
+    Messages = until_exit(Pid),
+    Effects = bye_effects(),
+    ?assertMatch([{arizona_push, _, [], Effects, _} | _], Messages),
+    ?assertMatch({'EXIT', Pid, {unmount_boom, _}}, lists:last(Messages)).
+
+disconnect_refuses_a_flash(Config) when is_list(Config) ->
+    %% The socket that would carry the flash to the next page is closing, so it is
+    %% refused in the caller, at any depth, before the page is told anything.
+    Pid = disconnectable(self()),
+    Navigate = arizona_js:navigate(~"/login", #{flash => #{~"error" => ~"Banned"}}),
+    [
+        ?assertError(
+            {flash_outside_live_effect, navigate}, arizona_live:disconnect(Pid, [Effect])
+        )
+     || Effect <- [Navigate, arizona_js:transition(Navigate)]
+    ],
+    ?assertMatch({ok, [[?OP_TEXT, _, ~"1"]], [], _}, event(Pid, ~"inc")).
+
+disconnect_refuses_what_is_not_an_effect_list(Config) when is_list(Config) ->
+    %% A bare command or a nested list would crash the socket instead of the caller.
+    Pid = disconnectable(self()),
+    Reload = arizona_js:reload(),
+    [
+        ?assertError(function_clause, arizona_live:disconnect(Pid, Effects))
+     || Effects <- [Reload, [[Reload]], [reload]]
+    ],
+    ?assertMatch({ok, [[?OP_TEXT, _, ~"1"]], [], _}, event(Pid, ~"inc")).
+
+bye_effects() ->
+    [arizona_js:navigate(~"/bye", #{full => true})].
+
+%% A mounted page whose unmount/1 reports to this process, linked to it.
+disconnectable(Transport) ->
+    process_flag(trap_exit, true),
+    {ok, Pid} = arizona_live:start_link(
+        arizona_disconnectable, #{notify => self()}, Transport, []
+    ),
+    {ok, _, _} = arizona_live:mount(Pid),
+    Pid.
+
+event(Pid, Event) ->
+    arizona_live:handle_event(Pid, ~"disconnectable", Event, #{}).
+
+%% Runs a call to the suspended `Pid` in a process of its own and returns once it
+%% is queued, so the order of the queue is the order of the test.
+queue_call(Pid, Fun) ->
+    {message_queue_len, Len} = erlang:process_info(Pid, message_queue_len),
+    Caller = spawn_monitor(fun() -> exit(Fun()) end),
+    ok = await_queue(Pid, Len + 1),
+    Caller.
+
+await_queue(Pid, Len) ->
+    case erlang:process_info(Pid, message_queue_len) of
+        {message_queue_len, Len} -> ok;
+        {message_queue_len, _} -> await_queue(Pid, Len)
+    end.
+
+%% What the call returned, or the reason it exited with.
+call_result({Caller, Ref}) ->
+    receive
+        {'DOWN', Ref, process, Caller, Result} -> Result
+    after 2000 -> error(call_unanswered)
+    end.
+
+%% What `Pid` sent this process, in order, its exit last.
+until_exit(Pid) ->
+    receive
+        {'EXIT', Pid, _} = Exit -> [Exit];
+        {unmounted, _} = Msg -> [Msg | until_exit(Pid)];
+        {arizona_push, _, _, _, _} = Msg -> [Msg | until_exit(Pid)]
+    after 2000 -> error({still_alive, Pid})
+    end.
 
 %% =============================================================================
 %% Helpers
