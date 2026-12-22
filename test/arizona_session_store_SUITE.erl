@@ -31,6 +31,8 @@
 -export([req_dropped_write_sends_no_cookie/1]).
 -export([req_dropped_write_keeps_a_rotated_login/1]).
 -export([req_write_during_store_outage_leaves_the_session_alone/1]).
+-export([req_emptying_a_revoked_session_sends_no_cookie/1]).
+-export([req_unread_write_error_names_the_remedy/1]).
 -export([req_rotation_stores_the_fresh_id/1]).
 -export([req_clear_session_deletes_from_store/1]).
 -export([req_clear_session_without_read_deletes_from_store/1]).
@@ -76,6 +78,8 @@ all() ->
         req_dropped_write_sends_no_cookie,
         req_dropped_write_keeps_a_rotated_login,
         req_write_during_store_outage_leaves_the_session_alone,
+        req_emptying_a_revoked_session_sends_no_cookie,
+        req_unread_write_error_names_the_remedy,
         req_rotation_stores_the_fresh_id,
         req_clear_session_deletes_from_store,
         req_clear_session_without_read_deletes_from_store,
@@ -307,7 +311,7 @@ req_write_during_store_outage_never_restores_a_revoked_session(Config) when is_l
         cookies => [{~"az_session", arizona_session:encode_id(Id)}]
     }),
     Req1 = arizona_req:put_session(Req0, theme, ~"dark"),
-    ?assertEqual(no_session, arizona_req:commit_session(Req1)),
+    ?assertError({session_unread, store_unreachable}, arizona_req:flush(Req1)),
     ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
 
 %% The other lines still go out.
@@ -333,13 +337,18 @@ req_dropped_write_keeps_a_rotated_login(Config) when is_list(Config) ->
         arizona_session_store_ets:get(arizona_req:session_id(Rotated))
     ).
 
-%% What could not be read cannot be merged onto: the write would replace all of it.
+%% What could not be read cannot be merged onto, and the session is still live, so the
+%% response fails rather than report a write that never happened.
 req_write_during_store_outage_leaves_the_session_alone(Config) when is_list(Config) ->
     Session = #{~"user_id" => ~"7", ~"cart" => 3},
     Id = stored_session(Session),
     application:set_env(arizona, session_store, arizona_failing_session_store),
-    Req = arizona_req:put_session(req_with_session(Id), theme, ~"dark"),
-    ?assertEqual([], arizona_req:flush(Req)),
+    Unread = {session_unread, store_unreachable},
+    Put = arizona_req:put_session(req_with_session(Id), theme, ~"dark"),
+    ?assertError(Unread, arizona_req:flush(Put)),
+    %% Nothing read, so removing a key leaves nothing: not a logout.
+    Delete = arizona_req:delete_session(req_with_session(Id), cart),
+    ?assertError(Unread, arizona_req:flush(Delete)),
     ?assertEqual({ok, Session}, arizona_session_store_ets:get(Id)),
     %% A login that rotates needs nothing of the old one.
     Login = arizona_req:put_session(
@@ -351,6 +360,37 @@ req_write_during_store_outage_leaves_the_session_alone(Config) when is_list(Conf
         {ok, #{~"user_id" => ~"8"}},
         arizona_session_store_ets:get(arizona_req:session_id(Login))
     ).
+
+%% Removing its last key empties a session, which clears the cookie: that one is a write to
+%% a session too, not a logout.
+req_emptying_a_revoked_session_sends_no_cookie(Config) when is_list(Config) ->
+    Emptied = fun(Id) ->
+        arizona_req:delete_session(req_with_session(Id), theme)
+    end,
+    Live = stored_session(#{~"theme" => ~"dark"}),
+    ?assertMatch(
+        [{~"set-cookie", <<"az_session=;", _/binary>>}], arizona_req:flush(Emptied(Live))
+    ),
+    ?assertEqual(no_session, arizona_session_store_ets:get(Live)),
+    Revoked = stored_session(#{~"theme" => ~"dark"}),
+    Req = Emptied(Revoked),
+    ok = arizona_session_store_ets:delete(Revoked),
+    ?assertEqual([], arizona_req:flush(Req)),
+    ?assertEqual(no_session, arizona_session_store_ets:get(Revoked)).
+
+req_unread_write_error_names_the_remedy(Config) when is_list(Config) ->
+    Id = stored_session(#{~"user_id" => ~"7"}),
+    application:set_env(arizona, session_store, arizona_failing_session_store),
+    Req = arizona_req:put_session(req_with_session(Id), theme, ~"dark"),
+    Text =
+        try arizona_req:flush(Req) of
+            _ -> ~""
+        catch
+            error:Reason:Stack ->
+                iolist_to_binary(erl_error:format_exception(error, Reason, Stack))
+        end,
+    ?assertMatch({_, _}, binary:match(Text, ~"session_error/1")),
+    ?assertMatch({_, _}, binary:match(Text, ~"store_unreachable")).
 
 stored_session(Session) ->
     Id = arizona_session:new_id(),
