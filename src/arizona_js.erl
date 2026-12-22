@@ -917,9 +917,8 @@ encode_key(Pattern) when is_binary(Pattern) -> Pattern.
 %% encoder writes it.
 is_reserved_header(Name) when is_atom(Name) ->
     is_reserved_header(atom_to_binary(Name, utf8));
-is_reserved_header(<<A, Z, $-, _/binary>>) when
-    (A =:= $a orelse A =:= $A), (Z =:= $z orelse Z =:= $Z)
-->
+%% Setting bit 5 lowercases an ASCII letter, and only `A`/`a` (`Z`/`z`) end there.
+is_reserved_header(<<A, Z, $-, _/binary>>) when A bor 16#20 =:= $a, Z bor 16#20 =:= $z ->
     true;
 is_reserved_header(_Name) ->
     false.
