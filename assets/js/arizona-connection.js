@@ -25,7 +25,12 @@ import { destroyAllHooks, mountHooks, notifyUpdated } from './arizona-hooks.js';
 import { setHost } from './arizona-host.js';
 import { applyOps, OP, opsMatchTransition, resolveEl } from './arizona-ops.js';
 import { _pendingScroll, applyScroll, setPendingScroll } from './arizona-scroll.js';
-import { parseTransitionAttr, runTransition, withTransitionAttr } from './arizona-transitions.js';
+import {
+    afterTransitions,
+    parseTransitionAttr,
+    runTransition,
+    withTransitionAttr,
+} from './arizona-transitions.js';
 import {
     formControls,
     isForm,
@@ -33,6 +38,8 @@ import {
     isSamePage,
     isWebUrl,
     loadPage,
+    pageLoading,
+    pageStayed,
     pageUrl,
     reloadPage,
     warnOnce,
@@ -348,6 +355,7 @@ let _shownHref = '';
  */
 function shownAgain() {
     _unloadingToOtherPage = false;
+    pageStayed();
 }
 
 /**
@@ -1481,6 +1489,13 @@ function replayPendingNav() {
     sendNav(p.kind, p.path, p.qs, ref, p.transition, p.href, p.acted);
 }
 
+/** Serve the pending navigation, if any, by a load of the address bar's URL. */
+function loadPendingNav() {
+    if (_pendingNav === null) return;
+    _pendingNav = null;
+    leavePage(location.href, true, true);
+}
+
 /**
  * Load `url` as a real page. `replace` finishes a navigation already in history
  * -- the server answering the client's own navigate frame with a full load, its
@@ -2413,15 +2428,21 @@ export function connect(endpoint, params = {}) {
                     // started after the navigation was pended failing without
                     // opening says none will carry it soon: either way it is
                     // served by loading the address bar's URL, as with no socket.
-                    if (
+                    if (code === WS_CLOSE_NORMAL) {
+                        // The effects the server ended the page with may load
+                        // another one, inside a transition once its callback runs.
+                        // That load wins: the navigation stays pending, for a
+                        // bfcache restore of this page to send.
+                        afterTransitions(() => {
+                            if (!_reconnectDue && !pageLoading()) loadPendingNav();
+                        });
+                    } else if (
+                        failedAttempt &&
                         _pendingNav !== null &&
-                        (code === WS_CLOSE_NORMAL ||
-                            (failedAttempt &&
-                                _dials > _pendingNav.dials &&
-                                (!_pendingNav.lost || _dialCapped)))
+                        _dials > _pendingNav.dials &&
+                        (!_pendingNav.lost || _dialCapped)
                     ) {
-                        _pendingNav = null;
-                        leavePage(location.href, true, true);
+                        loadPendingNav();
                     }
                     document.documentElement.classList.add('az-disconnected');
                     document.documentElement.classList.remove('az-connected');
@@ -2538,6 +2559,7 @@ export function connect(endpoint, params = {}) {
         () => {
             stampUnloadScroll();
             _unloadingToOtherPage = false;
+            pageStayed();
             // A queued keep_alive fetch must not wait for a settle the page may
             // never run.
             flushKeepAlive();
@@ -2598,6 +2620,7 @@ export function connect(endpoint, params = {}) {
         cancelNavLoad();
         setPendingScroll(null);
         _unloadingToOtherPage = false;
+        pageStayed();
         armPendingTransition(null);
         _heldFrames = null;
         _frameGen++;

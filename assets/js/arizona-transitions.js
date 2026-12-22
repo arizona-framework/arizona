@@ -25,6 +25,23 @@ function supportsVTTypes() {
     );
 }
 
+/** Transitions started whose update callback the browser has yet to run. */
+let _updating = 0;
+
+/** What waits for them (`afterTransitions`). @type {Array<() => void>} */
+const _afterUpdates = [];
+
+/**
+ * Run `fn` once no view transition has its commands or frames still to apply: now
+ * when none has, else after the last update callback and the page loads it asked for
+ * (which start in a microtask).
+ * @param {() => void} fn
+ */
+export function afterTransitions(fn) {
+    if (_updating === 0) fn();
+    else _afterUpdates.push(fn);
+}
+
 /**
  * Run `fn` (a DOM mutation) inside a view transition when possible, else run
  * it directly. Uses the object form to pass `types` when supported.
@@ -36,11 +53,21 @@ export function runTransition(opts, fn) {
         fn();
         return;
     }
+    _updating++;
+    const update = () => {
+        try {
+            fn();
+        } finally {
+            if (--_updating === 0) {
+                for (const f of _afterUpdates.splice(0)) queueMicrotask(f);
+            }
+        }
+    };
     const types = opts?.types;
     const vt =
         types?.length && supportsVTTypes()
-            ? document.startViewTransition({ update: fn, types })
-            : document.startViewTransition(fn);
+            ? document.startViewTransition({ update, types })
+            : document.startViewTransition(update);
     // `ready` rejects when the transition is skipped -- a duplicate
     // view-transition-name, or interruption by a newer transition (rapid nav).
     // The DOM still updates; swallow it so it isn't an unhandled rejection.

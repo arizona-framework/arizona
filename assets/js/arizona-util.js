@@ -32,6 +32,23 @@ export function isWebUrl(url) {
 }
 
 /**
+ * A page load this module started that nothing has shown to be over: the page is on
+ * its way out, unless the user cancels it at a `beforeunload` prompt, which no event
+ * reports. Set as the load starts, whatever asked for it.
+ */
+let _loading = false;
+
+/** Whether a page load is under way (see `_loading`). */
+export function pageLoading() {
+    return _loading;
+}
+
+/** The page outlived its load: it moved on to another page, or left and came back. */
+export function pageStayed() {
+    _loading = false;
+}
+
+/**
  * Load `url` as a real page (an http(s) one only, see `isWebUrl`), replacing the
  * current history entry when `replace` is set.
  *
@@ -49,6 +66,8 @@ export function loadPage(url, replace) {
     if (!isWebUrl(url)) return;
     const href = pageUrl(url).href;
     queueMicrotask(() => {
+        // To a fragment of the page on screen it only scrolls.
+        if (!isFragmentOfPage(new URL(href))) _loading = true;
         if (replace) location.replace(href);
         else location.assign(href);
     });
@@ -60,7 +79,10 @@ export function loadPage(url, replace) {
  * -- the one an SPA navigation later in the same run moved to, if any.
  */
 export function reloadPage() {
-    queueMicrotask(() => location.reload());
+    queueMicrotask(() => {
+        _loading = true;
+        location.reload();
+    });
 }
 
 /**
