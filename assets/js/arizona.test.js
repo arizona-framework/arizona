@@ -9703,7 +9703,7 @@ describe('fetch in flight', () => {
     // removes the deleted row's own node ([OP_LIST_PATCH, [[REMOVE, idx]]]), so its
     // request leaves with it, as with a stream...
     const listRow = (n, text, fetch) =>
-        `<li az="r"><!--az:r-->${text}<!--/az--><form id="r${n}" method="post"${
+        `<li az="r"><!--az:r-->${text}<!--/az--><form az="f" id="r${n}" method="post"${
             fetch ? ` az-submit='${cmd([22, '/save', DROP])}'` : ''
         }></form></li>`;
     const list = (rows) => `<ul az="0"><!--az:0-->${rows.join('')}<!--/az--></ul>`;
@@ -9719,30 +9719,31 @@ describe('fetch in flight', () => {
     });
 
     // ...but a deletion in the same update as a change to a later row is patched by
-    // position: the deleted row's node is rewritten to show its successor and the
-    // last node removed. The node is the holder, so its request stays on it: the row
+    // position: the deleted row's node is rewritten to show its successor (its
+    // form's id included) and a later node removed. The node is the holder, so its request stays on it: the row
     // now shown there reads busy and a submit of it under `drop` is a repeat. Rows
     // holding requests come from a stream.
     it('keeps a plain-list row node reused by position busy and guarded', async () => {
         await page(list([listRow(0, 'a', true), listRow(1, 'b', true), listRow(2, 'c', true)]));
         submit('r1');
-        mock.simulateMessage(
+        const node = document.getElementById('r1');
+        const ops = [
             [
+                7,
+                1,
                 [
-                    10,
-                    'page:0',
-                    [
-                        [7, 1, [[0, 'r', 'C']]],
-                        [6, 2],
-                    ],
+                    [0, 'r', 'C'],
+                    [1, 'f', 'id', 'r2'],
                 ],
             ],
-            null,
-        );
-        const reused = document.getElementById('r1');
+            [6, 2],
+        ];
+        mock.simulateMessage([[10, 'page:0', ops]], null);
+        const reused = document.getElementById('r2');
+        expect(reused).toBe(node);
         expect(reused.closest('li').textContent).toBe('C');
         expect(reused.hasAttribute('az-busy')).toBe(true);
-        submit('r1');
+        submit('r2');
         expect(urls()).toEqual(['/save']);
     });
 
