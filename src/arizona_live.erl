@@ -481,7 +481,7 @@ disconnect(Pid, Effects) ->
     %% Checked here, where the caller can see it: raised in the socket, it would
     %% turn the deliberate close into a crash the client reconnects from.
     ok = arizona_effect:refuse_flashes(Effects),
-    Pid ! {arizona_disconnect, Effects},
+    Pid ! {arizona_live_disconnect, Effects},
     ok.
 
 -doc """
@@ -828,11 +828,11 @@ handle_info({arizona_drain, _Deadline}, State) ->
     %% `{stop, Bindings, []}` `call_handle_drain/3` returns for a handler that
     %% does not export the callback.
     {stop, {shutdown, drain}, State};
-handle_info({arizona_disconnect, _Effects}, #state{snapshot = undefined} = State) ->
+handle_info({arizona_live_disconnect, _Effects}, #state{snapshot = undefined} = State) ->
     %% No page was delivered on this connection (a deferred reconnect resync).
     %% Dropped below, the disconnect would let the resync mount and ship one.
     {stop, {shutdown, disconnect}, State};
-handle_info({arizona_disconnect, Effects}, #state{transport_pid = TPid} = State) ->
+handle_info({arizona_live_disconnect, Effects}, #state{transport_pid = TPid} = State) ->
     %% Pushed before the exit, so the transport forwards the effects ahead of the
     %% close, and before unmount/1, which may raise.
     push(TPid, root_view_id(State), [], Effects),
