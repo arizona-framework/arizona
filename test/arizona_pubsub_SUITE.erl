@@ -43,18 +43,26 @@ groups() ->
         ]}
     ].
 
+%% A scope left running after the suite holds the registered name, so a later
+%% suite starting the arizona app fails with `{already_started, Pid}` from
+%% `arizona_sup`. Stop only a scope this suite started.
 init_per_suite(Config) ->
-    case erlang:whereis(arizona_pubsub) of
-        undefined ->
-            {ok, Pid} = pg:start_link(arizona_pubsub),
-            unlink(Pid);
-        _ ->
-            ok
-    end,
-    Config.
+    Pubsub =
+        case erlang:whereis(arizona_pubsub) of
+            undefined ->
+                {ok, Pid} = pg:start_link(arizona_pubsub),
+                true = unlink(Pid),
+                Pid;
+            _Running ->
+                already_running
+        end,
+    [{pubsub, Pubsub} | Config].
 
 end_per_suite(Config) when is_list(Config) ->
-    ok.
+    case proplists:get_value(pubsub, Config) of
+        already_running -> ok;
+        Pid -> ok = gen_server:stop(Pid)
+    end.
 
 end_per_testcase(_TC, _Config) ->
     %% Clean up: leave all groups this process may have joined.
