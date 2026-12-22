@@ -743,8 +743,12 @@ const _navRefs = new Set();
 
 let _navAwaitResync = false;
 
-// Bumped per armed navigate and by `disconnect()`, so a send scheduled before
-// either (a debounced or throttled push_event) is dropped when it fires later.
+// The page epoch. Bumped per armed navigate, by every new page put on screen (a
+// non-resync `OP_REPLACE`: a navigate's reply, or a patch the server degraded to a
+// replace -- `host.newPage`, between the old page's hooks going and the new page's
+// mounting) and by `disconnect()`, so what was raised before any of them -- a
+// debounced or throttled push_event, a fetch's response -- is dropped when it
+// lands later.
 let _navEpoch = 0;
 
 /**
@@ -1619,6 +1623,9 @@ function navigateEffect(full, opts, kind, transition) {
         if (!opts.noscroll) applyScroll({ kind: 'push', hash });
         return;
     }
+    // With no connection (`disconnect()` tore it down, or none was made) nothing
+    // would carry the frame: the old page stays on screen, so no entry is pushed.
+    if (!_teardown) return;
     // After a deliberate end (`1000`), or before the page has mounted once, no
     // socket is known to come back to ask: load the page.
     if (_worker && !_connected && !navWaits()) {
@@ -2502,8 +2509,13 @@ export function connect(endpoint, params = {}) {
     // (checked with its own eligibility report); other engines unverified. A
     // throw (Safari's history-write rate limit) only loses the restore, so it
     // is swallowed rather than allowed to abort the `pagehide` teardown.
+    // Only onto the entry of the page on screen: while a navigation's reply is
+    // in flight or pending (an outage), the address bar already names the
+    // destination, and its entry must not keep the old page's scroll for a
+    // reload of it to restore.
     const stampUnloadScroll = () => {
         if (_unloadingToOtherPage) return;
+        if (_shownHref && !isSamePage(location, new URL(_shownHref))) return;
         try {
             const st = history.state || {};
             history.replaceState(
@@ -2622,7 +2634,12 @@ export function connect(endpoint, params = {}) {
 setHost({
     watchInput: watchUserInput,
     ready: () => _connected,
-    epoch: () => _navEpoch,
+    // Raised inside the page-swap window, on the page being replaced: an epoch no
+    // page has, so nothing raised there (a debounced event, a fetch's response)
+    // lands on the new one. Not while an outage awaits its resync: the user may
+    // have come back to the page on screen, dropping the lost navigate, and a
+    // navigate sent again after the resync bumps the epoch anyway.
+    epoch: () => (_navRefs.size > 0 ? -1 : _navEpoch),
     sendEvent,
     awaitsReply: (url) => navRoute(pageUrl(url)) === 'server',
     // An 'any' transition armed inside the page-swap window waits for an event
@@ -2645,4 +2662,7 @@ setHost({
     ctlEvent,
     navigate: navigateEffect,
     leavePage,
+    newPage: () => {
+        _navEpoch++;
+    },
 });

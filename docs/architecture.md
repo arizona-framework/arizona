@@ -1048,7 +1048,9 @@ handle_event(~"inc", _P, B) ->
   over the existing WebSocket and the view re-renders via `handle_event` (no pubsub); broadcast over
   `arizona_pubsub` only to reach **other** views. `on_error` (plus an `arizona:fetch-error` DOM
   event) runs only when there is no usable effects body -- a non-JSON page, an empty non-2xx, or a
-  network failure. A redirect is an `arizona_js:navigate` effect
+  network failure. A response whose page was replaced before it landed (a navigate, or a patch the
+  server degraded to a replace) applies nothing, as a full load would: no effects, no `on_error`, no
+  reset. A redirect is an `arizona_js:navigate` effect
   (`arizona_controller:reply_redirect/1`), not an HTTP 3xx. `keep_alive` (default `false`) maps to
   the browser's `fetch(url, { keepalive: true })` so a request fired just before a navigation
   completes instead of being cancelled (browser inflight-body cap ~64KB). `on_repeat` (`allow`,
@@ -2464,8 +2466,10 @@ navigates keep it open until the last reply, and a frame carrying no navigate's 
 an old-page push carrying a navigate effect ahead of the reply, or the `OP_REPLACE` of a patch the
 server degraded to a replace, answers something else. A dropped event is logged by name. A `patch`
 does not arm the window: it usually keeps the view, and the client cannot know ahead that the
-server will degrade a cross-handler patch to a replace, so that case keeps the window. The native
-clients (Android/iOS) do not gate yet.
+server will degrade a cross-handler patch to a replace, so that case keeps the window. A debounced
+or throttled event the old page raised (before the navigate or inside its window, or before a patch
+the server degraded to a replace) is dropped when it fires after the new page is on screen. The
+native clients (Android/iOS) do not gate yet.
 
 **Reconnecting to the page on screen.** A reconnect always dials the page the DOM holds, never the
 address bar: the resync is an `OP_REPLACE` of that view, by its id, so dialing a page the DOM does

@@ -1389,8 +1389,26 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
                 keepalive: opts.keep_alive === true,
             });
             const later = host.keepOrigin();
+            // The view the trigger's events go to, as the request is raised: a
+            // re-render may replace the trigger before the response lands, and a
+            // detached one names no view.
+            const view = el ? resolveTarget(el) : null;
             const release = enterSlot(holder, slot);
             if (reset) _resets.add(reset);
+            // The page it was raised on. Replaced by the time the request settles (a
+            // navigate, or a patch the server degraded to a replace), or being replaced
+            // as it was raised (a negative epoch: the navigate swap window), it applies
+            // nothing, as a full page load would: its effects, on_error and reset
+            // belong to a page no longer on screen. Named by URL only: a GET's query
+            // carries the form's fields.
+            const epoch = host.epoch();
+            const stale = () => {
+                if (epoch >= 0 && epoch === host.epoch()) return false;
+                console.warn(
+                    `[arizona] dropped the response of fetch "${url}": its page was replaced`,
+                );
+                return true;
+            };
             req.then((resp) =>
                 resp.text().then((text) =>
                     later(() => {
@@ -1419,6 +1437,7 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
                         // the user, at once) may issue the same request again.
                         release();
                         if (reset) _resets.delete(reset);
+                        if (stale()) return;
                         // Effect application is isolated from the trailing network
                         // .catch: a throw here is an app bug on a request that
                         // SUCCEEDED (the body parsed), so it is logged -- letting it
@@ -1432,9 +1451,8 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
                             // fetch in the response that form's fields to post.
                             let trigger = el;
                             if (el) {
-                                const id = resolveTarget(el);
                                 trigger = el.ownerDocument.createElement('div');
-                                if (id) trigger.setAttribute('az-target', id);
+                                if (view) trigger.setAttribute('az-target', view);
                             }
                             try {
                                 // The response's URL after redirects; the request's,
@@ -1464,7 +1482,7 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
                 later(() => {
                     release();
                     if (reset) _resets.delete(reset);
-                    onError({ url, error });
+                    if (!stale()) onError({ url, error });
                 }),
             );
             break;

@@ -907,6 +907,34 @@ describe('a navigation and a crash', () => {
         expect(history.state?._azScroll).toBeDefined();
     });
 
+    it('an unload while a navigation is in flight leaves its entry unstamped', async () => {
+        // The address bar names /next while the old page is still on screen: a
+        // reload of /next must not restore the old page's scroll.
+        await connected();
+        navigate('/next');
+        window.dispatchEvent(new Event('beforeunload'));
+        expect(history.state?._azScroll).toBeUndefined();
+        // Once the reply shows /next, its entry stamps again.
+        mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, mock.navs().at(-1)[2]);
+        window.dispatchEvent(new Event('beforeunload'));
+        expect(history.state?._azScroll).toBeDefined();
+    });
+
+    it('an unload while a navigation is pending during an outage leaves its entry unstamped', async () => {
+        await connected();
+        mock.close(1006);
+        navigate('/next');
+        window.dispatchEvent(new Event('pagehide'));
+        expect(history.state?._azScroll).toBeUndefined();
+    });
+
+    it('an unload after a same-page fragment jump still stamps the page on screen', async () => {
+        await connected();
+        history.pushState(history.state, '', `${location.pathname}${location.search}#section`);
+        window.dispatchEvent(new Event('beforeunload'));
+        expect(history.state?._azScroll).toBeDefined();
+    });
+
     it('a load the user cancels leaves the page on screen live, with nothing to send again', async () => {
         // The answered navigation is settled: the 4500 that follows reconnects the
         // page on screen and nothing re-arms -- no second load, no second prompt.

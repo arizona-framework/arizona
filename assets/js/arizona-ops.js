@@ -389,7 +389,8 @@ function removeEl(el) {
  *
  * `resync` marks the batch that resyncs a reconnected view (the first frame after
  * a reconnect): its `OP_REPLACE` keeps the az-nodiff elements the new render names
- * again (`keepNodiff`). A navigate's `OP_REPLACE` keeps none -- it is a new page.
+ * again (`keepNodiff`). A navigate's `OP_REPLACE` keeps none -- it is a new page,
+ * and moves the epoch (`host.newPage`).
  * @param {Array<Array<*>>} ops
  * @param {boolean} [resync]
  */
@@ -478,6 +479,10 @@ export function applyOps(ops, resync = false) {
                     const added = Array.from(frag.children);
                     el.replaceWith(frag);
                     retireStaleCopies();
+                    // A new page (a navigate's, or a patch's the server degraded to a
+                    // replace): what the old page's hooks raised as they went belongs
+                    // to the old page, what the new page's raise as they mount to it.
+                    if (!resync) host.newPage();
                     for (const e of added) mountHooksOutside(e, kept);
                     didReplace = true;
                     break;

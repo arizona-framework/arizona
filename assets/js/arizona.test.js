@@ -9682,6 +9682,71 @@ describe('fetch in flight', () => {
         }
     });
 
+    // A request is held by its DOM node. A stream `?each` removes a deleted row's
+    // node (OP_REMOVE by key), so its request leaves with it and the next row is
+    // neither busy nor guarded.
+    it('lets a stream row deleted mid-request take its busy mark and guard with it', async () => {
+        const row = (k) =>
+            `<li az-key="${k}"><form id="f${k}" method="post" az-submit='${cmd([22, '/save', DROP])}'></form></li>`;
+        await page(`<ul az="0">${row('a')}${row('b')}</ul>`);
+        submit('fa');
+        expect(document.getElementById('fa').hasAttribute('az-busy')).toBe(true);
+        mock.simulateMessage([[6, 'page:0', 'a']], null);
+        expect(document.getElementById('fa')).toBeNull();
+        const fb = document.getElementById('fb');
+        expect(fb.hasAttribute('az-busy')).toBe(false);
+        submit('fb');
+        expect(urls()).toEqual(['/save', '/save']);
+    });
+
+    // A plain-list `?each` has no row identity. A deletion that is all that changed
+    // removes the deleted row's own node ([OP_LIST_PATCH, [[REMOVE, idx]]]), so its
+    // request leaves with it, as with a stream...
+    const listRow = (n, text, fetch) =>
+        `<li az="r"><!--az:r-->${text}<!--/az--><form az="f" id="r${n}" method="post"${
+            fetch ? ` az-submit='${cmd([22, '/save', DROP])}'` : ''
+        }></form></li>`;
+    const list = (rows) => `<ul az="0"><!--az:0-->${rows.join('')}<!--/az--></ul>`;
+
+    it('lets a plain-list row deleted on its own take its busy mark and guard with it', async () => {
+        await page(list([listRow(0, 'a', true), listRow(1, 'b', true), listRow(2, 'c', true)]));
+        submit('r1');
+        mock.simulateMessage([[10, 'page:0', [[6, 1]]]], null);
+        expect(document.getElementById('r1')).toBeNull();
+        expect(document.getElementById('r2').hasAttribute('az-busy')).toBe(false);
+        submit('r2');
+        expect(urls()).toEqual(['/save', '/save']);
+    });
+
+    // ...but a deletion in the same update as a change to a later row is patched by
+    // position: the deleted row's node is rewritten to show its successor (its
+    // form's id included) and a later node removed. The node is the holder, so its request stays on it: the row
+    // now shown there reads busy and a submit of it under `drop` is a repeat. Rows
+    // holding requests come from a stream.
+    it('keeps a plain-list row node reused by position busy and guarded', async () => {
+        await page(list([listRow(0, 'a', true), listRow(1, 'b', true), listRow(2, 'c', true)]));
+        submit('r1');
+        const node = document.getElementById('r1');
+        const ops = [
+            [
+                7,
+                1,
+                [
+                    [0, 'r', 'C'],
+                    [1, 'f', 'id', 'r2'],
+                ],
+            ],
+            [6, 2],
+        ];
+        mock.simulateMessage([[10, 'page:0', ops]], null);
+        const reused = document.getElementById('r2');
+        expect(reused).toBe(node);
+        expect(reused.closest('li').textContent).toBe('C');
+        expect(reused.hasAttribute('az-busy')).toBe(true);
+        submit('r2');
+        expect(urls()).toEqual(['/save']);
+    });
+
     // A settled request holds its form no more, on either leg: no flight and no
     // pending reset for a reconnect resync to carry over.
     it.each([
@@ -11981,6 +12046,37 @@ describe('fetch + az-form-reset via the submit listener', () => {
         await vi.waitFor(() => {
             const ev = mock.getSentMessages().find((m) => m[1] === 'saved');
             expect(ev).toEqual(['other', 'saved', { ok: 1 }]);
+        });
+
+        mock.restore();
+    });
+
+    // A re-render of its slot replaced the form while the request was in flight: the
+    // response's push_event still goes to the view it was raised in, not to the root.
+    it('relays a response push_event to the view the request was raised in after its form was replaced', async () => {
+        vi.resetModules();
+        const mod = await import('./arizona.js');
+        const mock = setupMockWorker(mod);
+        mock.simulateOpen();
+
+        document.body.innerHTML =
+            '<div id="v" az-view><div id="child" az-view><form id="f"></form></div></div>';
+        /** @type {(r: any) => void} */
+        let resolveFetch = () => {};
+        globalThis.fetch = vi.fn(() => new Promise((res) => (resolveFetch = res)));
+
+        const form = /** @type {Element} */ (document.querySelector('#f'));
+        mod.executeJS(form, null, [22, '/account', {}]);
+        form.replaceWith(document.createElement('p'));
+        resolveFetch({
+            ok: true,
+            status: 200,
+            text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', {}]] })),
+        });
+
+        await vi.waitFor(() => {
+            const ev = mock.getSentMessages().find((m) => m[1] === 'saved');
+            expect(ev).toEqual(['child', 'saved', {}]);
         });
 
         mock.restore();
