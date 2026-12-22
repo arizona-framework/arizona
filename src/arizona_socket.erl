@@ -848,7 +848,11 @@ resolve_route(Path, Qs, #socket{req = Req, carried_cookies = Carried}) ->
 full_navigate(Path, Qs, Socket) ->
     full_load(url(Path, Qs), Socket).
 
-full_load(Url, Socket0) ->
+full_load(Url, Socket00) ->
+    %% A redirect chain ends here: the browser follows the rest over HTTP. A load
+    %% the user cancels (or the failsafe holds) leaves this socket on the page, and
+    %% the next navigation starts a chain of its own.
+    Socket0 = Socket00#socket{halt_redirects = 0},
     case flash_replay(Url, Socket0) of
         {ok, Replay} ->
             %% The flash came from a halting middleware, so the HTTP request that
