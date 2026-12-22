@@ -24,9 +24,10 @@ layout need not be repeated per page:
 
 `opts()` (per spec, and the `DefaultOpts`) is the offline-relevant subset of
 `t:arizona_live:route_opts/0`: `bindings`, `on_mount`, and `layouts`.
-`middlewares` does not apply offline (there is no request); any extra keys are
-ignored, so a route's opts map can be pasted in. A spec's own options override
-`DefaultOpts` key-wise (a map value like `bindings` is replaced, not deep-merged).
+`middlewares` does not apply offline (there is no request), nor does `on_event` (a
+generated page sends no event); any extra keys are ignored, so a route's opts map
+can be pasted in. A spec's own options override `DefaultOpts` key-wise (a map value
+like `bindings` is replaced, not deep-merged).
 
 ## Failures
 

@@ -1486,7 +1486,7 @@ child_push_target(Pid, Socket, ViewId) ->
     end.
 
 foreign_caller_does_not_desync_drain(Config) when is_list(Config) ->
-    %% `arizona_live:handle_event/4` and `patch/2` are exported, so a process
+    %% `arizona_live:handle_event/4` and `patch/3` are exported, so a process
     %% other than the socket can call them on a live process whose transport
     %% folds queued pushes. A marker emitted for such a call is one nobody
     %% drains, and the offset would persist FOREVER: every later drain eats the

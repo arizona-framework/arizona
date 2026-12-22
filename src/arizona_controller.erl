@@ -29,6 +29,11 @@ handle(Req0, _Ctx) ->
     {arizona_controller:reply_effects([arizona_js:set_attr(~"#error", ~"hidden", ~"")]), Req3}.
 ```
 
+This example keeps the page as it is, which suits a cookie session of the same user.
+When the action signs a user in or out, or gives a server-side session a new id, as
+`clear_session/1` then `put_session/3` does with a `session_store`, answer with
+`arizona_js:reload/0` instead (see `arizona_js:fetch/2`).
+
 Return the request you wrote to: what it carries -- session and flash writes,
 `arizona_req:put_resp_cookie/4` and `put_resp_header/3` -- is what reaches the
 response (and, in store mode, the session store). Thread it through
@@ -239,7 +244,8 @@ the page, so a `Location` taken from the request (a `next` parameter) would be s
 injection.
 
 This is a SPA navigation over the existing WebSocket, so it suits same-identity
-redirects. After an **identity change** (login/logout) use `arizona_js:reload/0`
+redirects. After an **identity change** (login/logout), or a rotation that gives a
+server-side session a new id (see `arizona_js:fetch/2`), use `arizona_js:reload/0`
 instead, so the socket re-handshakes with the new session.
 """.
 -spec reply_redirect(Location) -> reply() when

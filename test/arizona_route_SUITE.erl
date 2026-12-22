@@ -13,6 +13,8 @@
 -export([transforms_put_compression_outermost/1]).
 -export([transforms_refuse_typos_and_asset_steps/1]).
 -export([live_and_controller_name_what_they_run/1]).
+-export([malformed_on_event_is_refused/1]).
+-export([on_event_is_refused_on_a_route_that_is_not_live/1]).
 
 all() ->
     [
@@ -25,7 +27,9 @@ all() ->
         steps_put_check_origin_first_unless_opted_out,
         transforms_put_compression_outermost,
         transforms_refuse_typos_and_asset_steps,
-        live_and_controller_name_what_they_run
+        live_and_controller_name_what_they_run,
+        malformed_on_event_is_refused,
+        on_event_is_refused_on_a_route_that_is_not_live
     ].
 
 kind_names_every_route_shape(Config) when is_list(Config) ->
@@ -144,11 +148,16 @@ live_and_controller_name_what_they_run(Config) when is_list(Config) ->
             layouts => [{lay, render}],
             bindings => #{a => 1},
             on_mount => [],
+            on_event => [{my_auth, check_event}],
             middlewares => [{arizona_middleware, check_origin}],
             error_page => {my_err, render}
         },
         arizona_route:live(
-            {live, ~"/", page, #{layouts => [{lay, render}], bindings => #{a => 1}}},
+            {live, ~"/", page, #{
+                layouts => [{lay, render}],
+                bindings => #{a => 1},
+                on_event => [{my_auth, check_event}]
+            }},
             #{error_page => {my_err, render}}
         )
     ),
@@ -159,6 +168,7 @@ live_and_controller_name_what_they_run(Config) when is_list(Config) ->
             layouts => [],
             bindings => #{},
             on_mount => [],
+            on_event => [],
             middlewares => [{arizona_middleware, check_origin}]
         },
         arizona_route:live({live, ~"/", page, #{}}, #{compress => true})
@@ -173,6 +183,53 @@ live_and_controller_name_what_they_run(Config) when is_list(Config) ->
         arizona_route:controller({post, ~"/c", ctrl, #{action => create, state => #{k => v}}})
     ),
     ?assertEqual("priv", arizona_route:asset_dir({asset, ~"/a", {dir, "priv"}})).
+
+malformed_on_event_is_refused(Config) when is_list(Config) ->
+    Route = fun(OnEvent) -> {live, ~"/", page, #{on_event => OnEvent}} end,
+    [
+        ?assertError({bad_on_event, Bad}, arizona_route:live(Route(Bad), #{}))
+     || Bad <- [
+            {my_auth, check_event},
+            check_event,
+            undefined,
+            [check_event],
+            [fun(_Event) -> {cont, []} end],
+            [{my_auth, check_event, 2}],
+            [{"my_auth", check_event}]
+        ]
+    ],
+    Message = format(arizona_route, live, [Route({my_auth, check_event}), #{}]),
+    ?assertMatch({match, _}, re:run(Message, ~"on_event must be a list of hooks")).
+
+on_event_is_refused_on_a_route_that_is_not_live(Config) when is_list(Config) ->
+    Opts = #{on_event => [{my_auth, check_event}]},
+    [
+        ?assertError({on_event_not_live, Kind, ~"/p"}, arizona_route:kind(Route))
+     || {Kind, Route} <- [
+            {ws, {ws, ~"/p", Opts}},
+            {asset, {asset, ~"/p", {dir, "priv"}, Opts}},
+            {controller, {post, ~"/p", ctrl, Opts}},
+            {controller, {match, '*', ~"/p", ctrl, Opts}},
+            {mcp, {mcp, ~"/p", server, Opts}},
+            {reload, {reload, ~"/p", Opts}}
+        ]
+    ],
+    ?assertEqual(live, arizona_route:kind({live, ~"/p", page, Opts})),
+    [
+        ?assertMatch(
+            {match, _},
+            re:run(
+                format(arizona_route, kind, [Route]),
+                <<"only a live route takes on_event\\. ", Advice/binary>>
+            )
+        )
+     || {Route, Advice} <- [
+            {{ws, ~"/p", Opts}, ~"The events a ws route carries .* set them there"},
+            {{asset, ~"/p", {dir, "priv"}, Opts}, ~"This route has no events: drop"},
+            {{post, ~"/p", ctrl, Opts}, ~"A controller has no events: check .* in middlewares"},
+            {{mcp, ~"/p", server, Opts}, ~"This route has no events: drop"}
+        ]
+    ].
 
 %% The rendered error of calling `M:F(A...)`, which must raise.
 format(M, F, A) ->

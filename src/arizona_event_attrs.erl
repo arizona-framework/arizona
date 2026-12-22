@@ -84,7 +84,7 @@ Known limits, all loud or documented rather than silent:
   branch). A `?stateless` with a runtime-bound module inside a layout is the
   same case one level up; `?stateful` in a layout is already a render-time
   error.
-- A non-transport caller of `arizona_live:handle_event/4` (or `patch/2`)
+- A non-transport caller of `arizona_live:handle_event/4` (or `patch/3`)
   receives that reply's drained observations and they die with it: unlike
   ops, which the stale-snapshot mechanism re-emits on the next root diff, an
   unchanged value is never re-proven. In-repo the only such callers are the

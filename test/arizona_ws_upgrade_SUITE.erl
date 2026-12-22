@@ -12,6 +12,7 @@ request, over the in-memory `arizona_req_test_adapter` (no listener).
 -export([unknown_path_is_a_404_reply/1]).
 -export([halt_is_its_halt_reply/1]).
 -export([upgrade_carries_the_flushed_lines/1]).
+-export([upgrade_state_carries_the_route_hooks/1]).
 -export([user_query_is_rebuilt_as_escaped_ascii/1]).
 
 all() ->
@@ -19,6 +20,7 @@ all() ->
         unknown_path_is_a_404_reply,
         halt_is_its_halt_reply,
         upgrade_carries_the_flushed_lines,
+        upgrade_state_carries_the_route_hooks,
         user_query_is_rebuilt_as_escaped_ascii
     ].
 
@@ -56,6 +58,23 @@ upgrade_carries_the_flushed_lines(Config) when is_list(Config) ->
         arizona_ws:upgrade(
             [{~"_az_path", ~"/"}], arizona_req_test_adapter, raw(#{middlewares => [Stash]})
         )
+    ).
+
+%% A route's `on_event` hooks travel from the resolved route to the live process.
+upgrade_state_carries_the_route_hooks(Config) when is_list(Config) ->
+    Effect = arizona_js:reload(),
+    Hook = fun(_Event, _Bindings) -> {halt, [Effect]} end,
+    {upgrade, _, #{on_event := [Hook]} = State} = arizona_ws:upgrade(
+        [{~"_az_path", ~"/"}], arizona_req_test_adapter, raw(#{on_event => [Hook]})
+    ),
+    {reply, _, Socket} = arizona_ws:init(State),
+    ?assertMatch(
+        {ok, [], [Effect], _},
+        arizona_live:handle_event(arizona_socket:live_pid(Socket), ~"counter", ~"inc", #{})
+    ),
+    ?assertMatch(
+        {upgrade, _, #{on_event := []}},
+        arizona_ws:upgrade([{~"_az_path", ~"/"}], arizona_req_test_adapter, raw(#{}))
     ).
 
 %% The parsed query is rebuilt for the route without the `_az_*` keys: every

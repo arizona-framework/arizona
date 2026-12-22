@@ -315,7 +315,11 @@ client→server actions. The DOM/selector/keyboard commands (`toggle`, `focus`,
 The reference native clients implement both portable commands: `push_event`
 (from a tap or the `"e"` array) and `navigate` (a same-socket view transition).
 Web-only effects appearing in the `"e"` array are skipped, so a handler that
-returns them won't crash a native client.
+returns them won't crash a native client. `reload` is one of them: to start a
+`?json` client afresh, return `arizona_js:navigate(Path, #{full => true})`, which
+drops the socket and connects to `Path`, a live route. An `on_event` hook that
+refuses an event does the same (see "Event hooks" in
+[architecture.md](architecture.md)).
 
 ## Constraints
 

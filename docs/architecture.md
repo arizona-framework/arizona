@@ -1682,8 +1682,9 @@ Simplified gen_server wrapper:
   hook list. The transport PID receives `{arizona_push, ...}` updates; pass `undefined` for a
   standalone (non-pushing) process. The live process is transport-agnostic and takes no request
 - `start_link/5` -- as `/4` plus the connection context the transport knows,
-  `#{capabilities => map(), reconnect => boolean(), push_barrier => boolean()}` -- the first two
-  are what `capability/1`, `capabilities/0`, and `reconnected/0` read. `/5` is the **browser
+  `#{capabilities => map(), reconnect => boolean(), push_barrier => boolean(), on_event =>
+  on_event()}` -- the first two are what `capability/1`, `capabilities/0`, and `reconnected/0` read,
+  the last the route's [event hooks](#event-hooks----on_event). `/5` is the **browser
   WebSocket** path (`arizona_socket:init/4` is its only caller in `src/`, always with
   `push_barrier => true`); `/4` is the **terminal** transport (`arizona_terminal_session`). SSR
   starts no live process at all, so it calls neither
@@ -1696,7 +1697,9 @@ Simplified gen_server wrapper:
   the first render that ships it
 - `handle_event/4` -- unified event dispatch: `handle_event(Pid, ViewId, Event, Payload)`. Checks
   views map -- if `ViewId` is a known child, dispatches to the child handler; if it is the root's
-  id, to the root handler. Returns `{ok, Ops, Effects}`. An id that is **neither** is dropped
+  id, to the root handler. The route's [event hooks](#event-hooks----on_event) run between the two,
+  and a halt answers `{ok, [], Effects}` with no handler run. Returns `{ok, Ops, Effects}`. An id
+  that is **neither** is dropped
   (`{ok, [], []}`) rather than falling through to the root, so a crafted frame cannot address the
   root via a bogus id -- and **logged as a warning**, because the drop is otherwise invisible from
   both ends (no frame back, no view run). Legitimate causes: an in-flight frame for a view a diff
@@ -1710,8 +1713,8 @@ Simplified gen_server wrapper:
   Ops, Effects}` to `transport_pid`. Pre-mount messages and handlers without `handle_info/2` are
   silently dropped, except a drain, a `disconnect/2` and the transport's exit, which stop the
   process. Empty ops+effects are not pushed
-- `navigate/3,4` -- `navigate(Pid, NewHandler, InitBindings [, OnMount])`. Tears the old page down
-  in this order: **cancel timers first** (`cancel_pending_timers/0` erases the whole
+- `navigate/3,5` -- `navigate(Pid, NewHandler, InitBindings [, OnMount, OnEvent])`. Tears
+  the old page down in this order: **cancel timers first** (`cancel_pending_timers/0` erases the whole
   `$arizona_timers` registry, cancels every ref, then drains already-delivered
   `{arizona_view, _, _}` messages from the mailbox), **then unmount -- embedded child views, then
   the root**, the same children-first order a diff removal and `terminate/2` use, so every child's
@@ -1728,12 +1731,12 @@ Simplified gen_server wrapper:
 new handler omits from its mount return
   value are dropped on the next navigate. Stateful children's state (in `views`) is wiped: a child
   that was alive on the old page is gone unless the new page re-embeds it
-- `patch/2` -- `patch(Pid, Params)`. In-place navigation: keeps the current root mounted, runs its
-  `handle_update/3` with `Params`, and re-renders through the diff (no unmount, no remount, no timer
-  cancel, no `OP_REPLACE`). `handler`, view id, and child views all survive. Returns `{ok, Ops,
-  Effects}` -- the diff ops plus the reaction's effects (`handle_update`'s, folded with any
-  child's). Mirrors `handle_root_event`, but the reaction is `handle_update` instead of
-  `handle_event`
+- `patch/3` -- `patch(Pid, Params, OnEvent)`. In-place navigation: keeps the current root
+  mounted, runs its `handle_update/3` with `Params`, and re-renders through the diff (no
+  unmount, no remount, no timer cancel, no `OP_REPLACE`). `OnEvent` replaces the event hooks.
+  `handler`, view id, and child views all survive. Returns `{ok, Ops, Effects}` -- the diff ops
+  plus the reaction's effects (`handle_update`'s, folded with any child's). Mirrors
+  `handle_root_event`, but the reaction is `handle_update` instead of `handle_event`
 - `dev_info/1(Pid)` -- a live process's current view state for dev-time introspection (root
   handler/bindings plus each child view's), read via `sys:get_state/1` so a wedged view still
   answers and nothing is added to the process's own protocol. Backs the dev MCP's `view_state`.
@@ -1745,9 +1748,9 @@ new handler omits from its mount return
 - `apply_on_mount/2` -- folds the `on_mount` hook chain: `apply_on_mount(OnMount, Bindings)`.
   Each hook is `fun((Bindings) -> Bindings)` or `{Module, Function}`
 
-Internal state: `#state{handler, bindings, snapshot, views, on_mount, transport_pid,
-sent_fps}` where `views :: #{ViewId => #{handler, bindings, snapshot}}` and `sent_fps` tracks
-fingerprints already shipped to the client for deduplication.
+Internal state: `#state{handler, bindings, snapshot, views, on_mount, on_event, transport_pid,
+sent_fps, push_barrier, pending_refresh}` where `views :: #{ViewId => #{handler, bindings,
+snapshot}}` and `sent_fps` tracks fingerprints already shipped to the client for deduplication.
 
 `compute_changed/2` builds the Changed map by comparing old and new bindings key-by-key.
 
@@ -1771,7 +1774,7 @@ registry would grow by one ref per re-arm for the page's lifetime; pruning on ev
 would cost O(live timers) per arm, quadratic for a view arming many concurrent timers. The
 doubling keeps the list within 2x the live timers at O(1) amortized per arm. A removed child
 view's timers are cancelled synchronously (and its queued view messages flushed) on unmount; and
-`navigate/3,4` cancels them all. A render that keeps a child's id but switches its handler
+`navigate/3,5` cancels them all. A render that keeps a child's id but switches its handler
 (`case ?get(k) of a -> ?stateful(a, #{id => ~"c"}); b -> ?stateful(b, #{id => ~"c"}) end`) is a
 removal of the old instance too: its timers and queued messages are dropped before its `unmount/1`,
 and before the new handler mounts, so they never reach the new handler's `handle_info/2` while a
@@ -1806,10 +1809,10 @@ the render/diff, which runs in the same process -- the "Set by" column is author
 | Key | Set by | Read by |
 | --- | ------ | ------- |
 | `$arizona_connected` | set `true` while a transport is attached | `connected/0` (the `?connected` macro) -- SSR vs live |
-| `$arizona_reconnected` | set `true` when this connection is a reconnection; erased by `navigate/3,4` (the new page's mount is its first), kept by `patch/2` (same handler only; a cross-handler patch is a navigate) | `reconnected/0` (the `?reconnected` macro) -- gate one-shot commands with `?connected andalso not ?reconnected` |
+| `$arizona_reconnected` | set `true` when this connection is a reconnection; erased by `navigate/3,5` (the new page's mount is its first), kept by `patch/3` (same handler only; a cross-handler patch is a navigate) | `reconnected/0` (the `?reconnected` macro) -- gate one-shot commands with `?connected andalso not ?reconnected` |
 | `$arizona_capabilities` | the `_az_caps` map the client advertised at connect | `capabilities/0` / `capability/1` (`?capabilities` / `?capability`). A UI/effect hint, **never** authorization |
-| `$arizona_timers` | `send_after/3` | unmount and `navigate/3,4`, to cancel |
-| `$arizona_unmounted` | `unmount_view/3`, for every child view a pass unmounts while the state still lists it (a swapped-out handler, a diff removal, the outgoing page's children on navigate), and navigate for the outgoing root (under the key `root`); erased once the pass has unmounted the last of them (root and child diffs, `do_mount/4`, `navigate/3,4`) | `terminate/2`, so a pass that raised after unmounting a view or the root (its own `unmount/1` included) does not unmount it a second time |
+| `$arizona_timers` | `send_after/3` | unmount and `navigate/3,5`, to cancel |
+| `$arizona_unmounted` | `unmount_view/3`, for every child view a pass unmounts while the state still lists it (a swapped-out handler, a diff removal, the outgoing page's children on navigate), and navigate for the outgoing root (under the key `root`); erased once the pass has unmounted the last of them (root and child diffs, `do_mount/4`, `navigate/3,5`) | `terminate/2`, so a pass that raised after unmounting a view or the root (its own `unmount/1` included) does not unmount it a second time |
 | `$arizona_mounted` | `note_mounted_view/3`, from `arizona_eval` after each child `mount/1` of a pass the live process began (root and child diffs, `do_mount/4`); erased with `$arizona_unmounted` | `terminate/2`, which unmounts the children a pass that raised had mounted, since no state it can see lists them |
 | `$arizona_deps` | the per-dynamic eval bracket | `arizona_eval`, `arizona_template:track/1` -- the dependency capture set |
 | `$arizona_update_effects` | `arizona_eval:set_update_effects/1`, seeded with the originating callback's effects before a diff | `current_update_effects/0` while child `handle_update/3`s fold onto it; `drain_update_effects/0` erases and returns the final list. Threading it here is what lets a child's effects join the root's with no concatenation at the call site |
@@ -1841,11 +1844,11 @@ lives here independent of the server.
   (or a `?RESYNC_TIMEOUT_MS` backstop) flushes the resync undeduped first, the frame's own
   reply following it on the wire (`reply_many`); a client without the flag keeps the
   immediate resync. Opts: `reconnect` (boolean), `fps_follow` (boolean), `on_mount` (list of
-  `t:arizona_live:on_mount_hook/0`).
+  `t:arizona_live:on_mount_hook/0`), `on_event` (list of `t:arizona_live:on_event_hook/0`).
   The route adapter for SPA navigate is recovered from `Req` via `arizona_req:adapter/1`
 - `handle_in/2` -- decode incoming text frame: ping/pong, `["cached_fps", FpList]`,
   `["navigate", #{~"path" := Path, ~"qs" := Qs}]` (replace), `["patch", #{~"path", ~"qs"}]`
-  (in-place, same-handler -> `patch/2`, else falls back to navigate), `[target, event, payload]`.
+  (in-place, same-handler -> `patch/3`, else falls back to navigate), `[target, event, payload]`.
   The last three may carry a trailing integer reply ref (`0..2^53-1`), which the frame's result
   answers exactly once (`answer/2`): spliced into the front of its reply frame, or alone
   (`{"r":Ref}`) when the frame produced none. A close answers nothing
@@ -1859,7 +1862,7 @@ lives here independent of the server.
   effects are dropped and logged by op code (a client applies a frame's effects after its ops, so
   they would run against the new page), with a warning for a dropped `navigate`/`patch` that
   carried a flash, at any wrapper depth (`transition`, `on_key`, a `fetch`'s `on_error`). Only
-  this socket navigates its live process: `arizona_live:navigate/3,4` are transport-facing (apps
+  this socket navigates its live process: `arizona_live:navigate/3,5` are transport-facing (apps
   navigate through the `arizona_js:navigate`/`patch` effects)
 
 **Exit reason to close code** -- five cases, plus the mount-failure close, and the difference
@@ -2010,7 +2013,7 @@ There are two SPA navigation modes, picked per-link by the client:
   shipping only the changed slots. The process, view id, child views, and DOM (chrome, scroll, open
   menus) all survive. `arizona_socket` decides per frame: it tracks the current root `handler` on
   the `#socket{}`, and a patch whose path resolves to the **same** handler is applied in place
-  (`arizona_live:patch/2`); a patch to a **different** handler can't keep the view, so it degrades
+  (`arizona_live:patch/3`); a patch to a **different** handler can't keep the view, so it degrades
   to a full navigate/replace, and so does one whose bindings -- the route's, after its middlewares
   -- name an `id` other than the live view's (two routes on one handler with different ids are two
   views; the replace reuses those bindings, so no middleware runs twice). Persistent live chrome
@@ -2027,6 +2030,9 @@ arrives as `Params`; handler-specific per-navigation logic goes in `handle_updat
 setup -> `mount/1`/`on_mount`; every-arrival setup -> middleware; per-navigation reaction ->
 `handle_update/3`.
 
+**A patch does replace the event hooks.** Two routes may share a handler under different `on_event`
+hooks, so a patch puts the new route's in place, as a navigate does (see "Event hooks" below).
+
 Both modes resolve the target route the same way. `arizona_socket` invokes the optional
 `resolve_route/3` callback declared on the `arizona_req` behaviour:
 
@@ -2038,9 +2044,9 @@ Both modes resolve the target route the same way. `arizona_socket` invokes the o
 ```
 
 On a live route the callback returns `{ok, Handler, RouteOpts, NavReq}` -- a handler module, the
-route's static options (`t:arizona_live:route_opts/0` -- `bindings`, `on_mount`, `layouts`,
-`middlewares`), and a navigate-scoped `arizona_req` carrying the new URL. Cookies/headers on the
-returned Request are inherited from the original upgrade Req (rebuilt from its raw value), except
+route's static options (`t:arizona_live:route_opts/0` -- `bindings`, `on_mount`, `on_event`,
+`layouts`, `middlewares`), and a navigate-scoped `arizona_req` carrying the new URL. Cookies/headers
+on the returned Request are inherited from the original upgrade Req (rebuilt from its raw value), except
 the framework cookies the upgrade itself changed (a route middleware, flushed onto the `101`):
 `arizona_socket` replays them onto the rebuilt request (internally, in `arizona_req`). A written or
 cleared session is replayed as the browser now holds it, so a navigate's middlewares see it -- in
@@ -2204,11 +2210,164 @@ handle_event(~"logged_out", _Payload, #{login := Login} = Bindings) ->
     {Bindings, #{}, []}.
 ```
 
-The timer must outlast a slow response; when the event came first it finds no page left. An app that
-checks the login before each event must let `logged_out` through: the login is already revoked when
-it arrives, and the event is what ends its pages. A plain form POST has no effects to raise the
-event with, so there only the timer ends the pages. End the pages of the login
-(`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
+The timer must outlast a slow response; when the event came first it finds no page left. A page
+whose [event hook](#event-hooks----on_event) checks the login must list `logged_out` as safe: the
+login is already revoked when it arrives, and the event is what ends its pages. A plain form POST
+has no effects to raise the event with, so there only the timer ends the pages. End the pages of the
+login (`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
+
+## Event hooks -- `on_event`
+
+Middlewares run at connect, navigate and patch, never on an ordinary event. A live route's
+`on_event` option is a list of hooks `arizona_live` runs before every event of the page, the root's
+or a child's, whoever calls `handle_event/4`:
+
+```erlang
+Hook(
+    #{
+        view_id := ViewId,
+        handler := Handler,
+        event := Event,
+        payload := Payload,
+        bindings := ViewBindings
+    },
+    Bindings
+) ->
+    {cont | halt, Effects}
+```
+
+Its types are `t:az:event/0` and `t:az:on_event_ret/0`.
+
+- **What a hook is handed.** `Bindings` are the ones the route's middlewares produced at the last
+  connect, navigate or patch. The live process keeps them in its own state beside the hooks, apart
+  from every view's bindings: `mount/1` may omit a key and a handler may overwrite one, so a hook that
+  took the user from the view's bindings could be told who is acting by the view it guards. A route
+  without hooks keeps no copy, and its events pay one pattern match.
+- **The view's bindings** are in the event, the target's own (the root's or the child's) as the event
+  arrives, for a decision about that view: refuse its edits while it is `locked`. A child's event
+  carries the child's bindings, never the root's, so a clause matching a key only the root has lets
+  every child's event through: hand the key to the child as a prop when it must be covered. A hook
+  only reads them; changing state stays with each view's `handle_event/3`.
+- **Order.** The target view is resolved first: an id that names no view is dropped with its warning
+  and runs no hook. Hooks then run in list order, and the first `{halt, Effects}` stops them.
+- **Going on with effects.** `{cont, Effects}` allows the event, `[]` being no effect. The effects
+  of all the hooks, in list order, come ahead of the handler's own in the reply. They go with an
+  event that runs: when a later hook halts, only the halt's effects ship. An effect that raises an
+  event runs the hooks again, so `{cont, [arizona_js:push_event(~"seen")]}` for every event loops
+  without bound, the handler running each time: return `{cont, []}` for the event it raises. Leave
+  the page with a halt, not from here: after a hook's SPA `navigate` (not a `full` one) the web
+  client drops a `push_event` of the handler's, and a flash on the handler's own navigate goes to
+  the hook's page.
+- **A halt** runs no handler, changes no state and ships no op. `Effects` are the event's reply, and
+  its reply ref is answered with or without them, so a client's pending state (`az-busy`, a
+  server-owned control) settles as after any reply. A denied submit was sent, so an `az-form-reset`
+  form resets.
+- **Failing closed.** A hook that raises crashes the view before the handler runs (close `4500`; one
+  that exits closes by its reason, as any exit of the live process, so `normal` or `shutdown` is
+  `1000`). One that returns anything else raises `{bad_on_event_return, Hook, Value}`, whose message
+  names both. A `{Module, Function}` naming nothing raises at the first event, not while the routes
+  compile.
+- **Replacement.** Hooks and bindings are one value, replaced together by a navigate, a patch (same
+  handler or not) and a patch served as a replace because its bindings name another `id`. A
+  navigation that puts no page on screen -- halted by a middleware, served as a full page load,
+  failed before the live process was called -- leaves the page there with its own hooks.
+- **Reconnect.** `arizona_live:start_link/5` takes the hooks, so they are in place before the page
+  mounts. An event that beats a deferred resync waits for the mount, then is checked against the
+  bindings the new upgrade's middlewares produced.
+- **What it does not cover.** A halt refuses an event, not the page: pushes and `handle_info/2` go
+  on. SSR, `arizona_static` and layouts have no events and ignore the option.
+
+Write a hook as **checked unless listed as safe**, so an event added later is checked. This one looks
+up the session the page was opened with:
+
+```erlang
+{live, ~"/admin", admin_page, #{
+    middlewares => [{my_auth, require_user}],
+    on_event => [{my_auth, check_event}]
+}}
+
+require_user(Req0, Bindings) ->
+    {_Session, Req} = arizona_req:read_session(Req0),
+    case arizona_req:get_session(Req, user_id) of
+        {ok, UserId} ->
+            SessionId = arizona_req:session_id(Req),
+            {cont, Req, Bindings#{user_id => UserId, session_id => SessionId}};
+        error ->
+            {halt, arizona_req:redirect(Req, ~"/login")}
+    end.
+
+-spec check_event(az:event(), az:bindings()) -> az:on_event_ret().
+check_event(#{event := ~"toggle_help"}, _Bindings) ->
+    {cont, []};
+check_event(_Event, #{session_id := Id, user_id := UserId}) ->
+    case arizona_session_store_ets:get(Id) of
+        {ok, #{~"user_id" := UserId}} -> {cont, []};
+        _GoneChangedOrUnreadable -> {halt, [arizona_js:reload()]}
+    end.
+```
+
+It needs a server-side record of the session: here the `session_store` env, set to
+`arizona_session_store_ets`. With a cookie-only session there is nothing to look up
+(`arizona_req:session_id/1` is `undefined`), so keep a record of your own and bind its id instead.
+
+Check all that the middleware demands, not only that the session exists: `clear_session/1` deletes
+it, but a sign-out by `arizona_req:delete_session/2` leaves it without its user, and a sign-in that
+does not clear it first changes the user in place. A session's keys are binaries in the store:
+`put_session(Req, user_id, _)` is read back as `~"user_id"`.
+
+The bindings are as old as the last navigation and the socket never sees a cookie the browser gets
+later, so look up by id whatever may have changed, and refuse when the lookup fails. When the session
+gets a new id (`clear_session/1` then `put_session/3`), the page holds the old one:
+
+- **Answer the `fetch` that rotated it with `arizona_js:reload/0`.** Otherwise the page's next event
+  is refused, and its next `navigate` runs the middlewares on the old id, which sends a signed-in user
+  to the login page. A `push_event` in that response is refused too, unless listed as safe; a safe
+  event runs for anyone, a revoked session included, so its handler must be harmless.
+  The user's other tabs hold the old id too, until they reload or reconnect: an event there is
+  refused and reloads the page, a `navigate` goes to the login page.
+- **Replace a record of your own last in the action, after any slow work.** From then on the page's
+  next event is refused, and the reload cancels the response still on its way, with its new cookie:
+  the user is signed out. A `session_store` rotation already happens as the response is sent.
+- **Rotate in a controller, not in a middleware.** One that rotates after the id was bound leaves the
+  hook an id that no longer exists, so every event is refused. One that rotates before the id is bound
+  works at connect, but a `navigate` or `patch` commits no session, so after each of them the hook
+  holds an id that was never stored.
+
+The hook refuses the next event; the page stays open until there is one. To close a user's pages at
+once, on a ban or a logout, see [Ending live pages](#ending-live-pages----arizona_livedisconnect2),
+which also says why a ban needs the app's own record of valid logins rather than the session's entry.
+
+**Choosing the effects of a halt:**
+
+- **`arizona_js:reload/0`, only for a refusal that a fresh load settles.** The route's middlewares
+  decide with the cookie the browser holds now: they redirect a signed-out user, or bind values the
+  hook then accepts (a rotated session, another user). When the hook would refuse the new page as
+  well, a page that raises an event as it mounts reloads in a tight loop.
+- **Any other refusal needs another effect.** For a role check behind a login middleware, leave for
+  a page this hook does not guard (loading one it does loops the same way), or load nothing:
+
+  ```erlang
+  check_admin(_Event, #{user_id := UserId}) ->
+      case my_users:role(UserId) of
+          admin -> {cont, []};
+          _Other -> {halt, [arizona_js:navigate(~"/", #{full => true})]}
+          %% or, staying on the page: {halt, [arizona_js:dispatch_event(~"denied", #{})]}
+      end.
+  ```
+
+- **Never one that raises an event the hooks refuse.** `{halt, [arizona_js:push_event(~"denied")]}`
+  loops without bound unless `denied` is listed as safe: each refusal raises the next. Tell the user
+  with an effect that raises none, such as `dispatch_event/2` or `set_title/1`.
+- **On a `?json` page, a full navigate.** Those clients skip `reload/0`, so the refused event would
+  show nothing. Halt with `arizona_js:navigate(Path, #{full => true})`, `Path` a live route the user
+  may open, such as the login view.
+
+A hook runs in the live process, so a slow one delays the whole page. A check that belongs to one
+event needs no hook: write it in `handle_event/3`.
+
+`arizona_route` refuses a malformed option (`bad_on_event`) and the key on a route that is not
+`live` (`on_event_not_live`) while the routes compile. A misspelled key is ignored, as for any route
+option, and leaves the events unchecked.
 
 ## API -- `arizona_req.erl`
 
@@ -2458,8 +2617,8 @@ Transport-agnostic upgrade bootstrap for WebSocket handlers.
     via `arizona_req:raw/1` to emit its transport response
   - `not_found` -- the client-supplied `_az_path` did not resolve to a live route; the caller
     rejects the upgrade with `404` (never crashes on the attacker-controllable path)
-  - `{cont, State}` -- `State` is a map carrying `handler`, `bindings`, `on_mount`, `req`,
-    `reconnect`, `fps_follow`, `capabilities` that the caller threads into `arizona_socket:init/4`
+  - `{cont, State}` -- `State` is a map carrying `handler`, `bindings`, `on_mount`, `on_event`,
+    `layouts`, `req`, `reconnect`, `fps_follow`, `capabilities` that the caller threads into `arizona_socket:init/4`
 
 `arizona_roadrunner_ws` collapses to a few lines that call `parse_qs`, invoke
 `arizona_ws:prepare/3`, and wire the result into roadrunner's callback contract.
@@ -2476,7 +2635,8 @@ process, or WebSocket (built on `arizona_render:render_view_to_iolist/2`).
   joined onto `OutDir` (an absolute `Outfile` bypasses it and `..` segments are honoured: it is the
   caller's own path, not untrusted input).
   `Opts` (and the optional `DefaultOpts`, which each spec's `Opts` override) is the offline subset
-  of `t:arizona_live:route_opts/0` (`bindings`/`on_mount`/`layouts`; no `middlewares`). The client
+  of `t:arizona_live:route_opts/0` (`bindings`/`on_mount`/`layouts`; no `middlewares`, and
+  `on_event` is ignored: a generated page sends no event). The client
   `<script>` lives in the layout: a pure-static page loads `arizona-static.min.js` and calls
   `start()` instead of `connect('/ws')`, and browser-side commands (`?local`, toggles, dialogs,
   PiP) run with no server. Each page is handed its proven names, an empty set too -- what
@@ -2528,12 +2688,12 @@ Roots known only at runtime are not judged, nor is a layout with no node (`?json
 document). `?html` and `?terminal` layouts may have several roots. `layouts` is always a list,
 applied outermost-first
 (`[Root, Section]` produces `Root(Section(Page))`); an empty list renders the page directly, with no
-wrapper. Route config provides `bindings`, `on_mount`, `layouts`, `middlewares`, and `check_origin`
--- the single canonical `t:arizona_live:route_opts/0`. URL data (path bindings, query params) does
-NOT flat-merge into Bindings -- a route opts into `arizona_middleware:extract/1` middlewares (or
-`arizona_middleware:put_request/2`) to project what its handler needs. Middleware halts that call
-`arizona_req:redirect/2,3` surface as a `{redirect, Status, Location}` result that the transport
-emits as a 3xx reply.
+wrapper. Route config provides `bindings`, `on_mount`, `on_event`, `layouts`, `middlewares`, and
+`check_origin` -- the single canonical `t:arizona_live:route_opts/0`. URL data (path
+bindings, query params) does NOT flat-merge into Bindings -- a route opts into
+`arizona_middleware:extract/1` middlewares (or `arizona_middleware:put_request/2`) to project what
+its handler needs. Middleware halts that call `arizona_req:redirect/2,3` surface as a `{redirect,
+Status, Location}` result that the transport emits as a 3xx reply.
 
 **WebSocket mount:** `arizona_roadrunner_ws:handle/1` delegates to `arizona_ws:prepare/3`, which
 reads the framework query keys -- `_az_path`, `_az_reconnect`, `_az_fps_follow`, `_az_caps` --
@@ -2598,7 +2758,7 @@ socket degrades a navigate/patch frame to (no live route, a layout change, these
 replay) carries `replace => true` and runs as `location.replace`: it finishes a navigation the
 client already recorded. The exception is a load of the very page the frame asked for, which reloads
 the entry the navigation pushed (see "Reconnecting to the page on screen"). On `cont`,
-`arizona_live:navigate/4` is called. Before mounting the new handler it cancels every pending
+`arizona_live:navigate/5` is called. Before mounting the new handler it cancels every pending
 `send_after` timer (`cancel_pending_timers/0`, over the whole `$arizona_timers` registry) and then
 unmounts the outgoing page **children first, then the root** (`unmount_removed_views/1` over the old
 views map, then `arizona_stateful:call_unmount/2` on the old root). Discarding the page is a
@@ -2777,7 +2937,7 @@ navigate during it connects fresh to their page at once; an app's waits it out.
 **SPA patch (in-place):** Client clicks an `[az-patch]` link (or runs `arizona_js:patch`) -> JS
 sends `["patch", {path, qs}, ref]`. `arizona_socket` resolves the route + runs middlewares as for
 navigate, then compares the resolved handler against the tracked root `handler`: same handler ->
-`arizona_live:patch/2` (the root's `handle_update/3` runs, then a diff-in-place, returning `{ok,
+`arizona_live:patch/3` (the root's `handle_update/3` runs, then a diff-in-place, returning `{ok,
 Ops, Effects}` -- no unmount/remount/`OP_REPLACE`); different handler -> falls back to the
 navigate/replace path above, and so does a post-middleware `id` binding other than the live view's
 (mounted with the bindings already produced). The client tags the
