@@ -66,6 +66,20 @@ test.describe('JSON wire -- reconnect', () => {
     const closed = (client) =>
         new Promise((resolve) => client.ws.addEventListener('close', resolve, { once: true }));
 
+    test('a launch path with a query dials its route in _az_path and its query as params', async ({
+        baseURL,
+    }) => {
+        const client = new DialingClient(baseURL, '/json/menu?tab=b');
+        await client.connect();
+        try {
+            await client.waitFor((t) => t.id === 'json_menu');
+            expect(client.dials).toEqual(['/json/menu']);
+            expect(new URL(client.wsUrl).searchParams.get('tab')).toBe('b');
+        } finally {
+            client.close();
+        }
+    });
+
     test('a navigate whose reply a drop lost reconnects to the page on screen, then lands', async ({
         baseURL,
     }) => {

@@ -117,15 +117,14 @@ function backoff(attempt) {
 export class NativeClient {
     constructor(baseUrl, path) {
         // baseUrl like http://localhost:4041 -> ws://localhost:4041/ws
-        this.wsUrl =
-            baseUrl.replace(/^http/, 'ws') +
-            '/ws?_az_path=' +
-            encodeURIComponent(path) +
-            '&_az_reconnect=1';
+        this.wsUrl = `${baseUrl.replace(/^http/, 'ws')}/ws?_az_reconnect=1`;
         // The page on screen, the path and query as a navigate asked for them (as
         // written, the way the web client keeps `_shownPath`/`_shownQs`): what the
-        // reconnect dials re-encodes the query, `q=a%20b` as `q=a+b`.
-        [this._shownPath, this._shownQs = ''] = path.split('?');
+        // reconnect dials re-encodes the query, `q=a%20b` as `q=a+b`. The launch
+        // path dials the way every later one does: the route in `_az_path`, the
+        // query as plain params.
+        const [launchPath, launchQs = ''] = path.split('?');
+        this._dialPage(launchPath, launchQs);
         // fingerprint -> { s, t }, in least-recently-used FIRST order: a Map
         // iterates by insertion order, and `_statics` re-inserts on every hit, so
         // the announce-time prune just drops from the front (see FP_CACHE_MAX).
