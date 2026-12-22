@@ -408,10 +408,8 @@ format_error({bad_on_event, OnEvent}, _ST) ->
 format_error({on_event_not_live, Kind, Path}, _ST) ->
     #{
         general => io_lib:format(
-            "the ~s route ~ts sets on_event, but only a live route takes on_event: "
-            "no other kind has events, so its hooks would never run. A controller "
-            "is gated by its middlewares.",
-            [Kind, Path]
+            "the ~s route ~ts sets on_event, but only a live route takes on_event. ~s",
+            [Kind, Path, on_event_advice(Kind)]
         )
     };
 format_error(wildcard_in_method_list, _ST) ->
@@ -454,6 +452,14 @@ check_on_event_kind(Kind, Route) ->
         _Opts ->
             ok
     end.
+
+on_event_advice(ws) ->
+    "The events a ws route carries are checked by the on_event hooks of the live "
+    "routes it serves: set them there.";
+on_event_advice(controller) ->
+    "A controller has no events: check its requests in middlewares.";
+on_event_advice(_Kind) ->
+    "This route has no events: drop the option.".
 
 check_on_event(OnEvent) ->
     case is_hook_list(OnEvent) of

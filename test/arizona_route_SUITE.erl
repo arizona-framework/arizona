@@ -215,8 +215,21 @@ on_event_is_refused_on_a_route_that_is_not_live(Config) when is_list(Config) ->
         ]
     ],
     ?assertEqual(live, arizona_route:kind({live, ~"/p", page, Opts})),
-    Message = format(arizona_route, kind, [{post, ~"/p", ctrl, Opts}]),
-    ?assertMatch({match, _}, re:run(Message, ~"only a live route takes on_event")).
+    [
+        ?assertMatch(
+            {match, _},
+            re:run(
+                format(arizona_route, kind, [Route]),
+                <<"only a live route takes on_event\\. ", Advice/binary>>
+            )
+        )
+     || {Route, Advice} <- [
+            {{ws, ~"/p", Opts}, ~"The events a ws route carries .* set them there"},
+            {{asset, ~"/p", {dir, "priv"}, Opts}, ~"This route has no events: drop"},
+            {{post, ~"/p", ctrl, Opts}, ~"A controller has no events: check .* in middlewares"},
+            {{mcp, ~"/p", server, Opts}, ~"This route has no events: drop"}
+        ]
+    ].
 
 %% The rendered error of calling `M:F(A...)`, which must raise.
 format(M, F, A) ->
