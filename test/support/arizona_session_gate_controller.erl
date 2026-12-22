@@ -57,10 +57,10 @@ require_session(Req0, Bindings) ->
         {error, Req} -> {halt, arizona_req:redirect(Req, ~"/login")}
     end.
 
--spec check_session(arizona_live:event(), map()) -> arizona_live:on_event_result().
+-spec check_session(az:event(), az:bindings()) -> az:on_event_ret().
 check_session(_Event, #{session_id := Id}) ->
     case user(Id) of
-        {ok, _User} -> cont;
+        {ok, _User} -> {cont, []};
         error -> {halt, [arizona_js:reload()]}
     end.
 

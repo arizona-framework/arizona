@@ -77,6 +77,7 @@ function's own docs.
 -export_type([resets/0]).
 -export_type([effect/0]).
 -export_type([effects/0]).
+-export_type([event/0]).
 -export_type([event_name/0]).
 -export_type([event_payload/0]).
 -export_type([mount_ret/0]).
@@ -86,6 +87,7 @@ function's own docs.
 -export_type([handle_update_ret/0]).
 -export_type([handle_drain_ret/0]).
 -export_type([unmount_ret/0]).
+-export_type([on_event_ret/0]).
 -export_type([error_info/0]).
 
 %% --------------------------------------------------------------------
@@ -99,6 +101,7 @@ function's own docs.
 -type resets() :: arizona_stateful:resets().
 -type effect() :: arizona_stateful:effect().
 -type effects() :: arizona_stateful:effects().
+-type event() :: arizona_live:event().
 -type event_name() :: arizona_stateful:event_name().
 -type event_payload() :: arizona_stateful:event_payload().
 -type mount_ret() :: arizona_stateful:mount_ret().
@@ -108,6 +111,7 @@ function's own docs.
 -type handle_update_ret() :: arizona_stateful:handle_update_ret().
 -type handle_drain_ret() :: arizona_stateful:handle_drain_ret().
 -type unmount_ret() :: arizona_stateful:unmount_ret().
+-type on_event_ret() :: arizona_live:on_event_ret().
 -type error_info() :: arizona_http:error_info().
 
 %% --------------------------------------------------------------------

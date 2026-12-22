@@ -400,7 +400,7 @@ format_error({bad_on_event, OnEvent}, _ST) ->
     #{
         general => io_lib:format(
             "~0tp is not a route's on_event. on_event must be a list of hooks, each "
-            "a fun((Event, Bindings) -> cont | {cont, Effects} | {halt, Effects}) "
+            "a fun((Event, Bindings) -> {cont | halt, Effects}) "
             "or a {Module, Function} naming one.",
             [OnEvent]
         )

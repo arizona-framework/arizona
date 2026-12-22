@@ -2233,8 +2233,10 @@ Hook(
     },
     Bindings
 ) ->
-    cont | {cont, Effects} | {halt, Effects}
+    {cont | halt, Effects}
 ```
+
+Its types are `t:az:event/0` and `t:az:on_event_ret/0`.
 
 - **What a hook is handed.** `Bindings` are the ones the route's middlewares produced at the last
   connect, navigate or patch. The live process keeps them in its own state beside the hooks, apart
@@ -2248,13 +2250,14 @@ Hook(
   only reads them; changing state stays with each view's `handle_event/3`.
 - **Order.** The target view is resolved first: an id that names no view is dropped with its warning
   and runs no hook. Hooks then run in list order, and the first `{halt, Effects}` stops them.
-- **Going on with effects.** `{cont, Effects}` allows the event as `cont` does. The effects of all the
-  hooks, in list order, come ahead of the handler's own in the reply. They go with an event that
-  runs: when a later hook halts, only the halt's effects ship. An effect that raises an event runs the
-  hooks again, so `{cont, [arizona_js:push_event(~"seen")]}` for every event loops without bound, the
-  handler running each time: return plain `cont` for the event it raises. Leave the page with a halt,
-  not from here: after a hook's `navigate` the web client drops a `push_event` of the handler's, and
-  a flash on the handler's own navigate goes to the hook's page.
+- **Going on with effects.** `{cont, Effects}` allows the event, `[]` being no effect. The effects
+  of all the hooks, in list order, come ahead of the handler's own in the reply. They go with an
+  event that runs: when a later hook halts, only the halt's effects ship. An effect that raises an
+  event runs the hooks again, so `{cont, [arizona_js:push_event(~"seen")]}` for every event loops
+  without bound, the handler running each time: return `{cont, []}` for the event it raises. Leave
+  the page with a halt, not from here: after a hook's SPA `navigate` (not a `full` one) the web
+  client drops a `push_event` of the handler's, and a flash on the handler's own navigate goes to
+  the hook's page.
 - **A halt** runs no handler, changes no state and ships no op. `Effects` are the event's reply, and
   its reply ref is answered with or without them, so a client's pending state (`az-busy`, a
   server-owned control) settles as after any reply. A denied submit was sent, so an `az-form-reset`
@@ -2293,11 +2296,12 @@ require_user(Req0, Bindings) ->
             {halt, arizona_req:redirect(Req, ~"/login")}
     end.
 
+-spec check_event(az:event(), az:bindings()) -> az:on_event_ret().
 check_event(#{event := ~"toggle_help"}, _Bindings) ->
-    cont;
+    {cont, []};
 check_event(_Event, #{session_id := Id, user_id := UserId}) ->
     case arizona_session_store_ets:get(Id) of
-        {ok, #{~"user_id" := UserId}} -> cont;
+        {ok, #{~"user_id" := UserId}} -> {cont, []};
         _GoneChangedOrUnreadable -> {halt, [arizona_js:reload()]}
     end.
 ```
@@ -2321,6 +2325,9 @@ gets a new id (`clear_session/1` then `put_session/3`), the page holds the old o
   event runs for anyone, a revoked session included, so its handler must be harmless.
   The user's other tabs hold the old id too, until they reload or reconnect: an event there is
   refused and reloads the page, a `navigate` goes to the login page.
+- **Replace a record of your own last in the action, after any slow work.** From then on the page's
+  next event is refused, and the reload cancels the response still on its way, with its new cookie:
+  the user is signed out. A `session_store` rotation already happens as the response is sent.
 - **Rotate in a controller, not in a middleware.** One that rotates after the id was bound leaves the
   hook an id that no longer exists, so every event is refused. One that rotates before the id is bound
   works at connect, but a `navigate` or `patch` commits no session, so after each of them the hook
@@ -2342,7 +2349,7 @@ which also says why a ban needs the app's own record of valid logins rather than
   ```erlang
   check_admin(_Event, #{user_id := UserId}) ->
       case my_users:role(UserId) of
-          admin -> cont;
+          admin -> {cont, []};
           _Other -> {halt, [arizona_js:navigate(~"/", #{full => true})]}
           %% or, staying on the page: {halt, [arizona_js:dispatch_event(~"denied", #{})]}
       end.

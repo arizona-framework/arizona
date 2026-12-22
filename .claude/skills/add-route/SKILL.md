@@ -26,7 +26,7 @@ Choose the appropriate route type based on the user's intent:
   - `layouts => [{LayoutMod, LayoutFun}]` -- layouts to wrap the page, outermost first (optional)
   - `on_mount => [Hook]` -- `on_mount` hooks run before the handler's `mount/1`
   - `on_event => [Hook]` -- hooks run before every event of the page, a 2-arity fun or
-    `{Module, Function}` returning `cont`, `{cont, Effects}` or `{halt, Effects}` (see "Event hooks" in
+    `{Module, Function}` returning `{cont | halt, Effects}` (see "Event hooks" in
     `docs/architecture.md`)
   - `middlewares => [fun((az:request(), map()) -> {cont, az:request(), map()} | {halt, az:request()})]`
     or `[{Module, Function}]` naming a 2-arity step. Only the pair is a term, so a route declared

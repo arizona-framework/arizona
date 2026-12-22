@@ -22,21 +22,21 @@ identify(Req0, Bindings) ->
             {halt, arizona_req:redirect(Req, ~"/login")}
     end.
 
--spec check_session(arizona_live:event(), map()) -> arizona_live:on_event_result().
+-spec check_session(az:event(), az:bindings()) -> az:on_event_ret().
 check_session(#{event := ~"become"}, _Bindings) ->
-    cont;
+    {cont, []};
 check_session(_Event, #{session_id := Id, user := User}) ->
     {ok, Store} = application:get_env(arizona, session_store),
     case Store:get(Id) of
-        {ok, #{~"user_id" := User}} -> cont;
+        {ok, #{~"user_id" := User}} -> {cont, []};
         _GoneChangedOrUnreadable -> {halt, [arizona_js:reload()]}
     end.
 
--spec check_admin(arizona_live:event(), map()) -> arizona_live:on_event_result().
+-spec check_admin(az:event(), az:bindings()) -> az:on_event_ret().
 check_admin(#{event := ~"become"}, _Bindings) ->
-    cont;
+    {cont, []};
 check_admin(_Event, #{user := User}) ->
     case application:get_env(arizona, test_event_gate_roles, #{}) of
-        #{User := admin} -> cont;
+        #{User := admin} -> {cont, []};
         #{} -> {halt, [arizona_js:dispatch_event(~"denied", #{})]}
     end.

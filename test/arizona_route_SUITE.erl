@@ -193,7 +193,7 @@ malformed_on_event_is_refused(Config) when is_list(Config) ->
             check_event,
             undefined,
             [check_event],
-            [fun(_Event) -> cont end],
+            [fun(_Event) -> {cont, []} end],
             [{my_auth, check_event, 2}],
             [{"my_auth", check_event}]
         ]

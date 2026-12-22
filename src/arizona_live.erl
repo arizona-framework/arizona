@@ -54,11 +54,12 @@ require_user(Req0, Bindings) ->
             {halt, arizona_req:redirect(Req, ~"/login")}
     end.
 
+-spec check_event(az:event(), az:bindings()) -> az:on_event_ret().
 check_event(#{event := ~"toggle_help"}, _Bindings) ->
-    cont;
+    {cont, []};
 check_event(_Event, #{session_id := Id, user_id := UserId}) ->
     case arizona_session_store_ets:get(Id) of
-        {ok, #{~"user_id" := UserId}} -> cont;
+        {ok, #{~"user_id" := UserId}} -> {cont, []};
         _GoneChangedOrUnreadable -> {halt, [arizona_js:reload()]}
     end.
 ```
@@ -70,8 +71,8 @@ check_event(_Event, #{session_id := Id, user_id := UserId}) ->
 - The event holds the target view's own `bindings` too, to read: a hook cannot
   change them. Never decide who is acting from those, since a view may overwrite
   any of its keys.
-- Hooks run in list order. `cont` goes on to the next one, then to the handler;
-  `{cont, Effects}` does too, and its effects ship ahead of the handler's. The
+- Hooks run in list order. `{cont, Effects}` goes on to the next one, then to the
+  handler, and its effects (often `[]`) ship ahead of the handler's. The
   first `{halt, Effects}` stops there: the handler never runs, no state changes,
   and those `Effects` alone are the event's reply. The page itself goes on, its
   pushes and its `handle_info/2` included.
@@ -202,7 +203,7 @@ fingerprints already shipped in the initial HTML.
 -export_type([event/0]).
 -export_type([on_event/0]).
 -export_type([on_event_hook/0]).
--export_type([on_event_result/0]).
+-export_type([on_event_ret/0]).
 -export_type([route_opts/0]).
 
 %% --------------------------------------------------------------------
@@ -222,10 +223,9 @@ fingerprints already shipped in the initial HTML.
     payload := arizona_stateful:event_payload(),
     bindings := arizona_template:bindings()
 }.
--nominal on_event_result() ::
-    cont | {cont, arizona_stateful:effects()} | {halt, arizona_stateful:effects()}.
+-nominal on_event_ret() :: {cont | halt, arizona_stateful:effects()}.
 -nominal on_event_hook() ::
-    fun((event(), arizona_template:bindings()) -> on_event_result()) | {module(), atom()}.
+    fun((event(), arizona_template:bindings()) -> on_event_ret()) | {module(), atom()}.
 -nominal on_event() :: [on_event_hook()].
 
 %% Route's static config: the map a router associates with each route
@@ -1028,7 +1028,7 @@ format_error({unknown_view, ViewId, Msg}, [{_M, _F, [_, _B, V0], _Info} | _]) ->
 format_error({bad_on_event_return, Hook, Value}, _ST) ->
     #{
         general => io_lib:format(
-            "on_event hook ~0tp returned ~0tp; it must return cont, {cont, Effects} "
+            "on_event hook ~0tp returned ~0tp; it must return {cont, Effects} "
             "or {halt, Effects}, with Effects a list. The event's handler did "
             "not run.",
             [Hook, Value]
@@ -1227,8 +1227,6 @@ run_on_event_hooks([], _Event, _Bindings, Acc) ->
     {cont, Acc};
 run_on_event_hooks([Hook | Rest], Event, Bindings, Acc) ->
     case call_on_event(Hook, Event, Bindings) of
-        cont ->
-            run_on_event_hooks(Rest, Event, Bindings, Acc);
         {cont, Effects} when is_list(Effects) ->
             run_on_event_hooks(Rest, Event, Bindings, Acc ++ Effects);
         {halt, Effects} when is_list(Effects) ->

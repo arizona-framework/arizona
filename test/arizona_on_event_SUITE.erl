@@ -153,7 +153,7 @@ init_per_testcase(Case, Config) ->
 %% --------------------------------------------------------------------
 
 cont_runs_the_handler(Config) when is_list(Config) ->
-    Pid = page([fun(_Event, _Bindings) -> cont end]),
+    Pid = page([fun(_Event, _Bindings) -> {cont, []} end]),
     ?assertMatch(
         {ok, [[?OP_TEXT, _, ~"1"]], [], _},
         arizona_live:handle_event(Pid, ~"gated", ~"bump", #{})
@@ -190,7 +190,7 @@ hooks_run_in_order_until_the_first_halt(Config) when is_list(Config) ->
     Second = arizona_js:set_title(~"second"),
     Third = arizona_js:set_title(~"third"),
     Pid = page([
-        Hook(first, cont), Hook(second, {halt, [Second]}), Hook(third, {halt, [Third]})
+        Hook(first, {cont, []}), Hook(second, {halt, [Second]}), Hook(third, {halt, [Third]})
     ]),
     ?assertMatch({ok, [], [Second], _}, tell(Pid, ~"gated")),
     ?assertEqual([first, second], hooks_run()).
@@ -201,7 +201,7 @@ cont_effects_ship_ahead_of_the_handlers(Config) when is_list(Config) ->
     Handler = arizona_js:set_title(~"handler"),
     Pid = page([
         fun(_Event, _Bindings) -> {cont, [First]} end,
-        fun(_Event, _Bindings) -> cont end,
+        fun(_Event, _Bindings) -> {cont, []} end,
         fun(_Event, _Bindings) -> {cont, [Second]} end
     ]),
     [
@@ -232,7 +232,7 @@ hook_reads_the_bindings_of_the_target_view(Config) when is_list(Config) ->
     Pid = page([
         fun
             (#{bindings := #{count := 1}}, _Bindings) -> {halt, [Full]};
-            (#{bindings := #{count := 0}}, _Bindings) -> cont
+            (#{bindings := #{count := 0}}, _Bindings) -> {cont, []}
         end
     ]),
     [
@@ -254,7 +254,7 @@ hook_sees_the_event_and_the_middleware_bindings(Config) when is_list(Config) ->
     Self = self(),
     Hook = fun(Event, Bindings) ->
         Self ! {hook, {Event, Bindings}},
-        cont
+        {cont, []}
     end,
     Initial = #{user => ~"ada", role => ~"member"},
     {ok, Pid} = arizona_live:start_link(arizona_gated_page, Initial, undefined, [], #{
@@ -350,6 +350,7 @@ other_return_never_runs_the_handler(Config) when is_list(Config) ->
             true,
             halt,
             {halt, arizona_js:reload()},
+            cont,
             {cont, arizona_js:reload()},
             {cont, #{}},
             {cont, #{}, #{}, []}
@@ -370,7 +371,7 @@ bad_return_error_names_hook_and_value(Config) when is_list(Config) ->
     Message = iolist_to_binary(erl_error:format_exception(error, Reason, Stacktrace)),
     ?assertMatch({match, _}, re:run(Message, ~"on_event hook \\{maps,merge\\} returned")),
     ?assertMatch(
-        {match, _}, re:run(Message, ~"must return cont, \\{cont, Effects\\} or \\{halt, Effects\\}")
+        {match, _}, re:run(Message, ~"must return \\{cont, Effects\\} or \\{halt, Effects\\}")
     ).
 
 hooks_do_not_run_for_info_messages(Config) when is_list(Config) ->
