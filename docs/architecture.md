@@ -1882,6 +1882,16 @@ matters because the JS worker treats **any non-1000 code as reconnectable**:
 | a failure to mount the page on screen (its connect or a reconnect's resync) | `?CLOSE_MOUNT_FAILED` (4501) | **Reconnects**, and reloads the page after a random 5-10 s delay (the page may be stale, e.g. after a deploy); a mount that succeeds first cancels the reload. Consecutive reloads of one path are counted per tab, in one `sessionStorage` key holding `{path, count}` (a reload of another path starts over), so a failing path, which may carry a secret, never outlives the tab; only a successful mount removes it (`pagehide` and `disconnect()` just cancel the pending reload); from the 10th on the delay is 30 s, logged once per page load, and retrying never stops. Form fields saved on the close are lost by the reload, unless a reconnect mounts first and restores them. Never resets the backoff. A navigation never closes 4501 |
 | none: the route refused the upgrade, and the client asked to be told (`_az_refusal=1`) | `?CLOSE_REFUSED` (4502) | Loads the page, so the refusal's own answer shows (see [A refused reconnect](#a-refused-reconnect)). No live process ever started. The worker's next attempt is at the backoff's cap, for a load that leaves the page on screen |
 
+A crash close (`4500` from the server, `4501`) carries the upgrade request's ID
+(`arizona_req:request_id/1`) as its whole reason, the ID its log line names in its text and every
+process of the session carries in its logger metadata; the web client hands it to
+`arizona:disconnected` as `requestId`, and the reference JSON client to its `ondisconnect`. Every
+other close's reason is empty, but a `4502`'s, which is `refused`. A crash during the upgrade
+itself (its middlewares, its flush) is the server's HTTP answer, so the browser sees a failed
+handshake (`1006`) with no ID; a raise in an adapter's own WebSocket glue closes `1011` with none;
+and a failed navigate's full-load answer ships before its `4500`, so the page is unloading when the
+event fires. The log has the ID in each case.
+
 An application stop takes the drain path: `arizona_app:prep_stop/1` drains the `arizona_http`
 listener (its adapter's `drain/2`) instead of
 stopping it, so a restart or deploy closes every live socket 1001 and its clients reconnect --
@@ -3246,31 +3256,33 @@ The client announces connection changes as two `CustomEvent`s on `document`, in 
 as `arizona:fetch-error`. They are for client code the server cannot reach while the socket is
 down -- a hooked widget, an embedded component, a status badge:
 
-- **`arizona:disconnected`**, detail `{code, reloadInMs, willReconnect}` -- the page is not live.
-  Fired **once per outage, and again when a page reload gets scheduled during it or `willReconnect`
-  changes**: the first close of a live (or not yet live) page announces the outage, and the
-  worker's reconnect attempts that fail while the server is still down report closes of their own,
-  which announce nothing until a mount has ended the outage -- unless one is a `4501` or a `4502`
-  that schedules a page load, the moment a widget has to save its state. Write listeners to be
-  idempotent. `code` is the close code the browser reports: the server's (`1001` drain, `4500`
-  crash, `4501` mount failure) or, for a connection that ended without a close frame -- a network
-  drop, a failed handshake, a first connect that never opened -- `1006`. The client also closes
-  with `4500` itself, on a frame it cannot read (bad JSON, a fingerprint it does not hold): the
-  page would otherwise go stale with the socket up. The error still reaches the console and
-  `window`'s `error` event, and the reconnect remounts the view, which loses its in-memory state
-  as after any dropped connection. `reloadInMs` is the delay of the page load this close
-  scheduled, `null` for none (one already pending included): a `4501` reloads the page after some
-  seconds, and a refused reconnect (`4502`) loads it at once, `0`, or after the wait that bounds a
-  loop, unless the load is held back (see [A refused reconnect](#a-refused-reconnect)).
-  `willReconnect` says whether the page comes back by itself: `true` while the client retries or a
-  reload is pending, `false` once it has stopped trying, the cue to offer a reload of your own. It is
-  `false` in two cases:
-  - The connection could not be started at all: the client's worker script did not load (a `404`
-    after a deploy, a CSP that blocks it) or failed as it ran. No socket ever existed, so `code` is
-    `null`. Fired once per failed start. Links, Back/Forward and navigations then load their pages
-    over HTTP, while an event command (`az-click`) does nothing, as in any outage. A bfcache restore
-    tries again.
-  - The server deliberately ended the page (`1000`) during an outage already announced.
+- **`arizona:disconnected`**, detail `{code, reloadInMs, willReconnect, requestId}` -- the page is
+  not live. `requestId` is a server crash's (`4500`/`4501`) close reason, the upgrade request's ID,
+  which the crash's log line names in its text: show it so a user's report finds that line. It is
+  `null` for any other close, a `4502`'s `refused` reason included, and for a `4500` the client
+  makes itself. Fired **once per outage, and again when a page reload gets scheduled during it,
+  `willReconnect` changes, or a close names a request**: the first close of a live (or not yet live)
+  page announces the outage, and the worker's reconnect attempts that fail while the server is still
+  down report closes of their own, which announce nothing until a mount has ended the outage --
+  unless one is a `4501` or a `4502` that schedules a page load, the moment a widget has to save its
+  state. Write listeners to be idempotent. `code` is the close code the browser reports: the
+  server's (`1001` drain, `4500` crash, `4501` mount failure) or, for a connection that ended
+  without a close frame -- a network drop, a failed handshake, a first connect that never opened --
+  `1006`. The client also closes with `4500` itself, on a frame it cannot read (bad JSON, a
+  fingerprint it does not hold): the page would otherwise go stale with the socket up. The error
+  still reaches the console and `window`'s `error` event, and the reconnect remounts the view, which
+  loses its in-memory state as after any dropped connection. `reloadInMs` is the delay of the page
+  load this close scheduled, `null` for none (one already pending included): a `4501` reloads the
+  page after some seconds, and a refused reconnect (`4502`) loads it at once, `0`, or after the wait
+  that bounds a loop, unless the load is held back (see [A refused
+  reconnect](#a-refused-reconnect)). `willReconnect` says whether the page comes back by itself:
+  `true` while the client retries or a reload is pending, `false` once it has stopped trying, the
+  cue to offer a reload of your own. It is `false` in two cases: - The connection could not be
+  started at all: the client's worker script did not load (a `404` after a deploy, a CSP that blocks
+  it) or failed as it ran. No socket ever existed, so `code` is `null`. Fired once per failed start.
+  Links, Back/Forward and navigations then load their pages over HTTP, while an event command
+  (`az-click`) does nothing, as in any outage. A bfcache restore tries again. - The server
+  deliberately ended the page (`1000`) during an outage already announced.
 
   A `1000` close with no outage announced (a deliberate end, which the client does not reconnect
   after), `disconnect()`, and `pagehide` fire nothing: the last two terminate the worker, so no

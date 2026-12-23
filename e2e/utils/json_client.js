@@ -134,6 +134,10 @@ export class NativeClient {
         // stateful child (which share a fingerprint's az values) don't collide.
         this.views = new Map();
         this.root = null; // raw root node
+        // `ondisconnect({code, requestId})`, if set: the socket closed (not by
+        // `close()`); `requestId` is a server crash's (4500/4501 close reason), the
+        // ID its log line names, else null -- the web client's `arizona:disconnected`.
+        this.ondisconnect = null;
         this.viewId = null;
         this._waiters = [];
         this._closing = false;
@@ -285,6 +289,10 @@ export class NativeClient {
             this._navOwed.clear();
             if (last) this._pendingNav = { ...last, dials: this._dials, lost: true };
             this._failReplies(new Error(`socket closed (${e.code}) before the reply`));
+            if (!this._closing && typeof this.ondisconnect === 'function') {
+                const crash = e.code === 4500 || e.code === 4501;
+                this.ondisconnect({ code: e.code, requestId: crash && e.reason ? e.reason : null });
+            }
             if (this._closing) {
                 this._pendingNav = null;
                 return;

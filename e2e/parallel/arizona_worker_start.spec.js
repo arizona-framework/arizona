@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 // The client's worker owns the socket: when its script does not load, no close ever
 // reports that the page is not live, so `arizona:disconnected` does.
 
-const FAILED = { code: null, reloadInMs: null, willReconnect: false };
+const FAILED = { code: null, reloadInMs: null, willReconnect: false, requestId: null };
 const WORKER = '**/arizona-worker*.js';
 
 /** Record the connection events, and show a banner as an app would. */

@@ -130,8 +130,8 @@ test('a page whose login ended while its socket was down shows the login page', 
     // What the page was told, in time to save its state.
     const heard = await page.evaluate(() => sessionStorage.heard.trim().split('\n'));
     expect(heard.map((d) => JSON.parse(d))).toEqual([
-        { code: 1006, reloadInMs: null, willReconnect: true },
-        { code: 4502, reloadInMs: 0, willReconnect: true },
+        { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+        { code: 4502, reloadInMs: 0, willReconnect: true, requestId: null },
     ]);
 });
 

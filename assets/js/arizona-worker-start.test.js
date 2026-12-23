@@ -13,7 +13,7 @@ const JS_TRANSITION = 20;
 const PAGE =
     '<main id="page" az-view><form id="f"><input name="x" value=""></form>' +
     '<a id="link" az-navigate href="/next">next</a></main>';
-const FAILED = { code: null, reloadInMs: null, willReconnect: false };
+const FAILED = { code: null, reloadInMs: null, willReconnect: false, requestId: null };
 
 /** @type {any} */
 let mod = null;
@@ -357,7 +357,7 @@ describe('willReconnect', () => {
         worker().says(2, 1006);
         expect(disconnects()).toEqual([
             FAILED,
-            { code: 1006, reloadInMs: null, willReconnect: true },
+            { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
         ]);
     });
 
@@ -368,8 +368,8 @@ describe('willReconnect', () => {
         worker().says(1, true);
         worker().says(2, 1000);
         expect(disconnects()).toEqual([
-            { code: 1006, reloadInMs: null, willReconnect: true },
-            { code: 1000, reloadInMs: null, willReconnect: false },
+            { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+            { code: 1000, reloadInMs: null, willReconnect: false, requestId: null },
         ]);
     });
 
@@ -381,6 +381,8 @@ describe('willReconnect', () => {
         worker().says(2, 4501);
         worker().says(1, true);
         worker().says(2, 1000);
-        expect(disconnects()).toEqual([{ code: 4501, reloadInMs: 7500, willReconnect: true }]);
+        expect(disconnects()).toEqual([
+            { code: 4501, reloadInMs: 7500, willReconnect: true, requestId: null },
+        ]);
     });
 });

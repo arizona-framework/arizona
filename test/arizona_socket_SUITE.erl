@@ -9,6 +9,8 @@
 %% request adapter -- the calling test process IS the socket process, so live
 %% pushes land in its own mailbox exactly as they do in the real transport.
 
+-export([event_crash_closes_with_the_request_id/1]).
+-export([mount_failure_closes_with_the_request_id/1]).
 -export([all/0]).
 -export([push_racing_navigate_ships_first/1]).
 -export([push_racing_same_id_navigate_ships_first/1]).
@@ -120,6 +122,8 @@
 
 all() ->
     [
+        event_crash_closes_with_the_request_id,
+        mount_failure_closes_with_the_request_id,
         push_racing_navigate_ships_first,
         push_racing_same_id_navigate_ships_first,
         push_racing_navigate_drops_old_effects,
@@ -1005,7 +1009,7 @@ resync_mount_crash_on_fps_frame_closes_mount_failed(Config) when is_list(Config)
     Socket = crashing_flagged_socket(),
     FpsFrame = iolist_to_binary(json:encode([~"cached_fps", []])),
     ?assertMatch(
-        {[], {close, 4501, ~"mount failed", _}},
+        {[], {close, 4501, ~"test-request", _}},
         logged_error(fun() -> settle(arizona_socket:handle_in(FpsFrame, Socket), Socket) end)
     ).
 
@@ -1018,7 +1022,7 @@ resync_mount_crash_on_other_frame_closes_mount_failed(Config) when is_list(Confi
         json:encode([~"crashable", ~"set_status", #{~"value" => ~"x"}])
     ),
     ?assertMatch(
-        {[], {close, 4501, ~"mount failed", _}},
+        {[], {close, 4501, ~"test-request", _}},
         logged_error(fun() -> settle(arizona_socket:handle_in(EventFrame, Socket), Socket) end)
     ).
 
@@ -1027,7 +1031,7 @@ resync_mount_crash_on_timeout_closes_mount_failed(Config) when is_list(Config) -
     %% the resync from handle_info/2.
     Socket = crashing_flagged_socket(),
     ?assertMatch(
-        {[], {close, 4501, ~"mount failed", _}},
+        {[], {close, 4501, ~"test-request", _}},
         logged_error(fun() ->
             settle(arizona_socket:handle_info(arizona_resync_timeout, Socket), Socket)
         end)
@@ -1095,7 +1099,7 @@ navigate_on_crashed_live_process_closes_crash(Config) when is_list(Config) ->
     true = exit(Pid, kill),
     ok = await_down(Ref, Pid),
     ?assertMatch(
-        {{[_Pushed], {close, 4500, ~"server crash", _}}, 1},
+        {{[_Pushed], {close, 4500, ~"test-request", _}}, 1},
         error_logs(fun() ->
             settle(arizona_socket:handle_in(navigate_frame(~"/rc"), Socket), Socket)
         end)
@@ -1115,15 +1119,17 @@ live_crash_log_names_template_line(Config) when is_list(Config) ->
     }),
     try
         ?assertMatch(
-            {[], {close, 4500, ~"server crash", _}},
+            {[], {close, 4500, ~"test-request", _}},
             settle(arizona_socket:handle_in(Frame, Socket), Socket)
         ),
         Line = arizona_live_crash:line(top),
         %% The socket's own line, not the gen_server's terminate report.
         receive
-            {arizona_test_log_handler, #{msg := {"Live process ~p crashed: ~p", Args}}} ->
+            {arizona_test_log_handler, #{
+                msg := {"request_id=~ts Live process ~p crashed: ~p", Args}
+            }} ->
                 ?assertMatch(
-                    [_Pid, {{arizona_loc, {arizona_live_crash, Line}, {boom, ~"bad"}}, _ST}],
+                    [_Id, _Pid, {{arizona_loc, {arizona_live_crash, Line}, {boom, ~"bad"}}, _ST}],
                     Args
                 )
         after 1000 -> ct:fail(no_crash_logged)
@@ -1164,7 +1170,7 @@ navigate_middleware_noproc_answers_full_load(Config) when is_list(Config) ->
     ?assertMatch(
         [[?EFFECT_NAVIGATE, ~"/down", #{~"full" := true, ~"replace" := true}]], effects(Answer)
     ),
-    ?assertMatch({close, 4500, ~"server crash", _}, Close),
+    ?assertMatch({close, 4500, ~"test-request", _}, Close),
     ?assert(is_process_alive(arizona_socket:live_pid(Socket))).
 
 drain_effects_ship_before_close(Config) when is_list(Config) ->
@@ -1208,7 +1214,7 @@ crash_under_call_closes_crash(Config) when is_list(Config) ->
     ok = sys:suspend(Pid),
     true = is_pid(spawn_link(fun() -> kill_when_queued(Pid) end)),
     ?assertMatch(
-        {{[], {close, 4500, ~"server crash", _}}, 1},
+        {{[], {close, 4500, ~"test-request", _}}, 1},
         error_logs(fun() -> settle(arizona_socket:handle_in(inc_frame(), Socket), Socket) end)
     ).
 
@@ -1381,7 +1387,7 @@ disconnect_with_raising_unmount_closes_crash(Config) when is_list(Config) ->
     ok = arizona_live:disconnect(arizona_socket:live_pid(Socket), bye_effects()),
     {[Bye], Close} = logged_error(fun() -> settle({ok, Socket}, Socket) end),
     ?assertEqual(#{~"e" => [bye_effect()]}, decode(Bye)),
-    ?assertMatch({close, 4500, ~"server crash", _}, Close).
+    ?assertMatch({close, 4500, ~"test-request", _}, Close).
 
 mount_hook_refusal_during_deferred_resync_ships_no_page(Config) when is_list(Config) ->
     %% The documented on_mount hook re-checks validity after it subscribes and
@@ -1392,7 +1398,7 @@ mount_hook_refusal_during_deferred_resync_ships_no_page(Config) when is_list(Con
         reconnect => true, fps_follow => true, on_mount => [Refuse]
     }),
     ?assertMatch(
-        {[], {close, 4501, ~"mount failed", _}},
+        {[], {close, 4501, ~"test-request", _}},
         logged_error(fun() -> settle(arizona_socket:handle_in(fps_frame(), Socket), Socket) end)
     ).
 
@@ -1531,7 +1537,7 @@ unencodable_event_reply_closes_crash(Config) when is_list(Config) ->
     arizona_socket:live_pid(Socket0) ! {set_count, ?BAD_UTF8},
     EventFrame = iolist_to_binary(json:encode([~"counter", ~"noop", #{}])),
     ?assertMatch(
-        {close, 4500, ~"server crash", _},
+        {close, 4500, ~"test-request", _},
         logged_error(fun() -> arizona_socket:handle_in(EventFrame, Socket0) end)
     ).
 
@@ -1547,7 +1553,7 @@ unencodable_push_closes_crash(Config) when is_list(Config) ->
                 after 1000 -> error({no_push, Handler})
                 end,
             ?assertMatch(
-                {close, 4500, ~"server crash", _},
+                {close, 4500, ~"test-request", _},
                 logged_error(fun() -> arizona_socket:handle_info(Push, Socket0) end),
                 Handler
             )
@@ -1576,7 +1582,7 @@ unencodable_resync_closes_mount_failed(Config) when is_list(Config) ->
                 #{reconnect => true, fps_follow => true}
             ),
             ?assertMatch(
-                {close, 4501, ~"mount failed", _},
+                {close, 4501, ~"test-request", _},
                 logged_error(fun() -> Leg(Socket0) end),
                 Handler
             )
@@ -1588,7 +1594,7 @@ connect_mount_crash_closes_mount_failed(Config) when is_list(Config) ->
     %% First connect: the mount runs inside init/4, before any frame.
     Req = arizona_req_test_adapter:new(),
     ?assertMatch(
-        {close, 4501, ~"mount failed", _},
+        {close, 4501, ~"test-request", _},
         logged_error(fun() ->
             arizona_socket:init(arizona_crashable, #{crash_on_mount => true}, Req, #{})
         end)
@@ -1599,7 +1605,7 @@ unflagged_reconnect_mount_crash_closes_mount_failed(Config) when is_list(Config)
     %% mounts and renders inside init/4.
     Req = arizona_req_test_adapter:new(),
     ?assertMatch(
-        {close, 4501, ~"mount failed", _},
+        {close, 4501, ~"test-request", _},
         logged_error(fun() ->
             arizona_socket:init(
                 arizona_crashable, #{crash_on_mount => true}, Req, #{reconnect => true}
@@ -1617,7 +1623,7 @@ navigate_mount_crash_answers_full_load(Config) when is_list(Config) ->
     }),
     {reply, _, Socket} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
     ?assertMatch(
-        {full_load, 11, ~"/boom", {close, 4500, ~"server crash", _}},
+        {full_load, 11, ~"/boom", {close, 4500, ~"test-request", _}},
         failed_nav(navigate_frame(~"/boom", 11), Socket)
     ).
 
@@ -1628,7 +1634,7 @@ patch_to_crashing_handler_answers_full_load(Config) when is_list(Config) ->
     }),
     {reply, _, Socket} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
     ?assertMatch(
-        {full_load, 12, ~"/boom", {close, 4500, ~"server crash", _}},
+        {full_load, 12, ~"/boom", {close, 4500, ~"test-request", _}},
         failed_nav(patch_frame(~"/boom", 12), Socket)
     ).
 
@@ -1643,7 +1649,7 @@ patch_update_crash_answers_full_load(Config) when is_list(Config) ->
         json:encode([~"patch", #{~"path" => ~"/pc", ~"qs" => ~"boom=1"}, 13])
     ),
     ?assertMatch(
-        {full_load, 13, ~"/pc?boom=1", {close, 4500, ~"server crash", _}},
+        {full_load, 13, ~"/pc?boom=1", {close, 4500, ~"test-request", _}},
         failed_nav(Frame, Socket)
     ),
     %% The reaction itself crashed: the live process is gone, not a middleware.
@@ -1658,7 +1664,7 @@ unencodable_navigate_answers_full_load(Config) when is_list(Config) ->
     }),
     {reply, _, Socket} = arizona_socket:init(arizona_timer, #{}, Req, #{}),
     ?assertMatch(
-        {full_load, 14, ~"/bad", {close, 4500, ~"server crash", _}},
+        {full_load, 14, ~"/bad", {close, 4500, ~"test-request", _}},
         failed_nav(navigate_frame(~"/bad", 14), Socket)
     ).
 
@@ -1670,7 +1676,7 @@ unencodable_patch_answers_full_load(Config) when is_list(Config) ->
     }),
     {reply, _, Socket} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
     ?assertMatch(
-        {full_load, 15, ~"/bad", {close, 4500, ~"server crash", _}},
+        {full_load, 15, ~"/bad", {close, 4500, ~"test-request", _}},
         failed_nav(patch_frame(~"/bad", 15), Socket)
     ),
     ?assert(is_process_alive(arizona_socket:live_pid(Socket))).
@@ -1686,7 +1692,7 @@ unref_navigate_mount_crash_answers_full_load(Config) when is_list(Config) ->
     end),
     ?assertNot(is_map_key(~"r", decode(Answer))),
     ?assertMatch([[?EFFECT_NAVIGATE, ~"/boom", #{~"full" := true}]], effects(Answer)),
-    ?assertMatch({close, 4500, ~"server crash", _}, Close).
+    ?assertMatch({close, 4500, ~"test-request", _}, Close).
 
 navigate_ended_under_call_is_dropped(Config) when is_list(Config) ->
     %% A live process that ends deliberately while a navigate's call is queued --
@@ -1734,7 +1740,7 @@ event_crash_leaves_queued_navigate_unanswered(Config) when is_list(Config) ->
         settle({ok, Socket2}, Socket)
     end),
     ?assertEqual([], Frames),
-    ?assertMatch({close, 4500, ~"server crash", _}, Close).
+    ?assertMatch({close, 4500, ~"test-request", _}, Close).
 
 handler_flash_survives_gate_on_target(Config) when is_list(Config) ->
     %% An in-view handler flashes and navigates to /show_flash, whose gate
@@ -2135,7 +2141,7 @@ crash_after_resync_mount_closes_crash(Config) when is_list(Config) ->
     {reply, _, Socket1} = arizona_socket:handle_in(FpsFrame, Socket0),
     CrashFrame = iolist_to_binary(json:encode([~"crashable", ~"crash", #{}])),
     ?assertMatch(
-        {[], {close, 4500, ~"server crash", _}},
+        {[], {close, 4500, ~"test-request", _}},
         logged_error(fun() -> settle(arizona_socket:handle_in(CrashFrame, Socket1), Socket1) end)
     ).
 
@@ -2668,7 +2674,7 @@ ref_frame_lost_to_a_crash_gets_no_reply(Config) when is_list(Config) ->
     ok = sys:suspend(Pid),
     true = is_pid(spawn_link(fun() -> kill_when_queued(Pid) end)),
     ?assertMatch(
-        {{[], {close, 4500, ~"server crash", _}}, 1},
+        {{[], {close, 4500, ~"test-request", _}}, 1},
         error_logs(fun() ->
             settle(arizona_socket:handle_in(event_frame(null, ~"inc", 51), Socket), Socket)
         end)
@@ -2782,6 +2788,64 @@ failed_nav(Frame, Socket) ->
 
 %% Runs Fun and returns its result, asserting it logged an error on the way: the
 %% crash close must never swallow the reason.
+%% A crash after the mount closes 4500 with the upgrade request's ID as its whole
+%% reason, the ID its log line names in text (flagged for arizona_log_formatter),
+%% and the session's process carries the ID in its logger metadata.
+event_crash_closes_with_the_request_id(Config) when is_list(Config) ->
+    Req = arizona_req_test_adapter:new(#{request_id => ~"abc123"}),
+    {Events, {_Frames, Close}} = with_error_events(fun() ->
+        {reply, _, Socket} = arizona_socket:init(arizona_crashable, #{}, Req, #{}),
+        ?assertMatch(#{request_id := ~"abc123"}, logger:get_process_metadata()),
+        Frame = iolist_to_binary(json:encode([~"crashable", ~"crash", #{}])),
+        settle(arizona_socket:handle_in(Frame, Socket), Socket)
+    end),
+    ?assertMatch({close, 4500, ~"abc123", _}, Close),
+    ?assertMatch([_ | _], request_id_lines(~"abc123", Events)).
+
+%% A mount that fails closes 4501, likewise naming the request.
+mount_failure_closes_with_the_request_id(Config) when is_list(Config) ->
+    Req = arizona_req_test_adapter:new(#{request_id => ~"def456"}),
+    {Events, Close} = with_error_events(fun() ->
+        arizona_socket:init(arizona_crashable, #{crash_on_mount => true}, Req, #{})
+    end),
+    ?assertMatch({close, 4501, ~"def456", _}, Close),
+    ?assertMatch([_ | _], request_id_lines(~"def456", Events)).
+
+%% This process's error events while `Fun` runs, beside its result.
+with_error_events(Fun) ->
+    HandlerId = list_to_atom("socket_suite_" ++ integer_to_list(erlang:unique_integer([positive]))),
+    ok = logger:add_handler(HandlerId, arizona_test_log_handler, #{
+        level => error, config => #{pid => self()}
+    }),
+    try
+        Result = Fun(),
+        {drain_error_events(), Result}
+    after
+        logger:remove_handler(HandlerId)
+    end.
+
+drain_error_events() ->
+    Self = self(),
+    receive
+        {arizona_test_log_handler, #{meta := #{pid := Self}} = Event} ->
+            [Event | drain_error_events()];
+        {arizona_test_log_handler, _Other} ->
+            drain_error_events()
+    after 100 -> []
+    end.
+
+%% The events whose text starts with the request's ID and say so in metadata.
+request_id_lines(Id, Events) ->
+    [
+        E
+     || #{msg := {Format, Args}, meta := #{request_id_in_text := true}} = E <- Events,
+        is_list(Args),
+        binary:match(
+            unicode:characters_to_binary(io_lib:format(Format, Args)),
+            <<"request_id=", Id/binary, " ">>
+        ) =:= {0, byte_size(Id) + 12}
+    ].
+
 logged_error(Fun) ->
     case error_logs(Fun) of
         {Result, N} when N > 0 -> Result;

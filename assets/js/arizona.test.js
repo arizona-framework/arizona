@@ -124,10 +124,12 @@ function setupMockWorker(mod, names = TEST_ATTRS) {
             mockWorkerInstance.onmessage({ data: [1, isReconnect] });
         },
         /** Simulate Worker close message [2, code] -- sets _connected=false */
-        simulateClose(code = 1006) {
+        simulateClose(code = 1006, reason = undefined) {
             open = false;
             navRefs.clear();
-            mockWorkerInstance.onmessage({ data: [2, code] });
+            mockWorkerInstance.onmessage({
+                data: reason === undefined ? [2, code] : [2, code, false, reason],
+            });
         },
         /** Simulate Worker resolved message [0, ops, effects, firstAfterReconnect, azAttrs, ref, shown] */
         simulateMessage(ops, effects, firstAfterReconnect = false, ref = null) {
@@ -6376,14 +6378,20 @@ describe('connection events', () => {
         events.length = 0;
         m.simulateClose(1006);
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
         ]);
         m.simulateOpen(true);
         m.simulateMessage(null, null, false); // the names frame: not mounted yet
         expect(events).toHaveLength(1);
         resync(m);
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
             ['arizona:connected', { reconnect: true }],
         ]);
     });
@@ -6451,15 +6459,24 @@ describe('connection events', () => {
         m.simulateClose(4500); // one that opened and crashed before mounting
         m.simulateClose(1006);
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1001, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 1001, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
         ]);
         m.simulateOpen(true);
         resync(m);
         m.simulateClose(4500); // a new outage after the remount
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1001, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 1001, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
             ['arizona:connected', { reconnect: true }],
-            ['arizona:disconnected', { code: 4500, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 4500, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
         ]);
     });
 
@@ -6476,8 +6493,66 @@ describe('connection events', () => {
         m.simulateOpen(true);
         m.simulateClose(4501); // the reload is already pending: nothing new
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1001, reloadInMs: null, willReconnect: true }],
-            ['arizona:disconnected', { code: 4501, reloadInMs: 7500, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 1001, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
+            [
+                'arizona:disconnected',
+                { code: 4501, reloadInMs: 7500, willReconnect: true, requestId: null },
+            ],
+        ]);
+    });
+
+    it("names a server crash's request (its close reason) on a 4500 and a 4501", async () => {
+        const m = await start();
+        m.simulateOpen();
+        m.simulateClose(4500, 'abc123');
+        expect(events).toEqual([
+            [
+                'arizona:disconnected',
+                { code: 4500, reloadInMs: null, willReconnect: true, requestId: 'abc123' },
+            ],
+        ]);
+        m.restore();
+        mock = null;
+        events.length = 0;
+        const m2 = await start();
+        m2.simulateOpen();
+        m2.simulateClose(4501, 'def456');
+        expect(events).toEqual([
+            [
+                'arizona:disconnected',
+                { code: 4501, reloadInMs: 7500, willReconnect: true, requestId: 'def456' },
+            ],
+        ]);
+    });
+
+    it('reads no request from the reason of any other close', async () => {
+        const m = await start();
+        m.simulateOpen();
+        m.simulateClose(1001, 'going away');
+        expect(events.at(-1)[1].requestId).toBe(null);
+    });
+
+    it("announces a crash's request even inside an outage", async () => {
+        const m = await start();
+        m.simulateOpen();
+        m.simulateClose(1006);
+        expect(events).toHaveLength(1);
+        // A reconnect that opens and crashes before its mount is announced again,
+        // since it names its own request.
+        m.simulateOpen();
+        m.simulateClose(4500, 'abc123');
+        expect(events).toEqual([
+            [
+                'arizona:disconnected',
+                { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
+            [
+                'arizona:disconnected',
+                { code: 4500, reloadInMs: null, willReconnect: true, requestId: 'abc123' },
+            ],
         ]);
     });
 
@@ -6486,7 +6561,10 @@ describe('connection events', () => {
         m.simulateOpen();
         m.simulateClose(4501);
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 4501, reloadInMs: 7500, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 4501, reloadInMs: 7500, willReconnect: true, requestId: null },
+            ],
         ]);
     });
 
@@ -6498,7 +6576,7 @@ describe('connection events', () => {
             m.simulateClose(code);
             expect(events.at(-1)).toEqual([
                 'arizona:disconnected',
-                { code, reloadInMs: null, willReconnect: true },
+                { code, reloadInMs: null, willReconnect: true, requestId: null },
             ]);
             m.restore();
             mock = null;
@@ -6513,7 +6591,10 @@ describe('connection events', () => {
         m.simulateOpen(true); // the worker's reconnect resyncs the SSR page
         resync(m);
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
             ['arizona:connected', { reconnect: false }],
         ]);
     });
@@ -6574,7 +6655,10 @@ describe('connection events', () => {
             m.simulateClose(1006);
             vt.run();
             expect(events).toEqual([
-                ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+                [
+                    'arizona:disconnected',
+                    { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+                ],
             ]);
             m.simulateOpen(true);
             resync(m); // no transition pending: applied at once
@@ -6594,7 +6678,10 @@ describe('connection events', () => {
         resync(m);
         expect(events).toEqual([
             ['arizona:connected', { reconnect: false }],
-            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
             ['arizona:connected', { reconnect: true }],
         ]);
     });
@@ -6623,7 +6710,10 @@ describe('connection events', () => {
         mock = setupMockWorker(mod);
         mock.simulateClose(1006);
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
         ]);
     });
 
