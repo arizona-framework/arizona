@@ -138,7 +138,9 @@ listener_req(Name, Path) ->
         path => Path,
         version => {1, 1},
         headers => [],
-        listener_name => Name
+        listener_name => Name,
+        %% Roadrunner gives every request it parses an ID.
+        request_id => ~"0123456789abcdef"
     }.
 
 %% --------------------------------------------------------------------

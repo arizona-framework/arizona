@@ -300,6 +300,10 @@ recovered from `Req` itself via `arizona_req:adapter/1`.
     Req :: az:request(),
     Opts :: map().
 init(Handler, Bindings, Req, Opts) ->
+    %% The session's ID, in this process's logger metadata before the live process
+    %% starts: it copies the metadata, so its own crash report (the one holding the
+    %% stacktrace) carries the ID too, whatever process the adapter runs this in.
+    ok = logger:update_process_metadata(#{request_id => arizona_req:request_id(Req)}),
     Reconnect = maps:get(reconnect, Opts, false),
     FpsFollow = maps:get(fps_follow, Opts, false),
     OnMount = maps:get(on_mount, Opts, []),

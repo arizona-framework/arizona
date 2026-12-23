@@ -714,7 +714,7 @@ handle_body_error_status(_Config) ->
         Req = arizona_req:new(
             arizona_req_test_adapter,
             #{headers => #{}, body_error => Reason},
-            #{method => ~"POST", path => ~"/mcp"}
+            #{method => ~"POST", path => ~"/mcp", request_id => ~"r1"}
         ),
         {Resp, _Req} = arizona_mcp_handler:handle(Req, #{state => Opts, bindings => #{}}),
         status(Resp)
@@ -851,7 +851,9 @@ handle_peer(Method, Headers, Body, Opts, Peer) ->
         version => {1, 1},
         headers => Headers,
         body => Body,
-        peer => Peer
+        peer => Peer,
+        %% Roadrunner gives every request it parses an ID.
+        request_id => ~"0123456789abcdef"
     }),
     {Resp, _Req} = arizona_mcp_handler:handle(Req, #{state => Opts, bindings => #{}}),
     Resp.

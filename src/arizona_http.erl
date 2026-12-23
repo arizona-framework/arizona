@@ -104,6 +104,10 @@ Runs the full render pipeline for `Handler` against an already-wrapped
     ArzReq :: arizona_req:request(),
     Opts :: arizona_live:route_opts().
 render(Handler, ArzReq, Opts) ->
+    %% The request's ID rides in the logger metadata of the process serving it, so
+    %% every log line of the request carries it, a crash report this module does
+    %% not write included. `update`, so the adapter's own keys stay.
+    ok = logger:update_process_metadata(#{request_id => arizona_req:request_id(ArzReq)}),
     Bindings = maps:get(bindings, Opts, #{}),
     Middlewares = maps:get(middlewares, Opts, []),
     case arizona_middleware:apply_middlewares(Middlewares, ArzReq, Bindings) of
@@ -188,8 +192,12 @@ do_render(H, ArzReq, Bindings, Opts) ->
                     %% arizona catches the render crash here, before roadrunner's
                     %% own crash logger would ever see it, so without this the
                     %% exception is swallowed and the operator gets no record of
-                    %% the 500. Log it, then serve the (dev-gated) error body.
-                    logger:error("~s: ~p~n~p", [Class, Reason, Stacktrace]),
+                    %% the 500. Log it, then serve the (dev-gated) error body. The
+                    %% ID is in the line's text too: a default `logger_formatter`
+                    %% prints no metadata.
+                    logger:error("request_id=~ts ~s: ~p~n~p", [
+                        arizona_req:request_id(ArzReq), Class, Reason, Stacktrace
+                    ]),
                     {ErrorType, ErrorBody} = error_body(Bindings, Class, Reason, Stacktrace, Opts),
                     {error, 500, ErrorType, ErrorBody, ArzReq}
             end;

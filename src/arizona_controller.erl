@@ -163,6 +163,9 @@ for a loop it routes the connection's messages to
     Request :: arizona_req:request(),
     Adapter :: module().
 dispatch(#{middlewares := Middlewares} = Route, ArzReq, Adapter) ->
+    %% A crashing action is not caught here: the adapter answers it, and its crash
+    %% report carries the ID through the process's logger metadata.
+    ok = logger:update_process_metadata(#{request_id => arizona_req:request_id(ArzReq)}),
     case arizona_middleware:apply_middlewares(Middlewares, ArzReq, #{}) of
         {halt, HaltReq} ->
             {Status, Headers} = arizona_req:halt_reply(HaltReq),

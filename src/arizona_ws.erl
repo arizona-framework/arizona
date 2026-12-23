@@ -121,6 +121,11 @@ prepare(QS, Adapter, AdapterState) ->
         error ->
             not_found;
         {ok, H, RouteOpts, ArzReq} ->
+            %% The upgrade's request exists only now (on cowboy this call built it),
+            %% so its ID enters the logger metadata here, before its middlewares run.
+            ok = logger:update_process_metadata(#{
+                request_id => arizona_req:request_id(ArzReq)
+            }),
             IB = maps:get(bindings, RouteOpts, #{}),
             OnMount = maps:get(on_mount, RouteOpts, []),
             OnEvent = maps:get(on_event, RouteOpts, []),

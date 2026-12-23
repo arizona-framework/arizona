@@ -427,12 +427,8 @@ init_per_group(roadrunner, Config) ->
         {live, <<"/reads_request_id">>, arizona_crashable, #{
             middlewares => [
                 fun(Req, B) ->
-                    Status =
-                        case arizona_req:request_id(Req) of
-                            undefined -> ~"id=none";
-                            Id -> <<"id=", Id/binary>>
-                        end,
-                    {cont, Req, B#{status => Status}}
+                    Id = arizona_req:request_id(Req),
+                    {cont, Req, B#{status => <<"id=", Id/binary>>}}
                 end
             ]
         }},

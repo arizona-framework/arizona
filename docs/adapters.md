@@ -39,6 +39,27 @@ is opt-in: `error_page => {arizona_error_page, render}`, and only it reloads the
 fix (a plain-text body runs no script). A page that itself crashes is logged, and the original
 error is served as plain text.
 
+### The request ID
+
+`arizona_req:new/3` takes a `request_id` the adapter generates for each request:
+
+- **Server-generated**, never copied from the client (an `X-Request-Id` header), so a client cannot
+  make its request's log lines read as another's.
+- **1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`**, a token safe unescaped in a log line, a
+  header or a page; `new/3` raises `{bad_request_id, Value}` on anything else. 16
+  lowercase hex characters from `crypto:strong_rand_bytes(8)` is a good choice (roadrunner's own,
+  and what the cowboy adapter mints): 64 random bits is plenty to correlate with a timestamp, and
+  hex reads aloud unambiguously.
+- **Kept across a navigate**: the request an adapter rebuilds in `resolve_route/3` carries the
+  upgrade's ID, so a WebSocket session has one.
+
+Core puts the ID in the logger metadata (`request_id`) of the process it runs in, at its own entry
+points, so the adapter need not, whatever process layout it has. A process the adapter **reuses
+across requests** must replace (not merge) its logger metadata per request, so a request that
+never reaches core (an asset, a 404) does not carry the previous one's ID. The conformance suite
+checks the format, that every request gets its own, and that a client's `x-request-id` is not
+used.
+
 ## The pieces
 
 | An adapter provides | Built on | Contract |

@@ -60,6 +60,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([scheme/1]).
 -export([peer/1]).
 -export([client_scheme/1]).
+-export([client_scheme/2]).
 -export([request_id/1]).
 -export([raw/1]).
 -export([set_raw/2]).
@@ -129,6 +130,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -ignore_xref([redirect/3]).
 -ignore_xref([halted_redirect/1]).
 -ignore_xref([put_resp_header/3]).
+-ignore_xref([client_scheme/2]).
 -ignore_xref([put_resp_cookie/4]).
 -ignore_xref([put_resp_status/2]).
 -ignore_xref([resp_headers/1]).
@@ -180,7 +182,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
     raw := raw(),
     method := method(),
     path := path(),
-    request_id => binary(),
+    request_id := binary(),
     bindings => bindings(),
     params => params(),
     cookies => cookies(),
@@ -330,7 +332,12 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -doc """
 Creates a request backed by `Adapter` wrapping `Raw`.
 
-`Opts` must contain `method` and `path`; any of
+`Opts` must contain `method`, `path` and `request_id`: an ID the server
+generates for each request, never one copied from the client (a header such as
+`X-Request-Id`), so a client cannot make its request's log lines read as
+another's. It is 1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`, a token safe
+unescaped in a log line, a header or a page; any other value raises
+`{bad_request_id, Value}`. Any of
 `bindings | params | cookies | headers | body` may be pre-populated to
 skip their adapter callbacks on first access.
 """.
@@ -340,14 +347,17 @@ skip their adapter callbacks on first access.
     Opts :: #{
         method := method(),
         path := path(),
-        request_id => binary(),
+        request_id := binary(),
         bindings => bindings(),
         params => params(),
         cookies => cookies(),
         headers => headers(),
         body => body()
     }.
-new(Adapter, Raw, #{method := Method, path := Path} = Opts) when is_atom(Adapter) ->
+new(Adapter, Raw, #{method := Method, path := Path, request_id := Id} = Opts) when
+    is_atom(Adapter)
+->
+    ok = check_request_id(Id),
     Base = #{adapter => Adapter, raw => Raw, method => Method, path => Path},
     maps:merge(Base, maps:without([method, path], Opts)).
 
@@ -398,22 +408,30 @@ headers it may have parsed.
     Request :: request().
 client_scheme(Req0) ->
     {Headers, Req} = headers(Req0),
-    case scheme(Req) of
-        https -> {https, Req};
-        http -> {forwarded_scheme(Headers), Req}
-    end.
+    {client_scheme(scheme(Req), Headers), Req}.
 
 -doc """
-Returns the adapter-supplied request ID (e.g. roadrunner's 16-char
-hex correlation token), or `undefined` if the adapter doesn't
-populate one.
-
-Useful for live-view handlers and crash-report glue that need to
-correlate Arizona-side events with the adapter's access logs.
+`client_scheme/1`'s rule on a connection scheme and the request's (lowercased-name)
+headers, for an adapter reading the client scheme off a request it never wrapped (a
+response it only transforms), so building an `arizona_req` -- and its ID -- is not
+needed for that.
 """.
--spec request_id(request()) -> binary() | undefined.
-request_id(#{request_id := Id}) -> Id;
-request_id(_Req) -> undefined.
+-spec client_scheme(Scheme, Headers) -> scheme() when
+    Scheme :: scheme(),
+    Headers :: headers().
+client_scheme(https, _Headers) -> https;
+client_scheme(http, Headers) -> forwarded_scheme(Headers).
+
+-doc """
+Returns the request's ID, which its adapter generated for this request (e.g.
+roadrunner's 16-char hex correlation token).
+
+Arizona puts it in the logger metadata of every process serving the request (as
+`request_id`, which a formatter can print) and in the text of the line logging a
+page crash.
+""".
+-spec request_id(request()) -> binary().
+request_id(#{request_id := Id}) -> Id.
 
 -doc "Returns the raw, transport-native request value the adapter wraps.".
 -spec raw(request()) -> raw().
@@ -861,6 +879,19 @@ flush(Req) ->
             %% response may have given the browser since.
             flush_lines(maps:remove(session_dirty, Req))
     end.
+
+%% Bounded and plain so it is safe in a log line, a header and HTML without
+%% escaping.
+check_request_id(Id) when is_binary(Id), byte_size(Id) >= 1, byte_size(Id) =< 64 ->
+    case is_base64url(Id) of
+        true -> ok;
+        false -> bad_request_id(Id)
+    end;
+check_request_id(Id) ->
+    bad_request_id(Id).
+
+bad_request_id(Id) ->
+    erlang:error({bad_request_id, Id}, none, [{error_info, #{module => ?MODULE}}]).
 
 flush_lines(Req) ->
     [
@@ -1400,6 +1431,15 @@ Formats `arizona_req` runtime errors into a human-readable message. Picked up by
     Reason :: term(),
     Stacktrace :: [tuple()],
     ErrorInfo :: #{general := iolist()}.
+format_error({bad_request_id, Value}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the adapter gave the request the ID ~0tp. A request ID is 1 to 64 bytes of "
+            "A-Z, a-z, 0-9, `_` and `-`, generated by the server for each request, never "
+            "copied from the client.",
+            [Value]
+        )
+    };
 format_error({session_unread, Reason}, _ST) ->
     #{
         general => io_lib:format(

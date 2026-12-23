@@ -372,7 +372,9 @@ error_page_custom_target_type(Config) when is_list(Config) ->
         persistent_term:erase(arizona_reload_url)
     end.
 
-%% The crash is logged (arizona catches it before roadrunner's crash logger).
+%% The crash is logged (arizona catches it before roadrunner's crash logger), the
+%% request's ID in the line's text (a default formatter prints no metadata) and in
+%% the process's logger metadata.
 error_page_logs_the_crash(Config) when is_list(Config) ->
     persistent_term:erase(arizona_reload_url),
     HandlerId = arizona_http_suite_log_capture,
@@ -381,11 +383,14 @@ error_page_logs_the_crash(Config) when is_list(Config) ->
         config => #{pid => self()}
     }),
     try
-        Req = arizona_req_test_adapter:new(#{}),
+        Req = arizona_req_test_adapter:new(#{request_id => ~"abc123"}),
         {error, 500, _ContentType, _Body, _} = arizona_http:render(
             arizona_crashable, Req, crash_opts()
         ),
-        ?assert(received_crash_log(1000))
+        #{msg := {Format, Args}, meta := Meta} = received_crash_log(1000),
+        ?assertMatch(#{request_id := ~"abc123"}, Meta),
+        Text = unicode:characters_to_binary(io_lib:format(Format, Args)),
+        ?assertMatch({match, _}, re:run(Text, ~"^request_id=abc123 "))
     after
         logger:remove_handler(HandlerId)
     end.
@@ -393,13 +398,13 @@ error_page_logs_the_crash(Config) when is_list(Config) ->
 %% Drain forwarded log events until one carries the crash reason, else time out.
 received_crash_log(Timeout) ->
     receive
-        {arizona_test_log_handler, #{msg := {_, Args}}} when is_list(Args) ->
+        {arizona_test_log_handler, #{msg := {_, Args}} = Event} when is_list(Args) ->
             case lists:member(crash_on_mount, Args) of
-                true -> true;
+                true -> Event;
                 false -> received_crash_log(Timeout)
             end;
         {arizona_test_log_handler, _} ->
             received_crash_log(Timeout)
     after Timeout ->
-        false
+        ct:fail(no_crash_log)
     end.
