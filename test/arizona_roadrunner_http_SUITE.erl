@@ -495,8 +495,11 @@ stopped_reload_listener_clears_the_reload_url(Config) when is_list(Config) ->
         routes => [{reload, ~"/listener-reload", #{}}],
         transport_opts => [{port, arizona_test_port:pick()}]
     }),
-    ?assertEqual(~"/listener-reload", persistent_term:get(arizona_reload_url, undefined)),
-    ok = arizona_roadrunner_server:stop(Listener),
+    try
+        ?assertEqual(~"/listener-reload", persistent_term:get(arizona_reload_url, undefined))
+    after
+        ok = arizona_roadrunner_server:stop(Listener)
+    end,
     ?assertEqual(undefined, persistent_term:get(arizona_reload_url, undefined)).
 
 %% A controller only ever sees the server-neutral disconnect, so it ends a loop

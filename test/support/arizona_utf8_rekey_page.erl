@@ -4,8 +4,8 @@
 -export([render/1]).
 
 %% Fixture: a page whose `?stateful` child (arizona_utf8_rekey_child) rewrites its
-%% restricted `id` in mount/1, so a suite can compare the error the dev-mode render
-%% raises with the production one.
+%% restricted `id` in mount/1, so a suite can compare the error the checked render
+%% raises with the unchecked one.
 
 -spec mount(az:bindings()) -> az:mount_ret().
 mount(_Bindings) ->

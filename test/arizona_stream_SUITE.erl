@@ -2325,7 +2325,7 @@ stream_duplicate_key_insert(Config) when is_list(Config) ->
         arizona_stream:insert(S0, #{id => 1, text => <<"B">>}, 0)
     ),
     %% The raise carries the error_info annotation and routes through
-    %% format_error/2 for a human-readable dev-page message.
+    %% format_error/2 for a human-readable crash report message.
     {Reason, Stack} =
         try arizona_stream:insert(S0, #{id => 1, text => <<"B">>}) of
             _ -> ct:fail(expected_duplicate_key_error)
@@ -3905,7 +3905,7 @@ repro_to_list_crash_matches_production_stack(Config) when is_list(Config) ->
         #{module => arizona_stream},
         proplists:get_value(error_info, Info)
     ),
-    %% format_error/2 returns the human-readable sentence the dev page
+    %% format_error/2 returns the human-readable sentence the crash report
     %% will surface via erl_error:format_exception/3.
     #{general := Msg} = arizona_stream:format_error(Reason, Stack),
     Bin = unicode:characters_to_binary(Msg),

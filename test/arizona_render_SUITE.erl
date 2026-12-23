@@ -2581,7 +2581,7 @@ error_page_format_reason_unwraps_loc(Config) when is_list(Config) ->
     ?assertMatch({match, _}, re:run(Result, <<"bad argument">>)),
     ?assertMatch({match, _}, re:run(Result, <<"handler_mod:10">>)).
 
-%% --- format_error/2 sentence surfaces in the dev page ---
+%% --- format_error/2 sentence surfaces in the crash report ---
 
 error_page_title_is_user_frame_location(Config) when is_list(Config) ->
     %% Title surfaces the user's nearest call site -- the first stack

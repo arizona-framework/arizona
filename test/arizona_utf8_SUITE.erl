@@ -5,8 +5,9 @@
 %% holds, and checking each one on the render path was measured too expensive.
 %% The contract is enforced where it costs nothing: a compile-time warning for the
 %% usual source (a non-ASCII `<<"...">>` that is not a folded template static), a
-%% named `non_utf8_render` where a JSON encoder already refused the bytes, and in
-%% dev mode a once-per-response check that locates the template line.
+%% named `non_utf8_render` where a JSON encoder already refused the bytes, and on a
+%% listener serving a reload route a once-per-response check that locates the
+%% template line.
 
 -define(RELOAD_URL, ~"/arizona/reload").
 
@@ -24,17 +25,17 @@
 -export([format_error_names_the_byte_and_the_fix/1]).
 -export([to_bin_matches_the_classify_first_reference/1]).
 -export([escape_classifies_a_value_once/1]).
--export([prod_http_serves_bytes_unchecked/1]).
--export([dev_http_locates_every_shape/1]).
+-export([unchecked_http_serves_bytes_as_they_are/1]).
+-export([reload_http_locates_every_shape/1]).
 -export([reload_http_serves_the_located_crash_report/1]).
 -export([reload_http_passes_valid_utf8/1]).
--export([dev_http_mounts_once/1]).
--export([dev_render_matches_prod_bytes/1]).
+-export([reload_http_mounts_once/1]).
+-export([checked_render_matches_unchecked_bytes/1]).
 -export([effect_command_names_non_utf8/1]).
--export([dev_child_restricted_key_error_matches_prod/1]).
+-export([checked_child_restricted_key_error_matches_unchecked/1]).
 -export([connect_frame_failure_log_names_the_view/1]).
 -export([socket_frame_failure_is_named/1]).
--export([dev_socket_frame_failure_is_located/1]).
+-export([reload_socket_frame_failure_is_located/1]).
 
 all() ->
     [{group, contract}, {group, global}].
@@ -54,22 +55,22 @@ groups() ->
             format_error_names_the_byte_and_the_fix,
             to_bin_matches_the_classify_first_reference,
             effect_command_names_non_utf8,
-            dev_child_restricted_key_error_matches_prod
+            checked_child_restricted_key_error_matches_unchecked
         ]},
-        %% Sequential: these toggle the dev signal (the `arizona_reload_url`
+        %% Sequential: these toggle the reload signal (the `arizona_reload_url`
         %% persistent_term), set a global call-count trace pattern, or add a
         %% logger handler.
         {global, [], [
             escape_classifies_a_value_once,
-            prod_http_serves_bytes_unchecked,
-            dev_http_locates_every_shape,
+            unchecked_http_serves_bytes_as_they_are,
+            reload_http_locates_every_shape,
             reload_http_serves_the_located_crash_report,
             reload_http_passes_valid_utf8,
-            dev_http_mounts_once,
-            dev_render_matches_prod_bytes,
+            reload_http_mounts_once,
+            checked_render_matches_unchecked_bytes,
             socket_frame_failure_is_named,
             connect_frame_failure_log_names_the_view,
-            dev_socket_frame_failure_is_located
+            reload_socket_frame_failure_is_located
         ]}
     ].
 
@@ -368,11 +369,12 @@ escape_classifies_a_value_once(Config) when is_list(Config) ->
     end.
 
 %% --------------------------------------------------------------------
-%% Dev boundary check (HTTP)
+%% The reloader's boundary check (HTTP)
 %% --------------------------------------------------------------------
 
-%% Production runs none of the check: the bytes are served as they are.
-prod_http_serves_bytes_unchecked(Config) when is_list(Config) ->
+%% A listener serving no reload route runs none of the check: the bytes are served
+%% as they are.
+unchecked_http_serves_bytes_as_they_are(Config) when is_list(Config) ->
     persistent_term:erase(arizona_reload_url),
     Req = arizona_req_test_adapter:new(#{}),
     {ok, 200, _Type, Page, _} = arizona_http:render(?VIEW, Req, #{
@@ -380,8 +382,8 @@ prod_http_serves_bytes_unchecked(Config) when is_list(Config) ->
     }),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Page), latin1())).
 
-dev_http_locates_every_shape(Config) when is_list(Config) ->
-    with_dev(fun() ->
+reload_http_locates_every_shape(Config) when is_list(Config) ->
+    with_reload_url(fun() ->
         [
             ?assertEqual(
                 {Key, {arizona_loc, {?VIEW, line_of(Needle)}, {non_utf8_render, 16#E9, 3}}},
@@ -412,14 +414,14 @@ dev_http_locates_every_shape(Config) when is_list(Config) ->
         )
     end).
 
-%% The dev check renders the page once, values checked as they render, so a
-%% failing page's mount/1 and its stateful child's run exactly once, as in
-%% production -- a re-render to locate the bytes would run their side effects
+%% The checked render renders the page once, values checked as they render, so a
+%% failing page's mount/1 and its stateful child's run exactly once, as in an
+%% unchecked render -- a re-render to locate the bytes would run their side effects
 %% twice.
-dev_http_mounts_once(Config) when is_list(Config) ->
+reload_http_mounts_once(Config) when is_list(Config) ->
     Page = {mounted, arizona_utf8_mount_page},
     Child = {mounted, arizona_utf8_mount_child},
-    with_dev(fun() ->
+    with_reload_url(fun() ->
         [
             begin
                 Req = arizona_req_test_adapter:new(#{}),
@@ -441,7 +443,7 @@ dev_http_mounts_once(Config) when is_list(Config) ->
 
 %% Checking the values changes nothing they render to: the stand-in for a stateful
 %% child still mounts it and marks it a view boundary.
-dev_render_matches_prod_bytes(Config) when is_list(Config) ->
+checked_render_matches_unchecked_bytes(Config) when is_list(Config) ->
     [
         ?assertEqual(
             {Mod, iolist_to_binary(element(2, arizona_render:render_view(Mod, Opts)))},
@@ -460,7 +462,7 @@ dev_render_matches_prod_bytes(Config) when is_list(Config) ->
     ).
 
 reload_http_serves_the_located_crash_report(Config) when is_list(Config) ->
-    with_dev(fun() ->
+    with_reload_url(fun() ->
         Req = arizona_req_test_adapter:new(#{}),
         {error, 500, _Type, Body, _} = arizona_http:render(?VIEW, Req, #{
             bindings => #{content => latin1()},
@@ -473,7 +475,7 @@ reload_http_serves_the_located_crash_report(Config) when is_list(Config) ->
     end).
 
 reload_http_passes_valid_utf8(Config) when is_list(Config) ->
-    with_dev(fun() ->
+    with_reload_url(fun() ->
         Req = arizona_req_test_adapter:new(#{}),
         {ok, 200, _Type, Page, _} = arizona_http:render(?VIEW, Req, #{reload_url => ?RELOAD_URL}),
         ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Page), ~"日本"))
@@ -492,9 +494,10 @@ socket_frame_failure_is_named(Config) when is_list(Config) ->
      || Key <- [~"content", ~"effect", ~"live"]
     ].
 
-%% In dev mode the live views are rendered again to name the template line.
-dev_socket_frame_failure_is_located(Config) when is_list(Config) ->
-    with_dev(fun() ->
+%% With the reload signal set the live views are rendered again to name the
+%% template line.
+reload_socket_frame_failure_is_located(Config) when is_list(Config) ->
+    with_reload_url(fun() ->
         [
             ?assertEqual(
                 {Key, {arizona_loc, {?VIEW, line_of(Needle)}, {non_utf8_render, 16#E9, 3}}},
@@ -515,7 +518,7 @@ dev_socket_frame_failure_is_located(Config) when is_list(Config) ->
     end).
 
 %% A reconnect's connect frame is encoded inside init/4, before the socket holds a
-%% live pid to locate the line from; the production log still names the view.
+%% live pid to locate the line from; the log still names the view.
 connect_frame_failure_log_names_the_view(Config) when is_list(Config) ->
     persistent_term:erase(arizona_reload_url),
     HandlerId = arizona_utf8_suite_init_log,
@@ -559,18 +562,20 @@ effect_command_names_non_utf8(Config) when is_list(Config) ->
         end)
     ).
 
-%% The dev render stands in for a stateful child's handler; a child that rewrites
-%% its restricted `id` must fail exactly as it does in production, naming the child.
-dev_child_restricted_key_error_matches_prod(Config) when is_list(Config) ->
+%% The checked render stands in for a stateful child's handler; a child that rewrites
+%% its restricted `id` must fail exactly as it does unchecked, naming the child.
+checked_child_restricted_key_error_matches_unchecked(Config) when is_list(Config) ->
     Page = arizona_utf8_rekey_page,
-    Prod = caught(fun() -> arizona_render:render_view(Page, #{}) end),
-    Dev = caught(fun() -> arizona_utf8:render_view(Page, #{}) end),
-    ?assertMatch({{arizona_loc, {Page, _}, restricted_key_modified}, _}, Prod),
-    ?assertEqual(element(1, Prod), element(1, Dev)),
-    [ProdTop | _] = element(2, Prod),
-    [DevTop | _] = element(2, Dev),
-    ?assertMatch({arizona_eval, _, [id, arizona_utf8_rekey_child, mount], _}, ProdTop),
-    ?assertEqual(ProdTop, DevTop).
+    Unchecked = caught(fun() -> arizona_render:render_view(Page, #{}) end),
+    Checked = caught(fun() -> arizona_utf8:render_view(Page, #{}) end),
+    ?assertMatch({{arizona_loc, {Page, _}, restricted_key_modified}, _}, Unchecked),
+    ?assertEqual(element(1, Unchecked), element(1, Checked)),
+    [UncheckedTop | _] = element(2, Unchecked),
+    [CheckedTop | _] = element(2, Checked),
+    ?assertMatch(
+        {arizona_eval, _, [id, arizona_utf8_rekey_child, mount], _}, UncheckedTop
+    ),
+    ?assertEqual(UncheckedTop, CheckedTop).
 
 %% --------------------------------------------------------------------
 %% Helpers
@@ -687,9 +692,9 @@ drain_mounts() ->
     after 0 -> []
     end.
 
-%% The node-wide dev signal still drives the socket's located log
+%% The node-wide reload signal still drives the socket's located log
 %% (arizona_utf8:locate_live/3); an HTTP render reads its route's own `reload_url`.
-with_dev(Fun) ->
+with_reload_url(Fun) ->
     persistent_term:put(arizona_reload_url, ?RELOAD_URL),
     try
         Fun()

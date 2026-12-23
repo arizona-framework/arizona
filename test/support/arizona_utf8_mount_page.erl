@@ -5,7 +5,7 @@
 
 %% Fixture: a page and its `?stateful` child (arizona_utf8_mount_child) that each
 %% report their `mount/1` to the `notify` pid, so a suite can count the mounts the
-%% dev-mode UTF-8 check costs a failing page. `text` feeds the page's slot and
+%% reloader's UTF-8 check costs a failing page. `text` feeds the page's slot and
 %% `child_text` the child's.
 
 -spec mount(az:bindings()) -> az:mount_ret().

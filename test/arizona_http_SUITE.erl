@@ -187,15 +187,15 @@ render_puts_the_names_in_the_body(Config) when is_list(Config) ->
 reload_render_puts_the_names_in_the_body(Config) when is_list(Config) ->
     ok = assert_names_in_body(#{reload_url => ?RELOAD_URL}).
 
-assert_names_in_body(Dev) ->
+assert_names_in_body(Opts) ->
     Req = arizona_req_test_adapter:new(#{}),
     Script = ~"<script type=\"application/json\" id=\"arizona-attrs\">[\"az-click\"]</script>",
-    {ok, 200, _, Decoys, _} = arizona_http:render(arizona_counter, Req, Dev#{
+    {ok, 200, _, Decoys, _} = arizona_http:render(arizona_counter, Req, Opts#{
         layouts => [{arizona_doc_tail_layout, decoys}]
     }),
     InLayout = <<"</div>", Script/binary, "</body></html>">>,
     ?assertEqual(InLayout, suffix(Decoys, byte_size(InLayout))),
-    {ok, 200, _, Own, _} = arizona_http:render(arizona_doc_tail_page, Req, Dev),
+    {ok, 200, _, Own, _} = arizona_http:render(arizona_doc_tail_page, Req, Opts),
     InPage = <<"</button>", Script/binary, "</body></html>">>,
     ?assertEqual(InPage, suffix(Own, byte_size(InPage))),
     [
@@ -336,7 +336,7 @@ listener_template_is_handed_the_crash(Config) when is_list(Config) ->
     Bindings = #{crash_on_mount => true, mine => 1, request_id => ~"spoofed"},
     {~"text/plain; charset=utf-8", ~"captured", _} =
         render_crash(arizona_crashable, Template#{bindings => Bindings}),
-    Prod = erase(arizona_capture_error_template),
+    Handed = erase(arizona_capture_error_template),
     ?assertMatch(
         #{
             mine := 1,
@@ -349,10 +349,10 @@ listener_template_is_handed_the_crash(Config) when is_list(Config) ->
                 backend := arizona_html
             }
         },
-        Prod
+        Handed
     ),
-    ?assertNot(is_map_key(reload_url, maps:get(error_info, Prod))),
-    ?assertNot(is_map_key(dev, maps:get(error_info, Prod))),
+    ?assertNot(is_map_key(reload_url, maps:get(error_info, Handed))),
+    ?assertNot(is_map_key(dev, maps:get(error_info, Handed))),
     {_, _, _} = render_crash(arizona_crashable, reload(Template#{bindings => Bindings})),
     ?assertMatch(
         #{error_info := #{reload_url := ?RELOAD_URL, reason := crash_on_mount}},
@@ -448,8 +448,8 @@ backend_without_the_callback_answers_plain_text(Config) when is_list(Config) ->
     ).
 
 %% The reloader's features are per listener: the node-wide reload signal another
-%% listener set gives this one no checked render, and its crash report no reload
-%% script.
+%% listener set gives this one no checked render, no crash with no template, and
+%% no reload script in its crash report.
 reloader_is_per_listener(Config) when is_list(Config) ->
     persistent_term:put(arizona_reload_url, ?RELOAD_URL),
     try
@@ -457,6 +457,8 @@ reloader_is_per_listener(Config) when is_list(Config) ->
             bindings => #{content => <<"caf", 16#E9>>}
         }),
         ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Page), <<"caf", 16#E9>>)),
+        {Type, Plain, _} = render_crash(arizona_crashable, crash_opts()),
+        ?assertEqual(?PLAIN, {Type, Plain}),
         {_, Report, _} = render_crash(arizona_crashable, report(crash_opts())),
         ?assertNotEqual(nomatch, binary:match(Report, ~"crash_on_mount")),
         ?assertEqual(nomatch, binary:match(Report, ~"EventSource"))
