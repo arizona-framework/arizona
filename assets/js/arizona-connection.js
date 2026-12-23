@@ -20,6 +20,7 @@ import {
     noteEmbeddedAttrs,
     proven,
     unbindDocuments,
+    whenParsed,
 } from './arizona-events.js';
 import { destroyAllHooks, mountHooks, notifyUpdated } from './arizona-hooks.js';
 import { setHost } from './arizona-host.js';
@@ -2030,6 +2031,8 @@ export function connect(endpoint, params = {}) {
     // click or an HTTP-form submit in between must find its proof.
     bindDocumentEvents(document, signal);
     noteEmbeddedAttrs(signal);
+    // Needs no socket, and later it would undo what the user picked meanwhile.
+    whenParsed(() => applyChoosers(document), signal);
 
     // Take over scroll restoration so the browser doesn't scroll to a stale
     // position before OP_REPLACE swaps in the new content. See the block
@@ -2229,6 +2232,14 @@ export function connect(endpoint, params = {}) {
     /** @type {Function|null} */
     let _onmessageHook = null;
 
+    // The page's hooks were mounted, the layout's included, which no frame renders.
+    // Per connect(): disconnect() destroys every hook.
+    let hooksMounted = false;
+    const mountPageHooks = () => {
+        hooksMounted = true;
+        for (const doc of allDocs()) mountHooks(doc);
+    };
+
     // Spawn the Worker, wire its message handler, and open the socket. Extracted
     // so a bfcache restore (`pageshow`) can re-establish the connection that
     // `pagehide` tore down. `reconnect` flags that spawn: the restored page's
@@ -2348,6 +2359,11 @@ export function connect(endpoint, params = {}) {
                             if (msg[1]) applyOps(msg[1], !!msg[3]);
                             // Before the frame's effects, which may fetch again.
                             if (held) rehomeHeld(held);
+                            // The first socket to open was a reconnect. Not at its
+                            // open: the resync would remount the view's hooks at once.
+                            if (mounted && !hooksMounted) {
+                                mountPageHooks();
+                            }
                             // Identity-checked: an OP_REPLACE in this frame consumed it.
                             if (patchReply && _pendingScroll === armedScroll) {
                                 if (msg[1]?.length) applyScroll(armedScroll);
@@ -2409,8 +2425,7 @@ export function connect(endpoint, params = {}) {
                     document.documentElement.classList.add('az-connected');
                     document.documentElement.classList.remove('az-disconnected');
                     if (!msg[1]) {
-                        mountHooks(document);
-                        applyChoosers(document);
+                        mountPageHooks();
                     }
                     break;
                 }

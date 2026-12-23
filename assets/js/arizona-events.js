@@ -353,19 +353,25 @@ function embeddedAttrs() {
 }
 
 /**
- * Note the names the page embeds, once the document is parsed. A classic script or
- * an early module may call `connect`/`start` before the parser reaches the embed,
- * which comes after the page, and the last match then is one the page content
- * holds: a read then would prove its names for good, since proofs only add.
+ * Run `fn` once the document is parsed: a classic script or an early module may call
+ * `connect`/`start` before the parser is done.
+ * @param {() => void} fn
+ * @param {AbortSignal} signal
+ */
+export function whenParsed(fn, signal) {
+    if (document.readyState === 'loading')
+        document.addEventListener('DOMContentLoaded', fn, { once: true, signal });
+    else fn();
+}
+
+/**
+ * Note the names the page embeds, once the document is parsed. The embed comes after
+ * the page, so before that the last match is one the page content holds: a read then
+ * would prove its names for good, since proofs only add.
  * @param {AbortSignal} signal
  */
 export function noteEmbeddedAttrs(signal) {
-    if (document.readyState === 'loading')
-        document.addEventListener('DOMContentLoaded', () => noteAzAttrs(embeddedAttrs()), {
-            once: true,
-            signal,
-        });
-    else noteAzAttrs(embeddedAttrs());
+    whenParsed(() => noteAzAttrs(embeddedAttrs()), signal);
 }
 
 /**
