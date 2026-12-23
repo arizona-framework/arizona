@@ -50,7 +50,10 @@ test('a page whose worker cannot read a frame reconnects and stays usable', asyn
     await expect
         .poll(() => page.evaluate(() => /** @type {any} */ (window).__azConnEvents.slice(-2)))
         .toEqual([
-            ['arizona:disconnected', { code: 4500, reloadInMs: null, willReconnect: true }],
+            [
+                'arizona:disconnected',
+                { code: 4500, reloadInMs: null, willReconnect: true, requestId: null },
+            ],
             ['arizona:connected', { reconnect: expect.any(Boolean) }],
         ]);
     await expect(page.locator('#status')).toHaveText('Connected');

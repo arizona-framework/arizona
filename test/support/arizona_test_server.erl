@@ -544,6 +544,7 @@ routes() ->
         %% JSON view -- no layouts (JSON has no HTTP page); the first
         %% frame is mount_and_render over the WebSocket.
         {live, <<"/json/counter">>, arizona_json_counter_demo, #{}},
+        {live, <<"/json/crash">>, arizona_json_crashable, #{}},
         {live, <<"/json/list">>, arizona_json_list, #{
             bindings => #{
                 items => [

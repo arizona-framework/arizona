@@ -638,10 +638,10 @@ do_handle_info({'EXIT', Pid, {shutdown, _}}, #socket{pid = Pid} = Socket) ->
     %% (matched above) opts into the reconnect path.
     {close, 1000, <<>>, Socket};
 do_handle_info({'EXIT', Pid, Reason}, #socket{pid = Pid, mount_failed = true} = Socket) ->
-    logger:error("Live process ~p crashed while mounting: ~p", [Pid, Reason]),
+    ok = log_error(Socket, "Live process ~p crashed while mounting: ~p", [Pid, Reason]),
     close_mount_failed(Socket);
 do_handle_info({'EXIT', Pid, Reason}, #socket{pid = Pid} = Socket) ->
-    logger:error("Live process ~p crashed: ~p", [Pid, Reason]),
+    ok = log_error(Socket, "Live process ~p crashed: ~p", [Pid, Reason]),
     close_crash(Socket);
 do_handle_info(_Info, Socket) ->
     {ok, Socket}.
@@ -663,20 +663,34 @@ safe_init(Handler, Socket, Fun) ->
         error:{non_utf8_render, _, _} = Reason:Stacktrace ->
             %% The connect frame failed to encode. No live pid is on the socket
             %% yet to locate the line from, so the log names the view instead.
-            logger:error("error in ~p: ~p~n~ts", [
+            ok = log_error(Socket, "error in ~p: ~p~n~ts", [
                 Handler, Reason, erl_error:format_exception(error, Reason, Stacktrace)
             ]),
             close_mount_failed(Socket);
         Class:Reason:Stacktrace ->
-            logger:error("~s in ~p:~p~n~p", [Class, Handler, Reason, Stacktrace]),
+            ok = log_error(Socket, "~s in ~p:~p~n~p", [Class, Handler, Reason, Stacktrace]),
             close_mount_failed(Socket)
     end.
 
-close_crash(Socket) ->
-    {close, ?CLOSE_CRASH, ~"server crash", Socket}.
+%% A crash close's reason is the upgrade request's ID, the same one its log line
+%% names (log_error/3), so the page can show the user what to quote. Nothing else
+%% rides on it: the code says what happened, and the crash stays in the log.
+close_crash(#socket{req = Req} = Socket) ->
+    {close, ?CLOSE_CRASH, arizona_req:request_id(Req), Socket}.
 
-close_mount_failed(Socket) ->
-    {close, ?CLOSE_MOUNT_FAILED, ~"mount failed", Socket}.
+close_mount_failed(#socket{req = Req} = Socket) ->
+    {close, ?CLOSE_MOUNT_FAILED, arizona_req:request_id(Req), Socket}.
+
+%% The ID is in the line's text, since a default `logger_formatter` prints no
+%% metadata, and the event says so (`request_id_in_text`) so
+%% `arizona_log_formatter` prints it once. The metadata set at init/4 covers the
+%% live process's own crash report.
+log_error(#socket{req = Req}, Format, Args) ->
+    logger:error(
+        "request_id=~ts " ++ Format, [arizona_req:request_id(Req) | Args], #{
+            request_id_in_text => true
+        }
+    ).
 
 %% The catch body of handle_in/2 and handle_info/2. The transport has no catch
 %% of its own, so a raise there -- a handler crash, or a frame that cannot be
@@ -714,13 +728,13 @@ crash_close(Class, Reason, Stacktrace, Socket) ->
 %% not the template line: the frame has left the values behind. In dev mode
 %% arizona_utf8:locate_live/3 renders the live views again to find it; either way
 %% the log carries the formatted reason, which names the fix.
-log_crash(error, {non_utf8_render, _, _} = Reason0, Stacktrace0, #socket{pid = Pid}) ->
+log_crash(error, {non_utf8_render, _, _} = Reason0, Stacktrace0, #socket{pid = Pid} = Socket) ->
     {Reason, Stacktrace} = arizona_utf8:locate_live(Reason0, Stacktrace0, Pid),
-    logger:error("error: ~p~n~ts", [
+    log_error(Socket, "error: ~p~n~ts", [
         Reason, erl_error:format_exception(error, Reason, Stacktrace)
     ]);
-log_crash(Class, Reason, Stacktrace, _Socket) ->
-    logger:error("~s: ~p~n~p", [Class, Reason, Stacktrace]).
+log_crash(Class, Reason, Stacktrace, Socket) ->
+    log_error(Socket, "~s: ~p~n~p", [Class, Reason, Stacktrace]).
 
 live_call_failed(exit, {_, {gen_server, call, [Pid | _]}}, #socket{pid = Pid}) when is_pid(Pid) ->
     not is_process_alive(Pid);

@@ -85,7 +85,7 @@ function installWebSocketStub() {
         send(data) {
             this.sent.push(data);
         }
-        close(code = 1000) {
+        close(code = 1000, reason = '') {
             // A dead peer never answers the close handshake: the browser keeps the
             // socket CLOSING and fires `close` only once it gives up (20-60s).
             if (MockWS.deadPeer) {
@@ -93,7 +93,7 @@ function installWebSocketStub() {
                 return;
             }
             this.readyState = 3;
-            if (this.onclose) this.onclose({ code });
+            if (this.onclose) this.onclose({ code, reason });
         }
         /** The browser gives up on a dead peer's close handshake. */
         giveUp(code = 1006) {
@@ -478,6 +478,14 @@ describe('arizona-worker', () => {
             ws.latest().close(1006);
         }
         expect(capped).toEqual([false, false, false, true, true]);
+    });
+
+    it("forwards a crash's close reason, the request's ID, after its code", () => {
+        slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
+        ws.latest().simulateOpen();
+        slf.posted.length = 0;
+        ws.latest().close(4500, 'abc123');
+        expect(slf.posted).toEqual([[2, 4500, false, 'abc123']]);
     });
 
     it('a crash (4500) reports its code alone and dials the page on screen', () => {

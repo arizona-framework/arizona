@@ -449,10 +449,11 @@ function dispatchConnection(type, detail) {
  * @param {number|null} code the close code, `null` when no socket ever opened
  * @param {number|null} reloadInMs the delay of the page reload this scheduled
  * @param {boolean} willReconnect the page will come back by itself
+ * @param {string|null} requestId a server crash's request ID (its close reason)
  */
-function announceDisconnected(code, reloadInMs, willReconnect) {
+function announceDisconnected(code, reloadInMs, willReconnect, requestId) {
     _willReconnect = willReconnect;
-    dispatchConnection('arizona:disconnected', { code, reloadInMs, willReconnect });
+    dispatchConnection('arizona:disconnected', { code, reloadInMs, willReconnect, requestId });
 }
 
 /** Announce a mounted view, unless the socket closed after `closes` was read. */
@@ -2406,7 +2407,7 @@ export function connect(endpoint, params = {}) {
         document.documentElement.classList.remove('az-connected');
         // Nothing will carry the pending navigation.
         if (!pageLoading()) loadPendingNav();
-        announceDisconnected(null, null, false);
+        announceDisconnected(null, null, false, null);
     };
 
     // Spawn the Worker, wire its message handler, and open the socket. Extracted
@@ -2621,8 +2622,16 @@ export function connect(endpoint, params = {}) {
                     break;
                 }
                 case 2: {
-                    // [2, closeCode, unreadable?]
+                    // [2, closeCode, unreadable?, reason?]
                     const code = msg[1];
+                    // A server crash's close reason is the request's ID, what its log
+                    // line names; any other close carries none worth reading.
+                    const requestId =
+                        (code === WS_CLOSE_CRASH || code === WS_CLOSE_MOUNT_FAILED) &&
+                        typeof msg[3] === 'string' &&
+                        msg[3] !== ''
+                            ? msg[3]
+                            : null;
                     // An attempt that never opened (the socket was not up).
                     const failedAttempt = !_connected;
                     _closeCount++;
@@ -2686,12 +2695,17 @@ export function connect(endpoint, params = {}) {
                     // each report a close too -- and again when this close scheduled a
                     // reload, the app's cue to save state, or changed whether the page
                     // comes back by itself. A 1000 with no outage announces nothing.
+                    // A crash names its request (`requestId`) and is announced even
+                    // mid-outage, so every crash reaches the page with its ID: each
+                    // socket reports at most one close, and each upgrade has its own.
                     if (
                         _outage
-                            ? reloadInMs !== null || willReconnect !== _willReconnect
+                            ? reloadInMs !== null ||
+                              willReconnect !== _willReconnect ||
+                              requestId !== null
                             : code !== WS_CLOSE_NORMAL
                     ) {
-                        announceDisconnected(code, reloadInMs, willReconnect);
+                        announceDisconnected(code, reloadInMs, willReconnect, requestId);
                     }
                     break;
                 }

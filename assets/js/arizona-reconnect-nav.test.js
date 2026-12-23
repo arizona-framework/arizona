@@ -2551,7 +2551,7 @@ describe('a refused reconnect (4502)', () => {
             );
         });
         afterEach(() => off.abort());
-        const NOW = { code: REFUSED, reloadInMs: 0, willReconnect: true };
+        const NOW = { code: REFUSED, reloadInMs: 0, willReconnect: true, requestId: null };
 
         it('once, before the load starts', async () => {
             await down();
@@ -2893,7 +2893,9 @@ describe('a refused reconnect (4502)', () => {
             mock.open(true);
             mock.close(1000);
             document.removeEventListener('arizona:disconnected', hear);
-            expect(heard).toEqual([{ code: 1000, reloadInMs: null, willReconnect: false }]);
+            expect(heard).toEqual([
+                { code: 1000, reloadInMs: null, willReconnect: false, requestId: null },
+            ]);
             expect(await during(() => vi.advanceTimersByTime(WAIT))).toBe(0);
         });
 

@@ -524,7 +524,7 @@ connect_frame_failure_log_names_the_view(Config) when is_list(Config) ->
     try
         Req = arizona_req_test_adapter:new(),
         ?assertMatch(
-            {close, 4501, ~"mount failed", _},
+            {close, 4501, ~"test-request", _},
             arizona_socket:init(?VIEW, #{content => latin1()}, Req, #{reconnect => true})
         ),
         Text =
@@ -706,9 +706,9 @@ socket_crash_reason(Key) ->
         Req = arizona_req_test_adapter:new(),
         {reply, _, Socket0} = arizona_socket:init(?VIEW, #{}, Req, #{}),
         Frame = iolist_to_binary(json:encode([~"nu8", ~"break", #{~"key" => Key}])),
-        ?assertMatch({close, 4500, ~"server crash", _}, arizona_socket:handle_in(Frame, Socket0)),
+        ?assertMatch({close, 4500, ~"test-request", _}, arizona_socket:handle_in(Frame, Socket0)),
         receive
-            {arizona_test_log_handler, #{msg := {_Format, [Reason | _]}}} -> Reason
+            {arizona_test_log_handler, #{msg := {_Format, [_RequestId, Reason | _]}}} -> Reason
         after 1000 -> error(no_crash_log)
         end
     after

@@ -453,8 +453,9 @@ let _capped = false;
  * @param {WebSocket} ws
  * @param {number} code
  * @param {boolean} [unreadable] closed here, on a frame that could not be read
+ * @param {string} [reason] the server's close reason (a crash's is the request's ID)
  */
-function socketGone(ws, code, unreadable = false) {
+function socketGone(ws, code, unreadable = false, reason = '') {
     if (_ws !== ws) return;
     if (_heartbeatInterval) clearInterval(_heartbeatInterval);
     _heartbeatInterval = null;
@@ -463,7 +464,13 @@ function socketGone(ws, code, unreadable = false) {
     // The navigations it still owed a reply are the main thread's to send again.
     _navTargets.clear();
     _closes++;
-    postMessage(unreadable ? [2, code, true] : [2, code]);
+    // The server's close reason (a crash's is the request's ID) rides last, only
+    // when there is one, so a reasonless close keeps its short shape.
+    /** @type {Array<number|boolean|string>} */
+    const msg = [2, code];
+    if (unreadable || reason) msg.push(unreadable);
+    if (reason) msg.push(reason);
+    postMessage(msg);
 
     if (code === 1000) return;
     // Reset the backoff only after a working session: one that mounted its
@@ -606,7 +613,7 @@ function openSocket() {
         }
     };
 
-    ws.onclose = (e) => socketGone(ws, e.code);
+    ws.onclose = (e) => socketGone(ws, e.code, false, e.reason);
 
     // Deliberately silent: a WebSocket error is always followed by `onclose`,
     // which reports the code to the main thread and drives the reconnect, and the
