@@ -102,10 +102,10 @@ export function pageStayed() {
 }
 
 /**
- * How long a page the browser started to leave counts as leaving. A form POST may take
- * long to answer, and a load of ours would throw its answer away.
+ * How long a page the browser started to leave counts as leaving: past the time a proxy
+ * usually gives a form POST to answer, since a load of ours would throw its answer away.
  */
-const LEAVE_TIMEOUT = 30_000;
+export const LEAVE_TIMEOUT = 120_000;
 
 /**
  * When the browser last started to leave the page (`beforeunload`), whatever for: our

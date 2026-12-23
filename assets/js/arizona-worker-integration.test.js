@@ -983,6 +983,12 @@ describe('arizona-worker', () => {
             expect(ws.latest().url).toContain('&_az_refusal=1');
         });
 
+        it('a page connected again after disconnect() asks at its first attempt', () => {
+            slf.send([0, 'ws://host/ws?_az_path=%2F', false, 0, true]);
+            expect(ws.latest().url).toContain('&_az_refusal=1');
+            expect(ws.latest().url).not.toContain('_az_reconnect');
+        });
+
         it('a refusal (4502) is reported and tried again at the cap, once', () => {
             slf.send([0, 'ws://host/ws?_az_path=%2F', false, 0, false]);
             ws.latest().simulateOpen();

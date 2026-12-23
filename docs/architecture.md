@@ -3036,9 +3036,10 @@ the error term. `az:inner_content/1` documents the full set of accepted and reje
 While a page's socket is down its user may sign out or be banned, and the route's middlewares then
 refuse the reconnect. A browser hides the HTTP answer to an upgrade from the page's script, so that
 would look like a server that is down. A page that has mounted once therefore sends `_az_refusal=1`
-on every reconnect, and the server reports a refusal as a close code: the upgrade proceeds and the
-socket closes `4502` at once, with no live process, no mount and no subscription. The client then
-loads the page, in place of its history entry, and the browser shows what the middlewares answer.
+on every connect after that, and the server reports a refusal as a close code: the upgrade proceeds
+and the socket closes `4502` at once, with no live process, no mount and no subscription. The client
+then loads the page, in place of its history entry, and the browser shows what the middlewares
+answer.
 The flag is the client's claim, so it changes only how a refusal is told, never whether there is one.
 
 | The upgrade | Answered with the flag |
@@ -3054,6 +3055,15 @@ The flag is the client's claim, so it changes only how a refusal is told, never 
   for a navigation that degrades to a load. What the halt stashed (cookies, a flash, a session
   write) goes out on the `101` as it does on the plain answer; its redirect does not. The load runs
   the halt again, which sets its flash again, so the flash shows once.
+- **Every open page of the user goes there**, not only the one in use: each tab loads itself, and
+  signing in again in one does not bring the others back. A gate that redirects should therefore
+  remember where to return to (the path asked for, as a query param of the login page).
+- **A gate that will let the page in again must not redirect.** Maintenance mode, a dependency that
+  is down: halt with `503` (`arizona_req:put_resp_status/2`), and every open page stays where it is
+  and reconnects once the gate opens. A redirect, or a `403`, moves them all away for good.
+- **The page is told first**: `arizona:disconnected` with `code: 4502` is dispatched as the load is
+  scheduled, `reloadInMs` its delay, normally `0`. Save state in that listener, synchronously
+  (`sessionStorage`): the load starts as soon as it returns.
 - **The load replaces the page's history entry.** A navigation that is pending, or was owed a reply
   when the socket closed, loads its own page instead.
 - **A load the user cancels** at a `beforeunload` prompt leaves the page as it is, retrying every
@@ -3061,8 +3071,14 @@ The flag is the client's claim, so it changes only how a refusal is told, never 
   user makes meanwhile loads its own page.
 - **A page the browser is already leaving is left to it**: a load would throw away the answer to a
   native form POST, or a link the user followed. The client learns of it from `beforeunload`. Nothing
-  reports the page staying after all (a download, a cancelled prompt), so after 30 s it counts as
-  staying and the next refusal loads it.
+  reports the page staying after all (a download, a cancelled prompt), so after 2 minutes it counts
+  as staying and the next refusal loads it.
+- **An `arizona_js:fetch/2` in flight is waited for**, and so is a write queued behind it
+  (`on_repeat => latest`): a load would cancel both. The client asks again every 10 s or so, and the
+  first refusal that finds none loads the page; a request that signed the user in makes that attempt
+  succeed instead. After 2 minutes of finding one each time (a hung request, a poll that repeats
+  itself) the page loads anyway. A pending navigation does not wait, as a link would not, and a
+  request of the app's own `fetch()` is not seen.
 - **A load nobody asked for is bounded** as those answering a page's own navigations are: a route
   that serves its page over HTTP and refuses each reconnect settles at one load per 30 s. A page a
   person acted on since it mounted is no loop, and a mount drops a load still waiting.
@@ -3223,22 +3239,21 @@ down -- a hooked widget, an embedded component, a status badge:
   Fired **once per outage, and again when a page reload gets scheduled during it or `willReconnect`
   changes**: the first close of a live (or not yet live) page announces the outage, and the
   worker's reconnect attempts that fail while the server is still down report closes of their own,
-  which announce nothing until a mount has ended the outage -- unless one is a `4501` that
-  schedules the reload, the moment a widget has to save its state. Write listeners to be
+  which announce nothing until a mount has ended the outage -- unless one is a `4501` or a `4502`
+  that schedules a page load, the moment a widget has to save its state. Write listeners to be
   idempotent. `code` is the close code the browser reports: the server's (`1001` drain, `4500`
   crash, `4501` mount failure) or, for a connection that ended without a close frame -- a network
   drop, a failed handshake, a first connect that never opened -- `1006`. The client also closes
   with `4500` itself, on a frame it cannot read (bad JSON, a fingerprint it does not hold): the
   page would otherwise go stale with the socket up. The error still reaches the console and
   `window`'s `error` event, and the reconnect remounts the view, which loses its in-memory state
-  as after any dropped connection. A refused reconnect (`4502`) belongs to an outage already
-  announced, and its page load brings the page back (`willReconnect` stays `true`), so it announces
-  nothing: the load just starts. Only a page restored from the back/forward cache can see it as the
-  first close. `reloadInMs` is the delay of the page reload this close scheduled (a `4501`), `null`
-  otherwise (including such a close while a reload is already pending). `willReconnect` says
-  whether the page comes back by itself: `true` while the client retries or a reload is pending,
-  `false` once it has stopped trying, the cue to offer a reload of your own. It is `false` in two
-  cases:
+  as after any dropped connection. `reloadInMs` is the delay of the page load this close
+  scheduled, `null` for none (one already pending included): a `4501` reloads the page after some
+  seconds, and a refused reconnect (`4502`) loads it at once, `0`, or after the wait that bounds a
+  loop, unless the load is held back (see [A refused reconnect](#a-refused-reconnect)).
+  `willReconnect` says whether the page comes back by itself: `true` while the client retries or a
+  reload is pending, `false` once it has stopped trying, the cue to offer a reload of your own. It is
+  `false` in two cases:
   - The connection could not be started at all: the client's worker script did not load (a `404`
     after a deploy, a CSP that blocks it) or failed as it ran. No socket ever existed, so `code` is
     `null`. Fired once per failed start. Links, Back/Forward and navigations then load their pages

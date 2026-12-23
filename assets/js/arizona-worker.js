@@ -560,7 +560,7 @@ function openSocket() {
     if (_reconnecting) url += '&_az_reconnect=1&_az_fps_follow=1';
     // A handshake the server refuses looks here like a server that is down: ask for
     // a refusal as a close code (4502).
-    if (_reconnecting && _hadMount) url += '&_az_refusal=1';
+    if (_hadMount) url += '&_az_refusal=1';
 
     const ws = new WebSocket(url);
     _ws = ws;

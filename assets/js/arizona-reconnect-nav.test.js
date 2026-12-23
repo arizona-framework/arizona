@@ -2221,7 +2221,10 @@ describe('a refused reconnect (4502)', () => {
     beforeEach(() => sessionStorage.clear());
     afterEach(() => sessionStorage.clear());
 
-    /** Stub `location` around `fn`, flush the load microtask, collect the loads. */
+    /**
+     * Stub `location` around `fn`, flush the microtasks a load starts in (the refused
+     * page's, once it is announced, then the load's own), collect the loads.
+     */
     async function during(/** @type {() => void} */ fn, over = {}) {
         loads = { assign: vi.fn(), replace: vi.fn(), reload: vi.fn() };
         const { origin, href, pathname, search, hash } = window.location;
@@ -2229,12 +2232,19 @@ describe('a refused reconnect (4502)', () => {
         try {
             fn();
             await Promise.resolve();
+            await Promise.resolve();
         } finally {
             vi.unstubAllGlobals();
         }
         return loads.assign.mock.calls.length + loads.replace.mock.calls.length + reloads();
     }
     const reloads = () => loads.reload.mock.calls.length;
+    /** Ten loads nobody asked for just now: the next one waits out the failsafe. */
+    const crowd = () =>
+        sessionStorage.setItem(
+            'arizona:nav-loads',
+            JSON.stringify(Array.from({ length: 10 }, () => ({ t: Date.now(), slow: false }))),
+        );
     /** A reconnect attempt the server opens only to refuse the page. */
     const refuse = (capped = false) => {
         mock.dial(capped);
@@ -2306,7 +2316,7 @@ describe('a refused reconnect (4502)', () => {
 
     describe('while the browser is leaving for a page of its own (a form POST, a plain link)', () => {
         const leave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
-        const LEAVE = 30000;
+        const LEAVE = 120000;
         beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }));
 
         it('gives way to it, an attempt at the cap included, until it evidently stayed', async () => {
@@ -2340,10 +2350,7 @@ describe('a refused reconnect (4502)', () => {
 
         it('a load waiting out the failsafe gives way as its turn comes', async () => {
             vi.spyOn(console, 'error').mockImplementation(() => {});
-            sessionStorage.setItem(
-                'arizona:nav-loads',
-                JSON.stringify(Array.from({ length: 10 }, () => ({ t: Date.now(), slow: false }))),
-            );
+            crowd();
             await down();
             expect(await during(() => refuse())).toBe(0);
             vi.advanceTimersByTime(20000);
@@ -2440,16 +2447,216 @@ describe('a refused reconnect (4502)', () => {
         mock = null;
     });
 
+    // What it is told, in time to save its state: the load ends the page.
+    describe('announced as arizona:disconnected', () => {
+        /** @type {Array<any>} */
+        let heard;
+        /** @type {AbortController} */
+        let off;
+        /** @type {(() => void)|null} */
+        let onHeard;
+        beforeEach(() => {
+            heard = [];
+            onHeard = null;
+            off = new AbortController();
+            document.addEventListener(
+                'arizona:disconnected',
+                (e) => {
+                    heard.push(/** @type {CustomEvent} */ (e).detail);
+                    onHeard?.();
+                },
+                { signal: off.signal },
+            );
+        });
+        afterEach(() => off.abort());
+        const NOW = { code: REFUSED, reloadInMs: 0, willReconnect: true };
+
+        it('once, before the load starts', async () => {
+            await down();
+            heard.length = 0;
+            /** @type {number[]} */
+            const started = [];
+            onHeard = () => started.push(loads.replace.mock.calls.length);
+            expect(await during(() => refuse())).toBe(1);
+            expect(heard).toEqual([NOW]);
+            expect(started).toEqual([0]);
+            // The user cancelled it: no further load, nothing to announce.
+            await during(() => refuse(true));
+            expect(heard).toHaveLength(1);
+        });
+
+        it('with the delay of one that waits, and not again as it starts', async () => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            crowd();
+            await down();
+            heard.length = 0;
+            await during(() => refuse());
+            await during(() => refuse(true));
+            expect(heard).toEqual([{ ...NOW, reloadInMs: 30000 }]);
+            expect(await during(() => vi.advanceTimersByTime(30000))).toBe(1);
+            expect(heard).toHaveLength(1);
+        });
+
+        it('for a pending navigation too: its load leaves the page', async () => {
+            await down();
+            heard.length = 0;
+            navigate('/next');
+            expect(await during(() => refuse())).toBe(1);
+            expect(heard).toEqual([NOW]);
+        });
+
+        it('not while the load is held back', async () => {
+            await down();
+            heard.length = 0;
+            window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+            await during(() => refuse());
+            expect(heard).toEqual([]);
+        });
+
+        it('a listener that throws does not stop the load', async () => {
+            await down();
+            const reported = vi.fn((/** @type {Event} */ e) => e.preventDefault());
+            window.addEventListener('error', reported, { signal: off.signal });
+            onHeard = () => {
+                throw new Error('listener');
+            };
+            expect(await during(() => refuse())).toBe(1);
+            expect(reported).toHaveBeenCalledOnce();
+        });
+
+        it('a listener that disconnects stops the load, and a pending navigation', async () => {
+            for (const pending of [false, true]) {
+                await down();
+                if (pending) navigate('/next');
+                onHeard = () => mock.restore();
+                expect(await during(() => refuse())).toBe(0);
+                onHeard = null;
+            }
+        });
+    });
+
+    // A load would cancel it, a write queued behind it included.
+    describe('while a fetch is in flight', () => {
+        /** @type {Array<(ok: boolean) => void>} */
+        let answers;
+        const LATEST = { method: 'post', on_repeat: 'latest' };
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+            answers = [];
+            vi.spyOn(globalThis, 'fetch').mockImplementation(
+                () =>
+                    new Promise((resolve, reject) => {
+                        answers.push((ok) =>
+                            ok
+                                ? resolve(
+                                      /** @type {any} */ ({
+                                          ok,
+                                          status: 200,
+                                          url: '',
+                                          text: async () => '',
+                                      }),
+                                  )
+                                : reject(new TypeError('offline')),
+                        );
+                    }),
+            );
+        });
+        afterEach(() => vi.restoreAllMocks());
+        const save = (opts = {}) =>
+            mod.applyEffects([[JS_FETCH, '/save', { method: 'post', ...opts }]]);
+        /** Let the answered request settle. */
+        const settle = async () => {
+            for (let i = 0; i < 10; i++) await Promise.resolve();
+        };
+
+        it('waits for its answer; the refusal after it loads the page', async () => {
+            await down();
+            save();
+            const heard = vi.fn();
+            document.addEventListener('arizona:disconnected', heard);
+            expect(await during(() => refuse())).toBe(0);
+            expect(await during(() => refuse(true))).toBe(0);
+            expect(heard).not.toHaveBeenCalled();
+            answers[0](true);
+            await settle();
+            expect(await during(() => refuse(true))).toBe(1);
+            document.removeEventListener('arizona:disconnected', heard);
+            expect(heard).toHaveBeenCalledOnce();
+        });
+
+        it('waits for one that fails too', async () => {
+            await down();
+            save();
+            expect(await during(() => refuse())).toBe(0);
+            answers[0](false);
+            await settle();
+            expect(await during(() => refuse(true))).toBe(1);
+        });
+
+        it('waits for the write queued behind it', async () => {
+            await down();
+            save(LATEST);
+            save(LATEST);
+            expect(answers).toHaveLength(1);
+            expect(await during(() => refuse())).toBe(0);
+            answers[0](true);
+            await settle();
+            expect(answers).toHaveLength(2);
+            expect(await during(() => refuse(true))).toBe(0);
+            answers[1](true);
+            await settle();
+            expect(await during(() => refuse(true))).toBe(1);
+        });
+
+        it('for two minutes at most, since a request may never settle', async () => {
+            await down();
+            save();
+            expect(await during(() => refuse())).toBe(0);
+            vi.advanceTimersByTime(119999);
+            expect(await during(() => refuse(true))).toBe(0);
+            vi.advanceTimersByTime(1);
+            expect(await during(() => refuse(true))).toBe(1);
+        });
+
+        it('for two minutes from the refusal, not from one before the page was live again', async () => {
+            await down();
+            save();
+            await during(() => refuse());
+            mock.open(true);
+            mock.resync();
+            vi.advanceTimersByTime(200000);
+            mock.close(1006);
+            expect(await during(() => refuse())).toBe(0);
+        });
+
+        it('waits for one in flight as a load waiting out the failsafe has its turn', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            crowd();
+            await down();
+            expect(await during(() => refuse())).toBe(0);
+            save();
+            expect(await during(() => vi.advanceTimersByTime(30000))).toBe(0);
+            answers[0](true);
+            await settle();
+            await during(() => refuse(true));
+            expect(await during(() => vi.advanceTimersByTime(30000))).toBe(1);
+        });
+
+        it('a pending navigation leaves at once, as a link does', async () => {
+            await down();
+            save();
+            navigate('/next');
+            expect(await during(() => refuse())).toBe(1);
+        });
+    });
+
     describe('with nobody acting on the page', () => {
         const KEY = 'arizona:nav-loads';
         const WAIT = 30000;
         async function looping() {
             vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-            const now = Date.now();
-            sessionStorage.setItem(
-                KEY,
-                JSON.stringify(Array.from({ length: 10 }, () => ({ t: now, slow: false }))),
-            );
+            crowd();
             await down();
             return vi.spyOn(console, 'error').mockImplementation(() => {});
         }
@@ -2487,6 +2694,52 @@ describe('a refused reconnect (4502)', () => {
             await during(() => refuse());
             expect(await during(() => vi.advanceTimersByTime(WAIT))).toBe(1);
             expect(loads.replace).toHaveBeenCalledWith('http://localhost:3000/other');
+        });
+
+        it('a navigation load waiting after a refused one was dropped outlives a mount', async () => {
+            await looping();
+            await during(() => refuse());
+            mock.open(true);
+            mock.resync(); // the page is allowed again: its load is dropped
+            navigate('/next');
+            const ref = mock.navs().at(-1)[2];
+            const full = [[JS_NAVIGATE, '/other', { full: true, replace: true }]];
+            await during(() => mock.frame(null, full, false, ref));
+            mock.close(1006);
+            mock.open(true);
+            mock.resync();
+            expect(await during(() => vi.advanceTimersByTime(WAIT))).toBe(1);
+            expect(loads.replace).toHaveBeenCalledWith('http://localhost:3000/other');
+        });
+
+        it('a person acting while it waits loads the page at the next refusal', async () => {
+            await looping();
+            await during(() => refuse());
+            person();
+            expect(await during(() => refuse(true))).toBe(1);
+            expect(await during(() => vi.advanceTimersByTime(WAIT))).toBe(0);
+        });
+
+        it('a navigation issued while it waits loads its own page at its turn', async () => {
+            await looping();
+            await during(() => refuse());
+            navigate('/next');
+            await during(() => vi.advanceTimersByTime(WAIT));
+            expect(loads.replace.mock.calls).toEqual([['http://localhost:3000/next']]);
+        });
+
+        it('a waiting load is dropped when the server ends the page (1000)', async () => {
+            await looping();
+            await during(() => refuse());
+            /** @type {Array<any>} */
+            const heard = [];
+            const hear = (/** @type {any} */ e) => heard.push(e.detail);
+            document.addEventListener('arizona:disconnected', hear);
+            mock.open(true);
+            mock.close(1000);
+            document.removeEventListener('arizona:disconnected', hear);
+            expect(heard).toEqual([{ code: 1000, reloadInMs: null, willReconnect: false }]);
+            expect(await during(() => vi.advanceTimersByTime(WAIT))).toBe(0);
         });
 
         it('a waiting load is dropped once the page is live again', async () => {

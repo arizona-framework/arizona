@@ -7,13 +7,14 @@ import { test as base, expect } from '@playwright/test';
 /**
  * What stands between the browser and the app: it relays, or answers for the app
  * (`status`), as a load balancer does with the app gone, or answers nothing (`down`).
- * `other-node` relays to an app that has no `/members` route.
+ * `other-node` relays to an app that has no `/members` route, `no-socket` relays all but
+ * the WebSocket upgrades.
  */
 async function startGateway(appPort) {
     const open = new Set();
     /** @type {string[]} request lines of the WebSocket upgrades, relayed or not */
     const upgrades = [];
-    /** @type {'app'|'other-node'|'down'|number} */
+    /** @type {'app'|'other-node'|'no-socket'|'down'|number} */
     let mode = 'app';
     const server = net.createServer((client) => {
         open.add(client);
@@ -22,7 +23,8 @@ async function startGateway(appPort) {
         client.once('data', (head) => {
             const line = head.toString('latin1').split('\r\n')[0];
             if (line.startsWith('GET /ws')) upgrades.push(line);
-            if (mode === 'down') return client.destroy();
+            if (mode === 'down' || (mode === 'no-socket' && line.startsWith('GET /ws')))
+                return client.destroy();
             if (typeof mode === 'number') {
                 const body = '<h1>Gateway</h1>';
                 return client.end(
@@ -56,6 +58,10 @@ async function startGateway(appPort) {
         set(m) {
             mode = m;
             for (const s of open) s.destroy();
+        },
+        /** The next connections get `m`; the ones it has go on. */
+        next(m) {
+            mode = m;
         },
         stop: () => {
             for (const s of open) s.destroy();
@@ -105,7 +111,12 @@ test('a page whose login ended while its socket was down shows the login page', 
 }) => {
     const user = newUser();
     const { page, loads } = await membersPage(context, gateway, user);
-    const entries = await page.evaluate(() => history.length);
+    const entries = await page.evaluate(() => {
+        document.addEventListener('arizona:disconnected', ({ detail }) => {
+            sessionStorage.heard = `${sessionStorage.heard ?? ''}${JSON.stringify(detail)}\n`;
+        });
+        return history.length;
+    });
     gateway.set('down');
     await dead(page);
     await ban(request, user);
@@ -116,6 +127,49 @@ test('a page whose login ended while its socket was down shows the login page', 
     // One load, in place of the page's own history entry.
     expect(loads).toEqual(['/members', '/login']);
     expect(await page.evaluate(() => history.length)).toBe(entries);
+    // What the page was told, in time to save its state.
+    const heard = await page.evaluate(() => sessionStorage.heard.trim().split('\n'));
+    expect(heard.map((d) => JSON.parse(d))).toEqual([
+        { code: 1006, reloadInMs: null, willReconnect: true },
+        { code: 4502, reloadInMs: 0, willReconnect: true },
+    ]);
+});
+
+test('a save in flight, and the one queued behind it, reach the server before the page leaves', async ({
+    context,
+    gateway,
+    request,
+}) => {
+    test.setTimeout(45000);
+    const user = newUser();
+    const { page } = await membersPage(context, gateway, user);
+    const token = crypto.randomUUID();
+    const log = async () => (await request.get(`/fetch-latest/log?token=${token}`)).text();
+    expect((await request.post(`/fetch-latest/hold?token=${token}`)).status()).toBe(204);
+    gateway.set('no-socket');
+    await dead(page);
+    await ban(request, user);
+    await page.evaluate((token) => {
+        const form = document.createElement('form');
+        form.method = 'post';
+        const save = [22, '/fetch-latest/save', { method: 'post', on_repeat: 'latest' }];
+        form.setAttribute('az-submit', JSON.stringify([save]));
+        form.innerHTML = `<input name="token" value="${token}"><input name="value" value="one">`;
+        document.body.append(form);
+        form.requestSubmit();
+        form.elements.namedItem('value').value = 'two';
+        form.requestSubmit();
+    }, token);
+    await expect.poll(log).toMatch(/^one:[^,]*$/);
+    const before = gateway.upgrades.length;
+    gateway.next('app');
+    await expect.poll(() => gateway.upgrades.length, { timeout: 8000 }).toBeGreaterThan(before);
+    // Refused: a load would show within this.
+    await page.waitForTimeout(1000);
+    await expect(page).toHaveURL(/\/members$/);
+    expect((await request.post(`/fetch-latest/release?token=${token}`)).status()).toBe(204);
+    await page.waitForURL('**/login', { timeout: 20000 });
+    expect(await log()).toMatch(/^one:[^,]*,two:[^,]*$/);
 });
 
 test('the flash a refusal sets shows once', async ({ context, gateway, request }) => {
@@ -144,25 +198,21 @@ test('a page still allowed reconnects in place', async ({ context, gateway }) =>
     expect(loads).toEqual([]);
 });
 
-// What answers for an app that is gone says nothing about the page.
-for (const status of [404, 403, 502]) {
-    test(`a ${status} answered for the app while it is gone loads nothing`, async ({
-        context,
-        gateway,
-    }) => {
-        test.setTimeout(30000);
-        const { page, loads } = await membersPage(context, gateway, newUser());
-        gateway.set(status);
-        await dead(page);
-        const before = gateway.upgrades.length;
-        await expect.poll(() => gateway.upgrades.length, { timeout: 10000 }).toBe(before + 2);
-        gateway.set('app');
-        await live(page);
-        await page.locator('#inc').click();
-        await expect(page.locator('#count')).toHaveText('1');
-        expect(loads).toEqual([]);
-    });
-}
+// What answers for an app that is gone says nothing about the page, whatever the status:
+// a browser shows the page's script none.
+test('a 403 answered for the app while it is gone loads nothing', async ({ context, gateway }) => {
+    test.setTimeout(30000);
+    const { page, loads } = await membersPage(context, gateway, newUser());
+    gateway.set(403);
+    await dead(page);
+    const before = gateway.upgrades.length;
+    await expect.poll(() => gateway.upgrades.length, { timeout: 10000 }).toBe(before + 2);
+    gateway.set('app');
+    await live(page);
+    await page.locator('#inc').click();
+    await expect(page.locator('#count')).toHaveText('1');
+    expect(loads).toEqual([]);
+});
 
 test('a node that does not know the route yet loads nothing', async ({ context, gateway }) => {
     test.setTimeout(30000);
