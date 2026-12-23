@@ -10,7 +10,7 @@ SHELL := /bin/bash
 	lint \
 	check check-dirty check-fast check-erl check-fmt check-lint check-hank check-xref check-dialyzer check-js \
 	build-js analyze-js \
-	test test-eunit test-ct test-erl test-js test-e2e test-e2e-firefox test-e2e-webkit \
+	test test-eunit test-ct test-erl test-js test-e2e test-e2e-chromium test-e2e-firefox test-e2e-webkit \
 	bench bench-client bench-client-connect  \
 	cover cover-erl cover-js \
 	doc doc-erl doc-js \
@@ -122,8 +122,8 @@ test-js:
 test-e2e:
 	npx playwright test
 
-test-e2e-parallel:
-	npx playwright test --project parallel
+test-e2e-chromium:
+	npx playwright test --project chromium
 
 test-e2e-firefox:
 	npx playwright test --project firefox

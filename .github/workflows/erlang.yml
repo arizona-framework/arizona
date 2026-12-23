@@ -5,7 +5,7 @@
 # - resolve-playwright-version: Standalone, runs first for E2E jobs
 # - cache-erlang: Standalone, caches Erlang build artifacts
 # - check/test/artifacts: Depend on cache-erlang only
-# - e2e-parallel/e2e-sequential/e2e-json: Depend on both
+# - e2e-browsers/e2e-sequential/e2e-json: Depend on both
 #   resolve-playwright-version and cache-erlang
 #
 # E2E tests use Playwright Docker containers with pre-installed browsers,
@@ -322,7 +322,7 @@ jobs:
           rebar3 compile
           git diff --exit-code
 
-  # Runs E2E tests in parallel using Playwright Docker containers with
+  # Runs the parallel E2E specs in each browser, using Playwright Docker containers with
   # pre-installed browsers. The container image version matches package.json
   # to ensure consistency. Using containers eliminates browser installation
   # time and caching complexity.
@@ -331,7 +331,7 @@ jobs:
   # - Base: Ubuntu 24.04 (noble) matching runner OS
   # - User: root (the runner-mounted workspace and tool cache are root-owned)
   # - Browsers: Chromium, Firefox and WebKit pre-installed
-  e2e-parallel:
+  e2e-browsers:
     name: E2E Tests (${{ matrix.name }})
 
     needs: [resolve-playwright-version, cache-erlang]
@@ -343,8 +343,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Parallel
-            project: parallel
+          - name: Chromium
+            project: chromium
           - name: Firefox
             project: firefox
           - name: WebKit
@@ -416,7 +416,7 @@ jobs:
       - name: Compile Arizona for test # make compile-test
         run: rebar3 as test compile
 
-      - name: Run E2E tests # make test-e2e-parallel / -firefox / -webkit
+      - name: Run E2E tests # make test-e2e-chromium / -firefox / -webkit
         run: npx playwright test --project ${{ matrix.project }}
 
       - name: Upload Playwright report
@@ -428,7 +428,7 @@ jobs:
           retention-days: 7
 
   # Runs E2E tests sequentially (--workers=1) using Playwright Docker
-  # containers. Same container setup as e2e-parallel job. Sequential execution
+  # containers. Same container setup as e2e-browsers job. Sequential execution
   # is required for tests that interact with shared state or perform operations
   # that cannot run safely in parallel.
   e2e-sequential:

@@ -22,7 +22,7 @@ export default defineConfig({
     },
     projects: [
         {
-            name: 'parallel',
+            name: 'chromium',
             testDir: './e2e/parallel',
             use: { browserName: 'chromium' },
         },
@@ -52,7 +52,7 @@ export default defineConfig({
             testDir: './e2e/sequential',
             fullyParallel: false,
             workers: 1,
-            dependencies: ['parallel', 'firefox', 'webkit', 'json'],
+            dependencies: ['chromium', 'firefox', 'webkit', 'json'],
         },
         {
             // Native (JSON) wire e2e: a real WebSocket client (no browser),
