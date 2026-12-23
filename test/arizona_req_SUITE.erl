@@ -10,6 +10,7 @@
 -export([new_accepts_prepopulated_fields/1]).
 -export([new_refuses_a_bad_request_id/1]).
 -export([client_scheme_from_a_scheme_and_headers/1]).
+-export([delete_resp_header_ignores_case/1]).
 -export([method_and_path_are_eager/1]).
 -export([scheme_comes_from_the_adapter/1]).
 -export([raw_returns_underlying/1]).
@@ -58,6 +59,7 @@ groups() ->
             new_accepts_prepopulated_fields,
             new_refuses_a_bad_request_id,
             client_scheme_from_a_scheme_and_headers,
+            delete_resp_header_ignores_case,
             method_and_path_are_eager,
             scheme_comes_from_the_adapter,
             raw_returns_underlying,
@@ -146,6 +148,17 @@ client_scheme_from_a_scheme_and_headers(Config) when is_list(Config) ->
     ),
     ?assertEqual(http, arizona_req:client_scheme(http, #{~"x-forwarded-proto" => ~"http, https"})),
     ?assertEqual(http, arizona_req:client_scheme(http, #{})).
+
+%% Every stashed header of the name goes, whatever its case; the others stay.
+delete_resp_header_ignores_case(Config) when is_list(Config) ->
+    Req0 = arizona_req_test_adapter:new(#{}),
+    Req1 = arizona_req:put_resp_header(Req0, ~"Cache-Control", ~"max-age=60"),
+    Req2 = arizona_req:put_resp_header(Req1, ~"x-other", ~"1"),
+    Req3 = arizona_req:put_resp_header(Req2, ~"cache-control", ~"public"),
+    ?assertEqual(
+        [{~"x-other", ~"1"}],
+        arizona_req:resp_headers(arizona_req:delete_resp_header(Req3, ~"CACHE-CONTROL"))
+    ).
 
 new_accepts_prepopulated_fields(Config) when is_list(Config) ->
     %% Pre-populating a field short-circuits the adapter callback on

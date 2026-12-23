@@ -8,6 +8,8 @@
 %% named `non_utf8_render` where a JSON encoder already refused the bytes, and in
 %% dev mode a once-per-response check that locates the template line.
 
+-define(RELOAD_URL, ~"/arizona/reload").
+
 -export([all/0]).
 -export([groups/0]).
 -export([warns_latin1_literal_outside_template_statics/1]).
@@ -422,7 +424,8 @@ dev_http_mounts_once(Config) when is_list(Config) ->
             begin
                 Req = arizona_req_test_adapter:new(#{}),
                 Result = arizona_http:render(arizona_utf8_mount_page, Req, #{
-                    bindings => Bindings#{notify => self()}
+                    bindings => Bindings#{notify => self()},
+                    reload_url => ?RELOAD_URL
                 }),
                 ?assertEqual({Bindings, Status}, {Bindings, element(2, Result)}),
                 ?assertEqual({Bindings, Mounts}, {Bindings, drain_mounts()})
@@ -460,7 +463,8 @@ dev_http_serves_the_located_error_page(Config) when is_list(Config) ->
     with_dev(fun() ->
         Req = arizona_req_test_adapter:new(#{}),
         {error, 500, _Type, Body, _} = arizona_http:render(?VIEW, Req, #{
-            bindings => #{content => latin1()}
+            bindings => #{content => latin1()},
+            reload_url => ?RELOAD_URL
         }),
         Bin = iolist_to_binary(Body),
         ?assertNotEqual(nomatch, binary:match(Bin, ~"not valid UTF-8")),
@@ -470,7 +474,7 @@ dev_http_serves_the_located_error_page(Config) when is_list(Config) ->
 dev_http_passes_valid_utf8(Config) when is_list(Config) ->
     with_dev(fun() ->
         Req = arizona_req_test_adapter:new(#{}),
-        {ok, 200, _Type, Page, _} = arizona_http:render(?VIEW, Req, #{}),
+        {ok, 200, _Type, Page, _} = arizona_http:render(?VIEW, Req, #{reload_url => ?RELOAD_URL}),
         ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Page), ~"日本"))
     end).
 
@@ -682,8 +686,10 @@ drain_mounts() ->
     after 0 -> []
     end.
 
+%% The node-wide dev signal still drives the socket's located log
+%% (arizona_utf8:locate_live/3); an HTTP render reads its route's own `reload_url`.
 with_dev(Fun) ->
-    persistent_term:put(arizona_reload_url, ~"/arizona/reload"),
+    persistent_term:put(arizona_reload_url, ?RELOAD_URL),
     try
         Fun()
     after

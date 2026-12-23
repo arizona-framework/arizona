@@ -13,6 +13,7 @@
 -export([transforms_put_compression_outermost/1]).
 -export([transforms_refuse_typos_and_asset_steps/1]).
 -export([live_and_controller_name_what_they_run/1]).
+-export([build_opts_derive_from_the_listener/1]).
 -export([malformed_on_event_is_refused/1]).
 -export([on_event_is_refused_on_a_route_that_is_not_live/1]).
 
@@ -28,6 +29,7 @@ all() ->
         transforms_put_compression_outermost,
         transforms_refuse_typos_and_asset_steps,
         live_and_controller_name_what_they_run,
+        build_opts_derive_from_the_listener,
         malformed_on_event_is_refused,
         on_event_is_refused_on_a_route_that_is_not_live
     ].
@@ -141,6 +143,24 @@ transforms_refuse_typos_and_asset_steps(Config) when is_list(Config) ->
         )
     ).
 
+%% The listener option set, built once in core for every adapter: `compress`
+%% defaults on, `error_template` only when set, and `reload_url` from the
+%% listener's last reload route, which `live/2` then carries onto every live route.
+build_opts_derive_from_the_listener(Config) when is_list(Config) ->
+    Live = {live, ~"/", page, #{}},
+    ?assertEqual(#{compress => true}, arizona_route:build_opts([Live], #{routes => [Live]})),
+    Opts = arizona_route:build_opts(
+        [Live, {reload, ~"/r1", #{}}, {reload, ~"/r2", #{}}],
+        #{compress => false, error_template => {my_err, render}, port => 1}
+    ),
+    ?assertEqual(
+        #{compress => false, error_template => {my_err, render}, reload_url => ~"/r2"}, Opts
+    ),
+    ?assertMatch(
+        #{error_template := {my_err, render}, reload_url := ~"/r2"},
+        arizona_route:live(Live, Opts)
+    ).
+
 live_and_controller_name_what_they_run(Config) when is_list(Config) ->
     ?assertEqual(
         #{
@@ -150,7 +170,7 @@ live_and_controller_name_what_they_run(Config) when is_list(Config) ->
             on_mount => [],
             on_event => [{my_auth, check_event}],
             middlewares => [{arizona_middleware, check_origin}],
-            error_page => {my_err, render}
+            error_template => {my_err, render}
         },
         arizona_route:live(
             {live, ~"/", page, #{
@@ -158,10 +178,10 @@ live_and_controller_name_what_they_run(Config) when is_list(Config) ->
                 bindings => #{a => 1},
                 on_event => [{my_auth, check_event}]
             }},
-            #{error_page => {my_err, render}}
+            #{error_template => {my_err, render}}
         )
     ),
-    %% No listener `error_page`, none injected: a dev crash is then plain text.
+    %% No listener `error_template`, none injected: the default template answers.
     ?assertEqual(
         #{
             handler => page,

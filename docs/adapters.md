@@ -30,21 +30,22 @@ adapter's own:
 ]}
 ```
 
-By convention an adapter also takes `compress` and `error_page`, and threads both into
-`arizona_route:live/2`'s `BuildOpts`. `error_page` is a `{Module, Function}` template rendered on
-a page crash in dev; pass it through **only when the listener config sets it** -- core has no
-default page. Unset, a dev crash is served as `text/plain` (`arizona_error:format_text/3`), and
-production always serves a plain-text `Internal Server Error`, page or not. The rich HTML dev page
-is opt-in: `error_page => {arizona_error_page, render}`, and only it reloads the browser after a
-fix (a plain-text body runs no script). A page that itself crashes is logged, and the original
-error is served as plain text.
+By convention an adapter also takes `compress` and `error_template`, and builds the
+`BuildOpts` it compiles its routes with by calling `arizona_route:build_opts(Routes, Opts)`
+with the listener's routes and options, never by hand: that is where the listener option set
+lives (`compress`, `error_template` when set, and `reload_url` when the listener serves a
+`{reload, Path, _}` route, which makes its live routes dev), so a new option needs no adapter
+change. `error_template` is a `{Module, Function}` answering a page crash on any of the
+listener's live routes, in any render target; unset, core's `arizona_error_template` answers in
+the crashed route's backend (see the `arizona_http` moduledoc).
 
 ### The request ID
 
 `arizona_req:new/3` takes a `request_id` the adapter generates for each request:
 
 - **Server-generated**, never copied from the client (an `X-Request-Id` header), so a client cannot
-  make its request's log lines read as another's.
+  make its request's log lines read as another's; the default 500 a page crash answers shows it, so
+  the user can quote it.
 - **1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`**, a token safe unescaped in a log line, a
   header or a page; `new/3` raises `{bad_request_id, Value}` on anything else. 16
   lowercase hex characters from `crypto:strong_rand_bytes(8)` is a good choice (roadrunner's own,

@@ -33,6 +33,7 @@ identical to the previous inlined emission.
 -export([target/0]).
 -export([supports_live_root/0]).
 -export([content_type/0]).
+-export([error_template/1]).
 -export([supports_local/0]).
 -export([single_root_document/0]).
 -export([supports_nodiff_keep/0]).
@@ -691,6 +692,11 @@ target() -> html.
 supports_live_root() -> true.
 
 content_type() -> ~"text/html; charset=utf-8".
+
+%% The HTML page lives in a separately transformed module: a backend is compiled
+%% first and never transformed, so it cannot build an `?html` template itself.
+error_template(Context) ->
+    arizona_error_page:render(Context).
 
 supports_local() -> true.
 

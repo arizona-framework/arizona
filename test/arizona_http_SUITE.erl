@@ -16,22 +16,30 @@
 -export([render_leaves_the_collector_disarmed/1]).
 -export([render_puts_the_names_in_the_body/1]).
 -export([dev_render_puts_the_names_in_the_body/1]).
--export([error_page_prod_serves_plain_text_500/1]).
--export([error_page_dev_without_page_serves_plain_text/1]).
--export([error_page_dev_renders_the_configured_page/1]).
--export([error_page_without_backend_is_refused/1]).
--export([error_page_crash_falls_back_to_text/1]).
--export([format_error_names_a_unicode_page/1]).
--export([error_page_logs_the_crash/1]).
--export([error_page_custom_target_type/1]).
+-export([prod_html_route_answers_the_html_page/1]).
+-export([dev_html_route_answers_the_crash_report/1]).
+-export([json_route_answers_json/1]).
+-export([untargeted_route_answers_plain_text/1]).
+-export([listener_template_is_handed_the_crash/1]).
+-export([listener_template_answers_in_its_own_target/1]).
+-export([template_answer_is_checked/1]).
+-export([crashing_template_answers_plain_text/1]).
+-export([default_template_strips_the_crash_for_a_backend/1]).
+-export([backend_without_the_callback_answers_plain_text/1]).
+-export([middleware_crash_answers_the_500/1]).
+-export([error_reply_is_never_cached/1]).
+-export([flush_crash_answers_a_bare_500/1]).
+-export([halt_flush_crash_answers_a_bare_500/1]).
+-export([render_crash_commits_the_middleware_session/1]).
+-export([crash_log_carries_the_request_id/1]).
+-export([format_error_names_a_unicode_template/1]).
+-export([dev_is_per_listener/1]).
+-export([compile_error_answers_only_on_a_dev_listener/1]).
 
-%% An `error_page` that returns no template.
--export([bare_error_page/1]).
-%% An `error_page` that crashes.
--export([crashing_error_page/1]).
+-define(RELOAD_URL, ~"/arizona/reload").
 
 all() ->
-    [{group, render}, {group, error_page}].
+    [{group, render}, {group, error_template}, {group, node_wide}].
 
 groups() ->
     [
@@ -47,19 +55,33 @@ groups() ->
             render_without_embed_attrs_embeds_nothing,
             render_leaves_the_collector_disarmed,
             render_puts_the_names_in_the_body,
-            format_error_names_a_unicode_page
-        ]},
-        %% Sequential: these toggle the global `arizona_reload_url` persistent_term
-        %% (the dev/prod signal), which must not race the parallel render tests.
-        {error_page, [], [
-            error_page_prod_serves_plain_text_500,
-            error_page_dev_without_page_serves_plain_text,
-            error_page_dev_renders_the_configured_page,
-            error_page_without_backend_is_refused,
-            error_page_crash_falls_back_to_text,
-            error_page_logs_the_crash,
-            error_page_custom_target_type,
             dev_render_puts_the_names_in_the_body
+        ]},
+        %% Dev is a route option (`reload_url`), so these share no global state.
+        {error_template, [parallel], [
+            prod_html_route_answers_the_html_page,
+            dev_html_route_answers_the_crash_report,
+            json_route_answers_json,
+            untargeted_route_answers_plain_text,
+            listener_template_is_handed_the_crash,
+            listener_template_answers_in_its_own_target,
+            template_answer_is_checked,
+            crashing_template_answers_plain_text,
+            default_template_strips_the_crash_for_a_backend,
+            backend_without_the_callback_answers_plain_text,
+            middleware_crash_answers_the_500,
+            error_reply_is_never_cached,
+            flush_crash_answers_a_bare_500,
+            halt_flush_crash_answers_a_bare_500,
+            render_crash_commits_the_middleware_session,
+            crash_log_carries_the_request_id,
+            format_error_names_a_unicode_template
+        ]},
+        %% Sequential and last: these set node-wide state (the dev reloader's
+        %% persistent terms) that a dev render elsewhere would read.
+        {node_wide, [], [
+            dev_is_per_listener,
+            compile_error_answers_only_on_a_dev_listener
         ]}
     ].
 
@@ -156,22 +178,22 @@ render_leaves_the_collector_disarmed(Config) when is_list(Config) ->
 %% The live page's embed is its body's last child -- a layout's body, past
 %% `</body>` text inside it, or a page's own -- so the document is valid HTML.
 render_puts_the_names_in_the_body(Config) when is_list(Config) ->
-    ok = assert_names_in_body().
+    ok = assert_names_in_body(#{}).
 
 %% Dev mode renders the page with every value checked, so the document must hold
 %% only what the page rendered: it answers 200 with valid UTF-8.
 dev_render_puts_the_names_in_the_body(Config) when is_list(Config) ->
-    with_dev(fun assert_names_in_body/0).
+    ok = assert_names_in_body(#{reload_url => ?RELOAD_URL}).
 
-assert_names_in_body() ->
+assert_names_in_body(Dev) ->
     Req = arizona_req_test_adapter:new(#{}),
     Script = ~"<script type=\"application/json\" id=\"arizona-attrs\">[\"az-click\"]</script>",
-    {ok, 200, _, Decoys, _} = arizona_http:render(arizona_counter, Req, #{
+    {ok, 200, _, Decoys, _} = arizona_http:render(arizona_counter, Req, Dev#{
         layouts => [{arizona_doc_tail_layout, decoys}]
     }),
     InLayout = <<"</div>", Script/binary, "</body></html>">>,
     ?assertEqual(InLayout, suffix(Decoys, byte_size(InLayout))),
-    {ok, 200, _, Own, _} = arizona_http:render(arizona_doc_tail_page, Req, #{}),
+    {ok, 200, _, Own, _} = arizona_http:render(arizona_doc_tail_page, Req, Dev),
     InPage = <<"</button>", Script/binary, "</body></html>">>,
     ?assertEqual(InPage, suffix(Own, byte_size(InPage))),
     [
@@ -219,8 +241,9 @@ render_answers_the_targets_content_type(Config) when is_list(Config) ->
 %% parses, so the render refuses it and the request gets the error page.
 render_refuses_a_cross_target_layout(Config) when is_list(Config) ->
     Req = arizona_req_test_adapter:new(#{}),
+    %% The handler's target answers the crash: JSON for a `?json` view.
     ?assertMatch(
-        {error, 500, ~"text/plain; charset=utf-8", _, _},
+        {error, 500, ~"application/json", _, _},
         arizona_http:render(arizona_json_counter_demo, Req, #{
             bindings => #{title => ~"Native"},
             layouts => [{arizona_layout, render}]
@@ -232,179 +255,369 @@ renderers_name_their_content_type(Config) when is_list(Config) ->
     ?assertEqual(~"application/json", arizona_json:content_type()).
 
 %% --------------------------------------------------------------------
-%% Error page: production must not leak internals; crashes must be logged
+%% The 500: which template answers, what it is handed, what it may return
 %% --------------------------------------------------------------------
 
-%% Opts that crash `arizona_crashable` inside the render pipeline's try/catch.
+%% Opts that crash `arizona_crashable` (an `?html` view) inside the render.
 crash_opts() ->
     #{bindings => #{crash_on_mount => true}}.
 
-%% Production (no dev `reload_url`): a render crash yields a bare plain-text 500
-%% with no exception class/reason/stack, whatever `error_page` the listener sets.
-error_page_prod_serves_plain_text_500(Config) when is_list(Config) ->
-    persistent_term:erase(arizona_reload_url),
-    Req = arizona_req_test_adapter:new(#{}),
-    [
-        ?assertMatch(
-            {error, 500, ~"text/plain; charset=utf-8", ~"Internal Server Error", _},
-            arizona_http:render(arizona_crashable, Req, Opts)
-        )
-     || Opts <- [crash_opts(), (crash_opts())#{error_page => {arizona_error_page, render}}]
-    ].
+%% A dev listener's route opts: `arizona_route:build_opts/2` sets `reload_url`
+%% on the live routes of a listener serving a `{reload, Path, _}` route.
+dev(Opts) ->
+    Opts#{reload_url => ?RELOAD_URL}.
 
-%% Development with no `error_page` configured: the crash detail as plain text,
-%% naming the reason and the frame it was raised in.
-error_page_dev_without_page_serves_plain_text(Config) when is_list(Config) ->
-    with_dev(fun() ->
-        Req = arizona_req_test_adapter:new(#{}),
-        {error, 500, ContentType, Body, _} = arizona_http:render(
-            arizona_crashable, Req, crash_opts()
+req(Id) ->
+    arizona_req_test_adapter:new(#{request_id => Id}).
+
+render_crash(Handler, Opts) ->
+    {error, 500, ContentType, Body, Req} = arizona_http:render(Handler, req(~"abc123"), Opts),
+    {ContentType, iolist_to_binary(Body), Req}.
+
+%% Production, no listener template: an `?html` route's crash is the HTML
+%% backend's page, naming the request ID and never the crash.
+prod_html_route_answers_the_html_page(Config) when is_list(Config) ->
+    {ContentType, Body, _} = render_crash(arizona_crashable, crash_opts()),
+    ?assertEqual(~"text/html; charset=utf-8", ContentType),
+    ?assertNotEqual(nomatch, binary:match(Body, ~"Something went wrong")),
+    ?assertNotEqual(nomatch, binary:match(Body, ~"abc123")),
+    ?assertEqual(nomatch, binary:match(Body, ~"crash_on_mount")),
+    ?assertEqual(nomatch, binary:match(Body, ~"EventSource")).
+
+%% Dev: the same route's crash is the HTML crash report, with the ID and the
+%% reload script on the listener's own reload URL.
+dev_html_route_answers_the_crash_report(Config) when is_list(Config) ->
+    {ContentType, Body, _} = render_crash(arizona_crashable, dev(crash_opts())),
+    ?assertEqual(~"text/html; charset=utf-8", ContentType),
+    ?assertNotEqual(nomatch, binary:match(Body, ~"<title>500 -- Server Error</title>")),
+    ?assertNotEqual(nomatch, binary:match(Body, ~"crash_on_mount")),
+    ?assertNotEqual(nomatch, binary:match(Body, ~"abc123")),
+    ?assertNotEqual(nomatch, binary:match(Body, <<"new EventSource('", ?RELOAD_URL/binary>>)).
+
+%% A `?json` route's crash is the JSON backend's default: one `Text` node,
+%% the crash only in dev.
+json_route_answers_json(Config) when is_list(Config) ->
+    {Prod, ProdBody, _} = render_crash(arizona_json_crashable, #{}),
+    ?assertEqual(~"application/json", Prod),
+    ?assertMatch(
+        #{~"type" := ~"Text", ~"children" := [~"Internal Server Error\nRequest ID: abc123\n"]},
+        json:decode(ProdBody)
+    ),
+    {Dev, DevBody, _} = render_crash(arizona_json_crashable, dev(#{})),
+    ?assertEqual(~"application/json", Dev),
+    #{~"children" := [DevText]} = json:decode(DevBody),
+    ?assertNotEqual(nomatch, binary:match(DevText, ~"json_crash_on_mount")),
+    ?assertMatch({match, _}, re:run(DevText, ~"\nRequest ID: abc123\n$")).
+
+%% A route whose handler records no backend answers plain text: the ID in
+%% production, the crash too in dev.
+untargeted_route_answers_plain_text(Config) when is_list(Config) ->
+    ?assertMatch(
+        {~"text/plain; charset=utf-8", ~"Internal Server Error\nRequest ID: abc123\n", _},
+        render_crash(arizona_untargeted_crash, #{})
+    ),
+    {~"text/plain; charset=utf-8", DevBody, _} = render_crash(arizona_untargeted_crash, dev(#{})),
+    ?assertNotEqual(nomatch, binary:match(DevBody, ~"untargeted_crash_on_mount")),
+    ?assertMatch({match, _}, re:run(DevBody, ~"\nRequest ID: abc123\n$")).
+
+%% The listener's template is handed the route bindings, `request_id` and the
+%% whole crash in every mode; the framework's keys override a same-named binding.
+listener_template_is_handed_the_crash(Config) when is_list(Config) ->
+    Template = #{error_template => {arizona_capture_error_template, render}},
+    Bindings = #{crash_on_mount => true, mine => 1, request_id => ~"spoofed"},
+    {~"text/plain; charset=utf-8", ~"captured", _} =
+        render_crash(arizona_crashable, Template#{bindings => Bindings}),
+    Prod = erase(arizona_capture_error_template),
+    ?assertMatch(
+        #{
+            mine := 1,
+            request_id := ~"abc123",
+            error_info := #{
+                class := error,
+                reason := crash_on_mount,
+                stacktrace := [_ | _],
+                dev := false,
+                handler := arizona_crashable,
+                backend := arizona_html
+            }
+        },
+        Prod
+    ),
+    ?assertNot(is_map_key(reload_url, maps:get(error_info, Prod))),
+    {_, _, _} = render_crash(arizona_crashable, dev(Template#{bindings => Bindings})),
+    ?assertMatch(
+        #{error_info := #{dev := true, reload_url := ?RELOAD_URL, reason := crash_on_mount}},
+        erase(arizona_capture_error_template)
+    ).
+
+%% A custom template returning another target's template is served under that
+%% target's media type, in production too.
+listener_template_answers_in_its_own_target(Config) when is_list(Config) ->
+    Opts = (crash_opts())#{error_template => {arizona_json_error_template, render}},
+    {ContentType, Body, _} = render_crash(arizona_crashable, Opts),
+    ?assertEqual(~"application/json", ContentType),
+    ?assertMatch(#{~"type" := ~"Text"}, json:decode(Body)).
+
+%% A template's `{ContentType, Body}` answer is served as it is; anything that is
+%% neither a template nor a valid pair is logged and answered with plain text.
+template_answer_is_checked(Config) when is_list(Config) ->
+    Answer = fun(Value) ->
+        Opts = #{
+            error_template => {arizona_capture_error_template, answer},
+            bindings => #{crash_on_mount => true, answer => Value}
+        },
+        {ContentType, Body, _} = render_crash(arizona_crashable, Opts),
+        {ContentType, Body}
+    end,
+    ?assertEqual({~"text/csv", ~"a,b"}, Answer({~"text/csv", [~"a", ~",b"]})),
+    Plain = {~"text/plain; charset=utf-8", ~"Internal Server Error\nRequest ID: abc123\n"},
+    {Logs, Results} = with_logs(fun() ->
+        [
+            Answer(Bad)
+         || Bad <- [
+                {text_plain, ~"b"},
+                {~"text/plain\r\nx-evil: 1", ~"b"},
+                {<<"text/", 200, "plain">>, ~"b"},
+                {<<>>, ~"b"},
+                {binary:copy(~"a", 257), ~"b"},
+                {~"text/plain", not_iodata},
+                not_a_template
+            ]
+        ]
+    end),
+    ?assertEqual(lists:duplicate(7, Plain), Results),
+    ?assertEqual(7, length([L || L <- Logs, binary:match(L, ~"error template") =/= nomatch])).
+
+%% A crashing template is logged and answered with plain text, never with the
+%% default template: the crash only in dev.
+crashing_template_answers_plain_text(Config) when is_list(Config) ->
+    Opts = (crash_opts())#{error_template => {arizona_capture_error_template, crash}},
+    {Logs, {Prod, Dev}} = with_logs(fun() ->
+        {render_crash(arizona_crashable, Opts), render_crash(arizona_crashable, dev(Opts))}
+    end),
+    ?assertMatch(
+        {~"text/plain; charset=utf-8", ~"Internal Server Error\nRequest ID: abc123\n", _}, Prod
+    ),
+    {~"text/plain; charset=utf-8", DevBody, _} = Dev,
+    ?assertNotEqual(nomatch, binary:match(DevBody, ~"crash_on_mount")),
+    ?assertEqual(nomatch, binary:match(DevBody, ~"template_broke")),
+    ?assertEqual(
+        2,
+        length([
+            L
+         || L <- Logs,
+            binary:match(L, ~"request_id=abc123 the error template") =/= nomatch,
+            binary:match(L, ~"template_broke") =/= nomatch
+        ])
+    ).
+
+%% The default hands a backend only `request_id` and `error_info`, and in
+%% production no crash: whatever a backend prints, the default never leaks it.
+default_template_strips_the_crash_for_a_backend(Config) when is_list(Config) ->
+    ErrorInfo = #{
+        class => error,
+        reason => secret_reason,
+        stacktrace => [{m, f, 0, []}],
+        handler => arizona_crashable,
+        backend => arizona_capture_backend
+    },
+    Handed = fun(Dev) ->
+        {_, Bin} = arizona_error_template:render(#{
+            request_id => ~"abc123",
+            route_binding => 1,
+            error_info => ErrorInfo#{dev => Dev}
+        }),
+        binary_to_term(Bin)
+    end,
+    ?assertEqual(
+        #{
+            request_id => ~"abc123",
+            error_info => #{
+                dev => false, handler => arizona_crashable, backend => arizona_capture_backend
+            }
+        },
+        Handed(false)
+    ),
+    ?assertMatch(
+        #{request_id := ~"abc123", error_info := #{dev := true, reason := secret_reason}},
+        Handed(true)
+    ),
+    ?assertNot(is_map_key(route_binding, Handed(true))).
+
+%% A backend with no `error_template/1` (an external one not yet bumped) leaves
+%% the 500 to plain text.
+backend_without_the_callback_answers_plain_text(Config) when is_list(Config) ->
+    ?assertError(
+        undef,
+        arizona_error_template:render(#{
+            request_id => ~"abc123",
+            error_info => #{
+                class => error,
+                reason => r,
+                stacktrace => [],
+                dev => false,
+                handler => h,
+                backend => lists
+            }
+        })
+    ).
+
+%% Dev is per listener: the node-wide reload signal another listener set gives
+%% this one no crash detail, no checked render, no compile-error short-circuit.
+dev_is_per_listener(Config) when is_list(Config) ->
+    persistent_term:put(arizona_reload_url, ?RELOAD_URL),
+    try
+        {_, Body, _} = render_crash(arizona_crashable, crash_opts()),
+        ?assertEqual(nomatch, binary:match(Body, ~"crash_on_mount")),
+        {ok, 200, _, Page, _} = arizona_http:render(arizona_non_utf8_view, req(~"r"), #{
+            bindings => #{content => <<"caf", 16#E9>>}
+        }),
+        ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Page), <<"caf", 16#E9>>))
+    after
+        persistent_term:erase(arizona_reload_url)
+    end.
+
+%% A middleware crash is a page crash to the user: the same 500, not the
+%% adapter's.
+middleware_crash_answers_the_500(Config) when is_list(Config) ->
+    Opts = #{middlewares => [fun(_Req, _Bindings) -> erlang:error(middleware_broke) end]},
+    {500, Headers, Body, _} = arizona_http:reply(arizona_about, req(~"abc123"), Opts),
+    ?assertEqual(
+        [{~"cache-control", ~"no-store"}, {~"content-type", ~"text/html; charset=utf-8"}], Headers
+    ),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Body), ~"abc123")),
+    ?assertEqual(nomatch, binary:match(iolist_to_binary(Body), ~"middleware_broke")).
+
+%% The 500 carries one `cache-control: no-store`, replacing one a middleware
+%% stashed in any case, and on the request render/3 returns, so an adapter
+%% framing its own reply sends it too.
+error_reply_is_never_cached(Config) when is_list(Config) ->
+    Mw = fun(R, B) ->
+        {cont, arizona_req:put_resp_header(R, ~"Cache-Control", ~"max-age=60"), B}
+    end,
+    Opts = (crash_opts())#{middlewares => [Mw]},
+    {_, _, Req} = render_crash(arizona_crashable, Opts),
+    ?assertEqual([{~"cache-control", ~"no-store"}], arizona_req:resp_headers(Req)),
+    {500, Headers, _Body, _} = arizona_http:reply(arizona_crashable, req(~"abc123"), Opts),
+    ?assertEqual(
+        [{~"cache-control", ~"no-store"}],
+        [H || {Name, _} = H <- Headers, string:lowercase(Name) =:= ~"cache-control"]
+    ).
+
+%% A flush that raises (here a cookie that cannot be serialized; a session store
+%% failure is the same) is a page crash too: a 500 carrying none of the
+%% request's stash, since the flush that would send it is what failed.
+flush_crash_answers_a_bare_500(Config) when is_list(Config) ->
+    Mw = fun(R, B) -> {cont, arizona_req:put_resp_cookie(R, ~"bad name", ~"v", #{}), B} end,
+    {500, Headers, Body, _} = arizona_http:reply(
+        arizona_about, req(~"abc123"), #{middlewares => [Mw]}
+    ),
+    ?assertEqual(
+        [{~"cache-control", ~"no-store"}, {~"content-type", ~"text/html; charset=utf-8"}], Headers
+    ),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Body), ~"abc123")).
+
+%% The same for a halting middleware's flush.
+halt_flush_crash_answers_a_bare_500(Config) when is_list(Config) ->
+    Mw = fun(R, _B) ->
+        R1 = arizona_req:put_resp_cookie(R, ~"bad name", ~"v", #{}),
+        {halt, arizona_req:redirect(R1, 303, ~"/")}
+    end,
+    ?assertMatch(
+        {500, [{~"cache-control", ~"no-store"}, {~"content-type", ~"text/html; charset=utf-8"}], _,
+            _},
+        arizona_http:reply(arizona_about, req(~"abc123"), #{middlewares => [Mw]})
+    ).
+
+%% A session a middleware wrote is committed with the 500 when the render
+%% crashes: only a middleware that succeeded wrote it.
+render_crash_commits_the_middleware_session(Config) when is_list(Config) ->
+    ok = application:set_env(arizona, secret_key, ~"http-suite-secret-key-0123456789ab"),
+    try
+        Mw = fun(R, B) -> {cont, arizona_req:put_session(R, ~"user", ~"u1"), B} end,
+        Req = arizona_req_test_adapter:new(#{request_id => ~"abc123", cookies => []}),
+        {500, Headers, _, _} = arizona_http:reply(
+            arizona_crashable, Req, (crash_opts())#{middlewares => [Mw]}
         ),
-        ?assertEqual(~"text/plain; charset=utf-8", ContentType),
-        Bin = iolist_to_binary(Body),
-        ?assertNotEqual(nomatch, binary:match(Bin, ~"crash_on_mount")),
-        ?assertMatch(
-            {match, _},
-            re:run(Bin, ~"\n  arizona_crashable:mount/1 [^\n]*arizona_crashable.erl:\\d+")
-        ),
-        ?assertEqual(nomatch, binary:match(Bin, ~"<"))
-    end).
+        ?assertMatch([<<"az_session=", _/binary>>], [V || {~"set-cookie", V} <- Headers])
+    after
+        application:unset_env(arizona, secret_key)
+    end.
 
-%% Development with an `error_page` configured renders that template.
-error_page_dev_renders_the_configured_page(Config) when is_list(Config) ->
-    with_dev(fun() ->
-        Req = arizona_req_test_adapter:new(#{}),
-        Opts = (crash_opts())#{error_page => {arizona_error_page, render}},
-        {error, 500, ContentType, Body, _} = arizona_http:render(arizona_crashable, Req, Opts),
-        ?assertEqual(~"text/html; charset=utf-8", ContentType),
-        Bin = iolist_to_binary(Body),
-        ?assertNotEqual(nomatch, binary:match(Bin, ~"<title>500 -- Server Error</title>")),
-        ?assertNotEqual(nomatch, binary:match(Bin, ~"crash_on_mount"))
-    end).
+%% The crash line names the request ID in its text (a default formatter prints
+%% no metadata), and the process carries it.
+crash_log_carries_the_request_id(Config) when is_list(Config) ->
+    {Events, _} = with_events(fun() -> render_crash(arizona_crashable, crash_opts()) end),
+    [#{msg := {Format, Args}, meta := Meta}] = [
+        E
+     || #{msg := {_, A}} = E <- Events, is_list(A), lists:member(crash_on_mount, A)
+    ],
+    ?assertMatch(#{request_id := ~"abc123"}, Meta),
+    Text = unicode:characters_to_binary(io_lib:format(Format, Args)),
+    ?assertMatch({match, _}, re:run(Text, ~"^request_id=abc123 ")).
 
-%% An error page is a template, so its backend names the media type; a value
-%% with no backend is refused, logged with why, and the original error is
-%% served as plain text rather than under a guessed type.
-error_page_without_backend_is_refused(Config) when is_list(Config) ->
-    with_dev(fun() ->
-        Opts = (crash_opts())#{error_page => {?MODULE, bare_error_page}},
-        {Body, PageLog} = render_with_page_crash(Opts),
-        ?assertNotEqual(nomatch, binary:match(Body, ~"crash_on_mount")),
-        ?assertNotEqual(nomatch, binary:match(PageLog, ~"which is not a template")),
-        ?assertNotEqual(nomatch, binary:match(PageLog, ~"arizona_http:render_error_page/2")),
-        %% No argument dump: the bindings handed to the page stay out of it.
-        ?assertEqual(nomatch, binary:match(PageLog, ~"crash_on_mount"))
-    end).
-
-bare_error_page(#{error_info := #{class := error}}) ->
-    #{s => [~"oops"], d => []}.
-
-%% A page that crashes while rendering never hides the error it was asked to
-%% show: its own crash is logged and the original one is served as plain text.
-error_page_crash_falls_back_to_text(Config) when is_list(Config) ->
-    with_dev(fun() ->
-        Opts = (crash_opts())#{error_page => {?MODULE, crashing_error_page}},
-        {Body, PageLog} = render_with_page_crash(Opts),
-        ?assertNotEqual(nomatch, binary:match(Body, ~"crash_on_mount")),
-        ?assertEqual(nomatch, binary:match(Body, ~"page_broke")),
-        ?assertNotEqual(nomatch, binary:match(PageLog, ~"page_broke"))
-    end).
-
-crashing_error_page(#{error_info := #{class := error}}) ->
-    erlang:error(page_broke).
-
-%% Renders the crashing view under `Opts`, returning the plain-text body and the
-%% log line the error page's own crash produced.
-render_with_page_crash(Opts) ->
-    HandlerId = arizona_http_suite_page_log_capture,
-    ok = logger:add_handler(HandlerId, arizona_test_log_handler, #{
-        level => error,
-        config => #{pid => self()}
+%% A compile error the dev reloader holds answers every page of a dev listener
+%% with a 500 and a log line naming the ID; a production listener renders on.
+compile_error_answers_only_on_a_dev_listener(Config) when is_list(Config) ->
+    %% The reloader's own stash (a module failing to compile), set directly.
+    persistent_term:put(arizona_compile_error, #{
+        "x.erl" => [{"x.erl", [{1, erl_parse, ["oops"]}]}]
     }),
     try
-        Req = arizona_req_test_adapter:new(#{}),
-        {error, 500, ContentType, Body, _} = arizona_http:render(arizona_crashable, Req, Opts),
-        ?assertEqual(~"text/plain; charset=utf-8", ContentType),
-        {iolist_to_binary(Body), page_crash_log(1000)}
+        {Events, {ContentType, Body, _}} = with_events(fun() ->
+            render_crash(arizona_about, dev(#{}))
+        end),
+        ?assertEqual(~"text/html; charset=utf-8", ContentType),
+        ?assertNotEqual(nomatch, binary:match(Body, ~"abc123")),
+        ?assert(
+            lists:any(
+                fun(E) -> binary:match(event_text(E), ~"request_id=abc123 ") =/= nomatch end, Events
+            )
+        ),
+        ?assertMatch({ok, 200, _, _, _}, arizona_http:render(arizona_about, req(~"r"), #{}))
     after
-        logger:remove_handler(HandlerId)
+        arizona_reloader:clear_error()
     end.
 
-page_crash_log(Timeout) ->
-    receive
-        {arizona_test_log_handler, #{msg := {Format, Args}}} when is_list(Args) ->
-            Msg = unicode:characters_to_binary(io_lib:format(Format, Args)),
-            case binary:match(Msg, ~"the error page") of
-                nomatch -> page_crash_log(Timeout);
-                _ -> Msg
-            end;
-        {arizona_test_log_handler, _} ->
-            page_crash_log(Timeout)
-    after Timeout ->
-        ct:fail(no_error_page_crash_log)
-    end.
-
-%% The not-a-template explanation names a page whose atoms are outside Latin-1.
-format_error_names_a_unicode_page(Config) when is_list(Config) ->
+%% The bad-return explanation names a template whose atoms are outside Latin-1.
+format_error_names_a_unicode_template(Config) when is_list(Config) ->
     #{general := Msg} = arizona_http:format_error(
-        {error_page_not_a_template, {'中', '页'}, x}, [{arizona_http, render_error_page, 2, []}]
+        {error_template_bad_return, {'中', '页'}, x}, [{arizona_http, answer, 2, []}]
     ),
     ?assertNotEqual(nomatch, binary:match(unicode:characters_to_binary(Msg), ~"中:页/1")).
 
-with_dev(Fun) ->
-    persistent_term:put(arizona_reload_url, ~"/arizona/reload"),
-    try
-        Fun()
-    after
-        persistent_term:erase(arizona_reload_url)
-    end.
-
-%% A listener's custom error page is served under its own target's media type.
-error_page_custom_target_type(Config) when is_list(Config) ->
-    persistent_term:put(arizona_reload_url, ~"/arizona/reload"),
-    try
-        Req = arizona_req_test_adapter:new(#{}),
-        Opts = (crash_opts())#{error_page => {arizona_json_error_page, render}},
-        {error, 500, ContentType, Body, _} = arizona_http:render(arizona_crashable, Req, Opts),
-        ?assertEqual(~"application/json", ContentType),
-        ?assertMatch(#{~"type" := ~"Text"}, json:decode(iolist_to_binary(Body)))
-    after
-        persistent_term:erase(arizona_reload_url)
-    end.
-
-%% The crash is logged (arizona catches it before roadrunner's crash logger), the
-%% request's ID in the line's text (a default formatter prints no metadata) and in
-%% the process's logger metadata.
-error_page_logs_the_crash(Config) when is_list(Config) ->
-    persistent_term:erase(arizona_reload_url),
-    HandlerId = arizona_http_suite_log_capture,
+%% Runs `Fun` with this process's error log events captured; returns them (as
+%% formatted text when `with_logs/1`) beside its result.
+with_events(Fun) ->
+    HandlerId = list_to_atom(
+        "arizona_http_suite_" ++ integer_to_list(erlang:unique_integer([positive]))
+    ),
     ok = logger:add_handler(HandlerId, arizona_test_log_handler, #{
         level => error,
         config => #{pid => self()}
     }),
     try
-        Req = arizona_req_test_adapter:new(#{request_id => ~"abc123"}),
-        {error, 500, _ContentType, _Body, _} = arizona_http:render(
-            arizona_crashable, Req, crash_opts()
-        ),
-        #{msg := {Format, Args}, meta := Meta} = received_crash_log(1000),
-        ?assertMatch(#{request_id := ~"abc123"}, Meta),
-        Text = unicode:characters_to_binary(io_lib:format(Format, Args)),
-        ?assertMatch({match, _}, re:run(Text, ~"^request_id=abc123 "))
+        Result = Fun(),
+        ok = logger:remove_handler(HandlerId),
+        {drain_events(), Result}
     after
-        logger:remove_handler(HandlerId)
+        _ = logger:remove_handler(HandlerId)
     end.
 
-%% Drain forwarded log events until one carries the crash reason, else time out.
-received_crash_log(Timeout) ->
+with_logs(Fun) ->
+    {Events, Result} = with_events(Fun),
+    {[event_text(E) || E <- Events], Result}.
+
+%% Only this process's events: the cases run in parallel.
+drain_events() ->
+    Self = self(),
     receive
-        {arizona_test_log_handler, #{msg := {_, Args}} = Event} when is_list(Args) ->
-            case lists:member(crash_on_mount, Args) of
-                true -> Event;
-                false -> received_crash_log(Timeout)
-            end;
-        {arizona_test_log_handler, _} ->
-            received_crash_log(Timeout)
-    after Timeout ->
-        ct:fail(no_crash_log)
+        {arizona_test_log_handler, #{meta := #{pid := Self}} = Event} -> [Event | drain_events()];
+        {arizona_test_log_handler, _Other} -> drain_events()
+    after 0 -> []
     end.
+
+event_text(#{msg := {Format, Args}}) when is_list(Args) ->
+    unicode:characters_to_binary(io_lib:format(Format, Args));
+event_text(#{msg := Other}) ->
+    unicode:characters_to_binary(io_lib:format("~0tp", [Other])).

@@ -757,11 +757,16 @@ inject_az_attrs(Forms, Deps) ->
             L -> L
         end
     ),
+    %% The render backends this module's templates name, read at crash time to
+    %% answer a route in its own target (arizona_error_template): a crash in
+    %% `mount/1` or a middleware precedes any template that could say.
+    Backends = lists:usort(maps:values(get(?TARGETS_KEY))),
     insert_after_module(Forms, fun(Anno) ->
         %% Also records that this transform built the module (parse_transform/2).
         [{attribute, Anno, ?TRANSFORMED_ATTR, ?TRANSFORMED_MARK}] ++
             [{attribute, Anno, arizona_az_attrs, Names} || Names =/= []] ++
-            [{attribute, Anno, arizona_az_deps, Deps} || Deps =/= []]
+            [{attribute, Anno, arizona_az_deps, Deps} || Deps =/= []] ++
+            [{attribute, Anno, arizona_targets, Backends} || Backends =/= []]
     end).
 
 %% The modules this module can take markup from, as literal atoms: the component
