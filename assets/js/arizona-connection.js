@@ -292,10 +292,18 @@ let _mountProof = null;
 /**
  * An `arizona:disconnected` went out and no `arizona:connected` has since: the
  * outage it announced is still on, so a further close (a failed reconnect
- * attempt) belongs to it and announces nothing.
+ * attempt) belongs to it and announces nothing, unless it schedules a reload or
+ * changes `_willReconnect`.
  * @type {boolean}
  */
 let _outage = false;
+
+/**
+ * The `willReconnect` the outage was last announced with: a close that changes the
+ * answer is announced again, so the app never shows a stale one.
+ * @type {boolean}
+ */
+let _willReconnect = false;
 
 /**
  * An `arizona:connected` went out on this page load: a later one remounts a view
@@ -306,8 +314,9 @@ let _outage = false;
 let _hadMount = false;
 
 /**
- * Closes seen so far. A mount's `arizona:connected` waits for its frame's ops,
- * which a view transition defers; a close in between voids the announcement.
+ * Closes and failed worker starts seen so far. A mount's `arizona:connected` waits
+ * for its frame's ops, which a view transition defers; a close in between voids
+ * the announcement.
  * @type {number}
  */
 let _closeCount = 0;
@@ -320,6 +329,17 @@ let _closeCount = 0;
 function dispatchConnection(type, detail) {
     _outage = type === 'arizona:disconnected';
     document.dispatchEvent(new CustomEvent(type, { detail }));
+}
+
+/**
+ * Announce an outage, or a change in what is known about it.
+ * @param {number|null} code the close code, `null` when no socket ever opened
+ * @param {number|null} reloadInMs the delay of the page reload this scheduled
+ * @param {boolean} willReconnect the page will come back by itself
+ */
+function announceDisconnected(code, reloadInMs, willReconnect) {
+    _willReconnect = willReconnect;
+    dispatchConnection('arizona:disconnected', { code, reloadInMs, willReconnect });
 }
 
 /** Announce a mounted view, unless the socket closed after `closes` was read. */
@@ -472,8 +492,8 @@ let _dialCapped = false;
 
 /**
  * The worker will (re)open a socket: set at every spawn, cleared by a `1000` close
- * (a deliberate end, never reconnected) and by `disconnect()`. A `pagehide` keeps
- * it: the bfcache restore respawns.
+ * (a deliberate end, never reconnected), by a worker that failed to start and by
+ * `disconnect()`. A `pagehide` keeps it: the bfcache restore respawns.
  */
 let _reconnectDue = false;
 
@@ -1646,9 +1666,10 @@ function navigateEffect(full, opts, kind, transition) {
     // With no connection (`disconnect()` tore it down, or none was made) nothing
     // would carry the frame: the old page stays on screen, so no entry is pushed.
     if (!_teardown) return;
-    // After a deliberate end (`1000`), or before the page has mounted once, no
-    // socket is known to come back to ask: load the page.
-    if (_worker && !_connected && !navWaits()) {
+    // After a deliberate end (`1000`) or a worker that failed to start (which leaves
+    // none), or before the page has mounted once, no socket is known to come back to
+    // ask: load the page. A worker gone with a reconnect due is a `pagehide`'s.
+    if ((_worker || !_reconnectDue) && !_connected && !navWaits()) {
         leavePage(full, opts.replace);
         return;
     }
@@ -2240,6 +2261,22 @@ export function connect(endpoint, params = {}) {
         for (const doc of allDocs()) mountHooks(doc);
     };
 
+    // The worker never started, so no socket will open and no close will ever say so.
+    // A bfcache restore is the next try.
+    const startFailed = () => {
+        _worker?.terminate();
+        _worker = null;
+        _connected = false;
+        _mountProof = null;
+        _closeCount++;
+        _reconnectDue = false;
+        document.documentElement.classList.add('az-disconnected');
+        document.documentElement.classList.remove('az-connected');
+        // Nothing will carry the pending navigation.
+        if (!pageLoading()) loadPendingNav();
+        announceDisconnected(null, null, false);
+    };
+
     // Spawn the Worker, wire its message handler, and open the socket. Extracted
     // so a bfcache restore (`pageshow`) can re-establish the connection that
     // `pagehide` tore down. `reconnect` flags that spawn: the restored page's
@@ -2256,15 +2293,37 @@ export function connect(endpoint, params = {}) {
         // `arizona.min.js` and rewrites this reference to it, and a consumer that
         // re-bundles the built client gets the worker auto-emitted,
         // content-hashed, and its URL rewritten (no runtime-string 404).
-        _worker = new Worker(new URL('./arizona-worker.js', import.meta.url), { type: 'module' });
+        /** @type {Worker} */
+        let worker;
+        try {
+            worker = new Worker(new URL('./arizona-worker.js', import.meta.url), {
+                type: 'module',
+            });
+        } catch (err) {
+            _reconnectDue = false;
+            // Later, so a listener added right after connect() hears it. A timer, not
+            // a microtask: a listener that connects again would loop without a pause.
+            setTimeout(() => {
+                if (!signal.aborted && !_worker) startFailed();
+                // Uncaught, as thrown by connect() it would be: the console and
+                // `window`'s `error` event get it.
+                throw err;
+            }, 0);
+            return;
+        }
+        _worker = worker;
 
-        // A Worker that fails to load or throws at top level never posts [1, ...],
-        // so without this the page just silently never connects.
-        _worker.onerror = (e) => {
+        // Any message proves the script ran: the first is `[4]`, a connect attempt.
+        let started = false;
+
+        // A Worker that fails to load or throws at top level posts nothing at all.
+        worker.onerror = (e) => {
             console.error('[arizona] worker error:', e.message || e);
+            if (!started && _worker === worker) startFailed();
         };
 
-        _worker.onmessage = (e) => {
+        worker.onmessage = (e) => {
+            started = true;
             const msg = e.data;
             switch (msg[0]) {
                 case 0: {
@@ -2475,12 +2534,20 @@ export function connect(endpoint, params = {}) {
                         saveFormState(code === WS_CLOSE_CRASH ? _replayedForms : null);
                     }
                     _replayedForms.clear();
-                    // A 1000 close is a deliberate end, which the worker does not
-                    // reconnect after. Once per outage, since the worker's failed
-                    // reconnect attempts each report a close too -- and again when
-                    // this close scheduled a reload, the app's cue to save state.
-                    if (code !== WS_CLOSE_NORMAL && (!_outage || reloadInMs !== null)) {
-                        dispatchConnection('arizona:disconnected', { code, reloadInMs });
+                    // The worker reconnects after any close but a 1000, a deliberate
+                    // end; a mount-failure reload still pending brings the page back
+                    // after that one too.
+                    const willReconnect = code !== WS_CLOSE_NORMAL || _mountReloadTimer !== null;
+                    // Once per outage, since the worker's failed reconnect attempts
+                    // each report a close too -- and again when this close scheduled a
+                    // reload, the app's cue to save state, or changed whether the page
+                    // comes back by itself. A 1000 with no outage announces nothing.
+                    if (
+                        _outage
+                            ? reloadInMs !== null || willReconnect !== _willReconnect
+                            : code !== WS_CLOSE_NORMAL
+                    ) {
+                        announceDisconnected(code, reloadInMs, willReconnect);
                     }
                     break;
                 }
@@ -2581,27 +2648,26 @@ export function connect(endpoint, params = {}) {
             // A queued keep_alive fetch must not wait for a settle the page may
             // never run.
             flushKeepAlive();
-            if (_worker) {
-                // Preserve typed form fields first: the pageshow reconnect asks
-                // the server for a full resync, whose OP_REPLACE rebuilds the
-                // DOM bfcache had preserved -- the same save/restore that
-                // covers an abnormal close covers this.
-                saveFormState();
-                _worker.terminate();
-                _worker = null;
-                _connected = false;
-                _mountProof = null;
-                // Same as a close: the owed replies die with the socket.
-                dropOwedReplies();
-                _replayedForms.clear();
-                cancelMountReload();
-                cancelNavLoad();
-                // Reflect the dropped connection so a bfcache-restored snapshot
-                // shows disconnected until `pageshow` reconnects (the worker is
-                // killed abruptly, so no [2, closeCode] arrives to do this).
-                document.documentElement.classList.remove('az-connected');
-                document.documentElement.classList.add('az-disconnected');
-            }
+            // Preserve typed form fields first: the pageshow reconnect asks
+            // the server for a full resync, whose OP_REPLACE rebuilds the
+            // DOM bfcache had preserved -- the same save/restore that
+            // covers an abnormal close covers this. With no worker too (it failed
+            // to start): the restore spawns one.
+            saveFormState();
+            _worker?.terminate();
+            _worker = null;
+            _connected = false;
+            _mountProof = null;
+            // Same as a close: the owed replies die with the socket.
+            dropOwedReplies();
+            _replayedForms.clear();
+            cancelMountReload();
+            cancelNavLoad();
+            // Reflect the dropped connection so a bfcache-restored snapshot
+            // shows disconnected until `pageshow` reconnects (the worker is
+            // killed abruptly, so no [2, closeCode] arrives to do this).
+            document.documentElement.classList.remove('az-connected');
+            document.documentElement.classList.add('az-disconnected');
         },
         { signal },
     );

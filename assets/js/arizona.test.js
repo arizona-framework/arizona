@@ -6375,13 +6375,15 @@ describe('connection events', () => {
         m.simulateMessage(null, null);
         events.length = 0;
         m.simulateClose(1006);
-        expect(events).toEqual([['arizona:disconnected', { code: 1006, reloadInMs: null }]]);
+        expect(events).toEqual([
+            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+        ]);
         m.simulateOpen(true);
         m.simulateMessage(null, null, false); // the names frame: not mounted yet
         expect(events).toHaveLength(1);
         resync(m);
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1006, reloadInMs: null }],
+            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
             ['arizona:connected', { reconnect: true }],
         ]);
     });
@@ -6448,14 +6450,16 @@ describe('connection events', () => {
         m.simulateClose(1006); // a reconnect attempt that never opened
         m.simulateClose(4500); // one that opened and crashed before mounting
         m.simulateClose(1006);
-        expect(events).toEqual([['arizona:disconnected', { code: 1001, reloadInMs: null }]]);
+        expect(events).toEqual([
+            ['arizona:disconnected', { code: 1001, reloadInMs: null, willReconnect: true }],
+        ]);
         m.simulateOpen(true);
         resync(m);
         m.simulateClose(4500); // a new outage after the remount
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1001, reloadInMs: null }],
+            ['arizona:disconnected', { code: 1001, reloadInMs: null, willReconnect: true }],
             ['arizona:connected', { reconnect: true }],
-            ['arizona:disconnected', { code: 4500, reloadInMs: null }],
+            ['arizona:disconnected', { code: 4500, reloadInMs: null, willReconnect: true }],
         ]);
     });
 
@@ -6472,8 +6476,8 @@ describe('connection events', () => {
         m.simulateOpen(true);
         m.simulateClose(4501); // the reload is already pending: nothing new
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1001, reloadInMs: null }],
-            ['arizona:disconnected', { code: 4501, reloadInMs: 7500 }],
+            ['arizona:disconnected', { code: 1001, reloadInMs: null, willReconnect: true }],
+            ['arizona:disconnected', { code: 4501, reloadInMs: 7500, willReconnect: true }],
         ]);
     });
 
@@ -6481,7 +6485,9 @@ describe('connection events', () => {
         const m = await start();
         m.simulateOpen();
         m.simulateClose(4501);
-        expect(events).toEqual([['arizona:disconnected', { code: 4501, reloadInMs: 7500 }]]);
+        expect(events).toEqual([
+            ['arizona:disconnected', { code: 4501, reloadInMs: 7500, willReconnect: true }],
+        ]);
     });
 
     it('reloadInMs is null for every close that schedules no reload', async () => {
@@ -6490,7 +6496,10 @@ describe('connection events', () => {
             m.simulateOpen();
             m.simulateMessage(null, null);
             m.simulateClose(code);
-            expect(events.at(-1)).toEqual(['arizona:disconnected', { code, reloadInMs: null }]);
+            expect(events.at(-1)).toEqual([
+                'arizona:disconnected',
+                { code, reloadInMs: null, willReconnect: true },
+            ]);
             m.restore();
             mock = null;
             vi.useRealTimers();
@@ -6504,7 +6513,7 @@ describe('connection events', () => {
         m.simulateOpen(true); // the worker's reconnect resyncs the SSR page
         resync(m);
         expect(events).toEqual([
-            ['arizona:disconnected', { code: 1006, reloadInMs: null }],
+            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
             ['arizona:connected', { reconnect: false }],
         ]);
     });
@@ -6564,7 +6573,9 @@ describe('connection events', () => {
             m.simulateMessage([[8, 'page', VIEW]], null);
             m.simulateClose(1006);
             vt.run();
-            expect(events).toEqual([['arizona:disconnected', { code: 1006, reloadInMs: null }]]);
+            expect(events).toEqual([
+                ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+            ]);
             m.simulateOpen(true);
             resync(m); // no transition pending: applied at once
             expect(events.at(-1)).toEqual(['arizona:connected', { reconnect: false }]);
@@ -6583,7 +6594,7 @@ describe('connection events', () => {
         resync(m);
         expect(events).toEqual([
             ['arizona:connected', { reconnect: false }],
-            ['arizona:disconnected', { code: 1006, reloadInMs: null }],
+            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
             ['arizona:connected', { reconnect: true }],
         ]);
     });
@@ -6611,7 +6622,9 @@ describe('connection events', () => {
         events.length = 0;
         mock = setupMockWorker(mod);
         mock.simulateClose(1006);
-        expect(events).toEqual([['arizona:disconnected', { code: 1006, reloadInMs: null }]]);
+        expect(events).toEqual([
+            ['arizona:disconnected', { code: 1006, reloadInMs: null, willReconnect: true }],
+        ]);
     });
 
     it('pagehide fires nothing; the bfcache restore remounts with connected{reconnect: true}', async () => {

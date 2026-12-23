@@ -55,7 +55,7 @@ test.describe('crash recovery', () => {
         });
         await expect.poll(events, { timeout: 5000 }).toEqual([
             ['arizona:connected', { reconnect: false }],
-            ['arizona:disconnected', { code: 4500, reloadInMs: null }],
+            ['arizona:disconnected', { code: 4500, reloadInMs: null, willReconnect: true }],
             ['arizona:connected', { reconnect: true }],
         ]);
     });
