@@ -26,8 +26,8 @@
 | `src/arizona_crypto.erl`                  | Signed/encrypted value primitives -- `sign/2,3`+`verify/2` (HMAC-SHA256) and `encrypt/2,3`+`decrypt/2` (AES-256-GCM), domain-separated by `Purpose`, optional `#{ttl}`                    |
 | `src/arizona_flash.erl`                   | Signed, one-time flash cookie codec -- `encode/1`/`decode/1` (signed JSON + baked-in TTL), `resp_cookie/2`; HTTP full-page-redirect path (a live navigate carries flash in-process)       |
 | `src/arizona_session.erl`                 | Encrypted, durable session cookie codec -- `encode/1`/`decode/1` (AES-256-GCM via `arizona_crypto`, TTL = max-age), durable `resp_cookie/2`; a read does not consume                      |
-| `src/arizona_session_store.erl`           | Server-side session store behaviour -- `get/put/delete` (+ optional `child_spec/0`); opt-in via `session_store`, opaque signed-id cookie; mirrors `Plug.Session.Store`                    |
-| `src/arizona_session_store_ets.erl`       | Default in-memory `arizona_session_store` -- a supervised public-ETS owner + periodic sweep + lazy expiry; `get/put/delete` run off the request process                                   |
+| `src/arizona_session_store.erl`           | Server-side session store behaviour -- `get/put/update/delete` (+ optional `child_spec/0`); opt-in via `session_store`, opaque signed-id cookie; mirrors `Plug.Session.Store`             |
+| `src/arizona_session_store_ets.erl`       | Default in-memory `arizona_session_store` -- a supervised public-ETS owner + periodic sweep + lazy expiry; `get/put/update/delete` run off the request process                            |
 | `src/arizona_user_agent.erl`              | User-Agent classification for dual-serve views -- `browser/1`, `os/1`, `mobile/1` (best-effort); pairs with `arizona_req:user_agent/1`                                                    |
 | `src/arizona_http.erl`                    | Transport-agnostic HTTP render pipeline -- `render/3` runs middlewares and renders; `reply/3` folds it into `{Status, Headers, Body, Req}`                                                |
 | `src/arizona_controller.erl`              | Controller routes -- `dispatch/3` (pipeline + action + flush), `reply_effects/1,2` / `reply_redirect/1`, the action context, reply kinds                                                  |
@@ -2170,9 +2170,10 @@ end_pages(Channel, Url) ->
   somebody's profile) can subscribe the page to the wrong user.
 - **A patch skips `on_mount`.** Routes that share a handler must share the hook, or a patch from the
   one without it reaches the other unsubscribed.
-- **Keep a record of the logins that are valid**, as `my_logins` above. A cookie cannot be revoked,
-  and in store mode deleting the session's entry is not enough: a request already under way that
-  writes the session puts the entry back as it is answered, login and all.
+- **Keep a record of the logins that are valid**, as `my_logins` above. A cookie cannot be revoked.
+  In store mode deleting the entry ends that session for good, but the store finds none by user, and
+  a request already under way that rotates the session (`clear_session/1` then `put_session/3`)
+  stores a new one, login and all.
 - **A page with no open socket is not ended**: one in its reconnect backoff, or rendered and not
   connected yet, when the ban lands. The middleware refuses its upgrade, so it stays on screen, dead,
   until the user leaves it.
@@ -2446,7 +2447,10 @@ is flushed (a flash has its own in-process carry instead).
   re-emits the cookie only on a write. `session_id/1` returns the opaque id in server-side store
   mode (`undefined` in cookie mode or before there is a session), so an app can record it to
   revoke later; `session_error/1` reports a store read failure, kept distinct from a genuinely
-  absent session
+  absent session. A write to a session that was revoked meanwhile is dropped and sends no session
+  cookie. One to a session that could not be read raises `{session_unread, Reason}` as the response
+  is built, with the store untouched: read it first and check `session_error/1` before
+  writing
 
 ### Session and flash cookie security
 

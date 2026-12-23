@@ -99,6 +99,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([read_session/1]).
 -export([session_id/1]).
 -export([session_error/1]).
+-export([format_error/2]).
 -export([carried_cookies/1]).
 -export([seed_cookies/2]).
 -export([consumed_cookies/1]).
@@ -142,6 +143,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -ignore_xref([get_session/3]).
 -ignore_xref([session_id/1]).
 -ignore_xref([session_error/1]).
+-ignore_xref([format_error/2]).
 
 %% --------------------------------------------------------------------
 %% Types exports
@@ -197,8 +199,9 @@ Method = arizona_req:method(Req).          %% eager, no thread
     %% Set by clear_session/1: the next write rotates to a fresh id (store mode).
     session_reset => boolean(),
     session_id => binary(),
-    %% The pre-rotation id, dropped from the store on flush (store mode).
-    session_prev_id => binary(),
+    %% The id the client came with. `session_id` differs once this request minted
+    %% its own (store mode).
+    session_in_id => binary(),
     session_error => {error, term()}
 }.
 
@@ -762,20 +765,25 @@ session_outcome(_Req) ->
     untouched.
 
 -doc """
-Commits a written session to the server-side store (store mode): a dirty
-non-empty session is `put` under its id -- and, on a rotation (`clear_session/1`
-then `put_session/3`, the login pattern), the pre-rotation entry is dropped so a
-fixated id cannot be reused -- while a cleared one (logout) is deleted. A no-op
-in cookie mode or when the session is untouched.
+Commits a written session to the server-side store (store mode); a no-op in cookie
+mode or when the session is untouched.
 
-Called by the transports at response flush, beside serializing `resp_cookies/1`
-(a pure getter that performs no store writes). Flushing is the commit point, so
-the cookie and the store entry always agree: a response that is never built
-commits nothing. A `{live, ...}` render crash is not such a case -- it is caught and
-flushed as a 500 error page, so a session written before the crash does commit.
-Idempotent -- committing the same request again repeats the same put/delete.
+- A session this request started is `put` under its fresh id. On a rotation
+  (`clear_session/1` then `put_session/3`, the login pattern) the entry it replaces is
+  dropped, so a fixated id cannot be reused.
+- A session the client came with is `update`d. When it was revoked since it was read, the
+  write is dropped and the answer is `no_session`.
+- One that could not be read (`session_error/1`) raises `{session_unread, Reason}`, the
+  store untouched: the write holds nothing of what the entry does and would replace it.
+- A cleared one (logout) is deleted, unread or not.
+
+`flush/1` calls it once, last, and leaves out the session cookie of a dropped write, so
+the cookie and the store always agree. Do not write the session after it. Flushing is
+the commit point: a response that is never built commits nothing. A `{live, ...}` render
+crash is not such a case -- it is caught and flushed as a 500 error page, so a session
+written before the crash does commit.
 """.
--spec commit_session(Request) -> ok when
+-spec commit_session(Request) -> ok | no_session when
     Request :: request().
 commit_session(Req) ->
     case session_store() of
@@ -784,21 +792,32 @@ commit_session(Req) ->
     end.
 
 commit_session_store(Store, Req) ->
-    case session_outcome(Req) of
-        {write, SessionOut} ->
-            ok = Store:put(maps:get(session_id, Req), SessionOut, arizona_session:max_age()),
+    case {session_outcome(Req), Req} of
+        {untouched, _Req} ->
+            ok;
+        {clear, #{session_reset := true}} ->
+            maybe_delete_stored(Store, maps:get(session_in_id, Req, undefined));
+        {_Outcome, #{session_id := Id, session_in_id := Id, session_error := {error, Reason}}} ->
+            %% Not read, so the write holds none of what the entry does and would wipe it.
+            %% No arguments: they would put the session's data in the crash log.
+            erlang:error({session_unread, Reason}, none, [
+                {error_info, #{module => ?MODULE}}
+            ]);
+        {{write, Session}, #{session_id := Id, session_in_id := Id}} ->
+            Store:update(Id, Session, arizona_session:max_age());
+        {clear, #{session_id := Id, session_in_id := Id}} ->
+            %% Its last key was removed. `delete/1` does not tell a revoked session.
+            case Store:update(Id, #{}, arizona_session:max_age()) of
+                ok -> Store:delete(Id);
+                no_session -> no_session
+            end;
+        {{write, Session}, #{session_id := Id}} ->
+            ok = Store:put(Id, Session, arizona_session:max_age()),
             %% On a rotation (clear_session then put_session, e.g. login) drop the
             %% pre-rotation entry so a pre-login / fixated id cannot be reused.
-            maybe_delete_stored(Store, maps:get(session_prev_id, Req, undefined));
-        clear ->
-            %% Cleared (logout): drop the store entry if we know the id -- and
-            %% the pre-rotation one too, so a rotation whose writes all got
-            %% removed again (clear_session, put_session, delete_session) does
-            %% not leave the pre-login entry resolvable.
-            ok = maybe_delete_stored(Store, maps:get(session_id, Req, undefined)),
-            maybe_delete_stored(Store, maps:get(session_prev_id, Req, undefined));
-        untouched ->
-            ok
+            maybe_delete_stored(Store, maps:get(session_in_id, Req, undefined));
+        {clear, _Req} ->
+            maybe_delete_stored(Store, maps:get(session_in_id, Req, undefined))
     end.
 
 maybe_delete_stored(_Store, undefined) -> ok;
@@ -815,6 +834,9 @@ The order is part of the contract: the stash is newest first, and a browser
 keeps the **last** `Set-Cookie` for a name, so a cookie written twice must
 reach the wire in the order it was written. Emit the lines as listed.
 
+A write to a session revoked meanwhile is dropped, its cookie left out. One to a session
+the store could not read raises (see `commit_session/1`): answer it as any other crash.
+
 A server adapter calls this, or `halt_reply/1` on a middleware halt, exactly
 once for every response it builds from an Arizona request, whatever the
 response's shape: a page, a controller reply, a stream, a WebSocket upgrade
@@ -827,14 +849,22 @@ flush(Req) ->
     %% Serialize before committing: a cookie that cannot be sent raises here, and
     %% must do so before the store is written (or, on a login rotation, the old
     %% session revoked) for a response that then never goes out.
-    Lines =
-        [
-            {~"set-cookie", arizona_cookie:serialize(Name, Value, Opts)}
-         || {Name, Value, Opts} <- lists:reverse(resp_cookies(Req))
-        ] ++
-            [{Name, iolist_to_binary(Value)} || {Name, Value} <- lists:reverse(resp_headers(Req))],
-    ok = commit_session(Req),
-    Lines.
+    Lines = flush_lines(Req),
+    case commit_session(Req) of
+        ok ->
+            Lines;
+        no_session ->
+            %% The cookie names a session that is gone, and would replace the one another
+            %% response may have given the browser since.
+            flush_lines(maps:remove(session_dirty, Req))
+    end.
+
+flush_lines(Req) ->
+    [
+        {~"set-cookie", arizona_cookie:serialize(Name, Value, Opts)}
+     || {Name, Value, Opts} <- lists:reverse(resp_cookies(Req))
+    ] ++
+        [{Name, iolist_to_binary(Value)} || {Name, Value} <- lists:reverse(resp_headers(Req))].
 
 -doc """
 The response to a middleware `{halt, Request}`: its status, and its header
@@ -988,7 +1018,7 @@ seeded_flash_read(_) -> false.
 %%
 %% - The session, when written: its new value (cookie mode: a fresh encryption of
 %%   the map the flush encrypted; store mode: the signed id of the entry the flush
-%%   committed), or `clear` when cleared.
+%%   committed, or of a revoked one, which reads empty), or `clear` when cleared.
 %% - The flash, when the upgrade consumed it or set a new one: `clear` either way. A
 %%   consumed flash is gone from the browser, so replaying it would show it again;
 %%   a new one belongs to the browser's next HTTP request, and a navigate taking it
@@ -1062,6 +1092,9 @@ The first write seeds the pending session from the **incoming** session (reading
 cookie if not already read), so a write merges onto existing state even without the
 `fetch_session` middleware. Requires `secret_key` in the `arizona` application env
 (used to encrypt the cookie); errors if it is unset.
+
+In store mode, a write to a session the store failed to read makes the response fail; see
+`session_error/1`.
 """.
 -spec put_session(Request, Key, Value) -> Request when
     Request :: request(),
@@ -1080,7 +1113,8 @@ put_session(Req0, Key, Value) ->
 -doc """
 Removes `Key` from the session and marks it written. On the response the session
 serializes to the re-encrypted (still non-empty) cookie, or a clearing cookie if
-this removed the last key.
+this removed the last key. A write like `put_session/3`, so it fails the response in the
+same case.
 """.
 -spec delete_session(Request, Key) -> Request when
     Request :: request(),
@@ -1149,15 +1183,19 @@ session_id(_) -> undefined.
 
 -doc """
 Returns `{error, Reason}` when reading the server-side session failed this request, or
-`undefined` when it did not.
+`undefined` when it did not, or when nothing has read it yet (`read_session/1`, or the
+`fetch_session` middleware).
 
 Set in store mode when the store's `get/1` answers `{error, Reason}` (the backing store
 was unreachable) -- **not** for a genuinely absent, expired, or revoked session, nor a
 tampered/forged cookie, all of which read as a signed-out request with no error. Lets an
-app at the request boundary (a controller, or a middleware after `fetch_session`) log the
-outage or serve a degraded response; the auth decision is unaffected, since a failed read
-still yields an empty session. The `{error, _}` wrapper keeps any `Reason` (including
-`undefined`) distinct from the no-error sentinel.
+app at the request boundary (a controller, or a middleware after `fetch_session`) log
+the outage or serve a degraded response; the auth decision is unaffected, since a failed
+read still yields an empty session. Read the session and check this before writing it: a
+write to an unread one makes the response fail (`{session_unread, Reason}`), since it
+would replace everything stored. After `clear_session/1` (a logout, or a login) writing
+is safe. The wrapper keeps any `Reason` (including `undefined`) distinct from the
+no-error sentinel.
 """.
 -spec session_error(Request) -> {error, term()} | undefined when
     Request :: request().
@@ -1217,8 +1255,7 @@ read_session(Req0) ->
 %% reads as an empty session with no id, so a later write mints a fresh one rather than
 %% resurrecting a revoked id. A store *failure* ({error, Reason}) also reads empty (a
 %% failed read must never grant access), but records the error so an app can tell an outage
-%% from a signed-out request (session_error/1); like absence it stashes no session_id, so an
-%% outage-time write mints a fresh id rather than trusting one the store could not confirm.
+%% from a signed-out request (session_error/1).
 read_session_value(Value, Req) ->
     case session_store() of
         undefined ->
@@ -1229,7 +1266,9 @@ read_session_value(Value, Req) ->
                 {ok, Id} ->
                     case Store:get(Id) of
                         {ok, Session} ->
-                            {Session, Req#{session_in => Session, session_id => Id}};
+                            {Session, Req#{
+                                session_in => Session, session_id => Id, session_in_id => Id
+                            }};
                         no_session ->
                             {#{}, Req#{session_in => #{}}};
                         {error, _Reason} = Error ->
@@ -1241,7 +1280,10 @@ read_session_value(Value, Req) ->
                             %% captured cookie -- live until TTL. The session
                             %% DATA stays empty; a failed read grants nothing.
                             {#{}, Req#{
-                                session_in => #{}, session_id => Id, session_error => Error
+                                session_in => #{},
+                                session_id => Id,
+                                session_in_id => Id,
+                                session_error => Error
                             }}
                     end;
                 error ->
@@ -1269,26 +1311,13 @@ ensure_session_out(Req0) ->
 
 %% In store mode a write needs an id. A reset (clear_session) rotates to a fresh id
 %% at the first following write so the new session never lands under the incoming
-%% id; the old id (if a read resolved one) is kept as session_prev_id to drop from
-%% the store on flush. Otherwise reuse the id `read_session` resolved, else mint a
-%% fresh one. No-op in cookie mode, or when an unreset id is already present.
-%%
-%% Only the FIRST rotation records session_prev_id. A second clear+put in the same
-%% request would otherwise overwrite it with the first rotation's fresh id, which
-%% was never stored (the store write happens once, at flush), and the incoming
-%% entry -- the one that must die -- would stay resolvable until its TTL.
+%% id, whose entry the flush drops. Otherwise reuse the id `read_session` resolved, else
+%% mint a fresh one. No-op in cookie mode, or when an unreset id is already present.
 ensure_session_id(#{session_reset := true} = Req0) ->
     Req = maps:remove(session_reset, Req0),
     case session_store() of
-        undefined ->
-            Req;
-        _ ->
-            Fresh = Req#{session_id => arizona_session:new_id()},
-            case Req0 of
-                #{session_prev_id := _} -> Fresh;
-                #{session_id := OldId} -> Fresh#{session_prev_id => OldId};
-                #{} -> Fresh
-            end
+        undefined -> Req;
+        _ -> Req#{session_id => arizona_session:new_id()}
     end;
 ensure_session_id(#{session_id := _} = Req) ->
     Req;
@@ -1339,3 +1368,27 @@ is_decimal(<<>>) ->
     true;
 is_decimal(_Bin) ->
     false.
+
+%% --------------------------------------------------------------------
+%% Format error
+%% --------------------------------------------------------------------
+
+-doc """
+Formats `arizona_req` runtime errors into a human-readable message. Picked up by
+`erl_error:format_exception/3` via the `error_info` annotation attached at the raise site.
+""".
+-spec format_error(Reason, Stacktrace) -> ErrorInfo when
+    Reason :: term(),
+    Stacktrace :: [tuple()],
+    ErrorInfo :: #{general := iolist()}.
+format_error({session_unread, Reason}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the session was written, but the session store failed to read it first (~0tp), so "
+            "the write would replace everything it holds. Nothing was stored. Read the session "
+            "first (`arizona_req:read_session/1`, or the `fetch_session` middleware) and write "
+            "it only when `arizona_req:session_error/1` is then `undefined`; a login can call "
+            "`clear_session/1` first, which needs nothing of the old one.",
+            [Reason]
+        )
+    }.
