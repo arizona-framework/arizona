@@ -107,6 +107,12 @@ function setupMockWorker() {
         setOpen: (/** @type {boolean} */ v) => {
             open = v;
         },
+        /** The worker closed the socket on a frame it could not read. */
+        unreadable: () => {
+            open = false;
+            navRefs.clear();
+            worker.onmessage({ data: [2, 4500, true] });
+        },
         /** A message from the worker, as it is. */
         raw: (/** @type {Array<*>} */ data) => worker.onmessage({ data }),
         dial: (capped = false) => worker.onmessage({ data: [4, capped] }),
@@ -631,6 +637,78 @@ describe('a navigation and a crash', () => {
             ]);
         });
     }
+
+    it('one a person issued loads its page when a frame could not be read', async () => {
+        // Its reply may be that frame, and asking again could fail forever.
+        await connected();
+        person();
+        navigate('/next');
+        const l = await loads(() => mock.unreadable());
+        expect(l.count).toBe(1);
+        expect(l.replace).toHaveBeenCalledWith(expect.stringMatching(/\/next$/));
+        mock.open(true);
+        mock.resync();
+        expect(mock.navs()).toHaveLength(1);
+    });
+
+    for (const code of [1006, 4500]) {
+        it(`one a person issued goes out again after a ${code} of the server's or the network's`, async () => {
+            await connected();
+            person();
+            navigate('/next');
+            const l = await loads(() => mock.close(code));
+            expect(l.count).toBe(0);
+            mock.open(true);
+            mock.resync();
+            expect(mock.navs()).toHaveLength(2);
+        });
+    }
+
+    it('one nobody acted on goes out again after an unreadable frame, loading nothing', async () => {
+        // A page that navigates by itself on connect would load itself forever.
+        await connected();
+        navigate('/next');
+        const l = await loads(() => mock.unreadable());
+        expect(l.count).toBe(0);
+        mock.open(true);
+        mock.resync();
+        expect(mock.navs().map((/** @type {Array<*>} */ m) => m[1].path)).toEqual([
+            '/next',
+            '/next',
+        ]);
+    });
+
+    it('a page load already under way wins over one an unreadable frame lost', async () => {
+        await connected();
+        person();
+        navigate('/next');
+        const l = await loads(async () => {
+            navigate('/other', { full: true });
+            await Promise.resolve(); // a load starts in a microtask
+            mock.unreadable();
+        });
+        expect(l.count).toBe(1);
+        expect(l.assign).toHaveBeenCalledWith(expect.stringMatching(/\/other$/));
+    });
+
+    it('typed fields are kept across an unreadable frame', async () => {
+        const view = '<main id="page" az-view><form id="f"><input name="t" value=""></form></main>';
+        const field = () => /** @type {HTMLInputElement} */ (document.querySelector('input'));
+        await connected();
+        document.body.innerHTML = view;
+        field().value = 'typed';
+        mock.unreadable();
+        mock.open(true);
+        mock.resync(view);
+        expect(field().value).toBe('typed');
+    });
+
+    it('with nothing owed, an unreadable frame loads nothing', async () => {
+        await connected();
+        person();
+        const l = await loads(() => mock.unreadable());
+        expect(l.count).toBe(0);
+    });
 
     it('a patch owed a reply a crash lost goes out again too, its typed fields kept', async () => {
         await connected();

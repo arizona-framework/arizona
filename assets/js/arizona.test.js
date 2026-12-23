@@ -85,7 +85,6 @@ function setupMockWorker(mod, names = TEST_ATTRS) {
     // by reply ref, so a reply carrying one reports whether it put its page on screen.
     let open = false;
     const navRefs = new Map();
-    let dialPath = '';
     const navigates = (effects) =>
         (effects ?? []).some(
             (c) =>
@@ -96,7 +95,6 @@ function setupMockWorker(mod, names = TEST_ATTRS) {
     const mockWorkerInstance = {
         postMessage: (data) => {
             posted.push(data);
-            if (data[0] === 0) dialPath = new URL(data[1]).searchParams.get('_az_path') ?? '';
             if (data[0] === 1 && data[2] && open) navRefs.set(data[2].ref, data[2].path);
         },
         set onmessage(fn) {
@@ -127,20 +125,13 @@ function setupMockWorker(mod, names = TEST_ATTRS) {
         /** Simulate Worker close message [2, code] -- sets _connected=false */
         simulateClose(code = 1006) {
             open = false;
-            // On a crash, the last navigate/patch still owed is dialed when it names
-            // the dialed path.
-            const last = code === 4500 ? [...navRefs].pop() : undefined;
-            const shown = last && last[1] === dialPath ? last[0] : null;
-            // ...and names the last one it sent, which the crash may be about.
-            const sent = last ? last[0] : null;
             navRefs.clear();
-            mockWorkerInstance.onmessage({ data: [2, code, shown, sent] });
+            mockWorkerInstance.onmessage({ data: [2, code] });
         },
         /** Simulate Worker resolved message [0, ops, effects, firstAfterReconnect, azAttrs, ref, shown] */
         simulateMessage(ops, effects, firstAfterReconnect = false, ref = null) {
             const path = ref === null ? undefined : navRefs.get(ref);
             const shown = path !== undefined && navRefs.delete(ref) && !navigates(effects);
-            if (shown) dialPath = path;
             mockWorkerInstance.onmessage({
                 data: [0, ops, effects, firstAfterReconnect, null, ref, shown],
             });

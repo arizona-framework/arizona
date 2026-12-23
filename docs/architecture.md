@@ -1874,7 +1874,7 @@ matters because the JS worker treats **any non-1000 code as reconnectable**:
 | `normal` | 1000 | No reconnect |
 | `{shutdown, disconnect}` | 1000 | No reconnect -- `arizona_live:disconnect/2`, its effects shipped first (see [Ending live pages](#ending-live-pages----arizona_livedisconnect2)). An `unmount/1` that raises on the way out makes it a crash (4500) |
 | `shutdown` / `{shutdown, _}` (any other reason) | 1000 | No reconnect -- opt into the reconnect path by exiting `{shutdown, drain}` explicitly |
-| anything else, after the view mounted (a crash) | `?CLOSE_CRASH` (4500) | **Reconnects** with no page load: the worker's backoff reconnect remounts the page on screen in place, and the main thread restores typed form fields. A navigation the server could not complete was answered with the load of its page before the close; one still owed a reply is not one it failed, and goes out again once the page on screen is live (see "Reconnecting to the page on screen"). A crash within 10 s of the view's last mount (the main thread tells the worker: a first connect's frame, a reconnect's resync, a navigate's `OP_REPLACE`) does not reset the backoff, so a view that crashes right after every remount keeps backing off; the native clients apply the same rule from their `OP_REPLACE`. Crash remount is deliberately not attempted server-side |
+| anything else, after the view mounted (a crash; the web client also closes with it itself, on a frame it could not read) | `?CLOSE_CRASH` (4500) | **Reconnects** with no page load: the worker's backoff reconnect remounts the page on screen in place, and the main thread restores typed form fields. A navigation the server could not complete was answered with the load of its page before the close; one still owed a reply is not one it failed, and goes out again once the page on screen is live, except that one a person issued loads its page when the client closed on a frame it could not read (see "Reconnecting to the page on screen"). A crash within 10 s of the view's last mount (the main thread tells the worker: a first connect's frame, a reconnect's resync, a navigate's `OP_REPLACE`) does not reset the backoff, so a view that crashes right after every remount keeps backing off; the native clients apply the same rule from their `OP_REPLACE`. Crash remount is deliberately not attempted server-side |
 | a failure to mount the page on screen (its connect or a reconnect's resync) | `?CLOSE_MOUNT_FAILED` (4501) | **Reconnects**, and reloads the page after a random 5-10 s delay (the page may be stale, e.g. after a deploy); a mount that succeeds first cancels the reload. Consecutive reloads of one path are counted per tab, in one `sessionStorage` key holding `{path, count}` (a reload of another path starts over), so a failing path, which may carry a secret, never outlives the tab; only a successful mount removes it (`pagehide` and `disconnect()` just cancel the pending reload); from the 10th on the delay is 30 s, logged once per page load, and retrying never stops. Form fields saved on the close are lost by the reload, unless a reconnect mounts first and restores them. Never resets the backoff. A navigation never closes 4501 |
 
 An application stop takes the drain path: `arizona_app:prep_stop/1` drains the `arizona_http`
@@ -2789,16 +2789,16 @@ eat legitimate events from the new page). So the web client drops every view eve
 posting a `navigate` and its reply -- the frame carrying the navigate's reply ref back (its
 `OP_REPLACE`, or a navigate effect: a full-page load, where the server kept the old view, or a
 redirect, which is itself a navigate and re-arms), or a reconnect's resync `OP_REPLACE` (after
-which a navigate still owed is sent again and re-arms, see "Reconnecting to the page on screen") --
-exactly as a full page load would. The window holds the refs of the navigates in flight, so back-to-back
-navigates keep it open until the last reply, and a frame carrying no navigate's ref settles none:
-an old-page push carrying a navigate effect ahead of the reply, or the `OP_REPLACE` of a patch the
-server degraded to a replace, answers something else. A dropped event is logged by name. A `patch`
-does not arm the window: it usually keeps the view, and the client cannot know ahead that the
-server will degrade a cross-handler patch to a replace, so that case keeps the window. A debounced
-or throttled event the old page raised (before the navigate or inside its window, or before a patch
-the server degraded to a replace) is dropped when it fires after the new page is on screen. The
-native clients (Android/iOS) do not gate yet.
+which a navigate still owed is usually sent again and re-arms, see "Reconnecting to the page
+on screen") -- exactly as a full page load would. The window holds the refs of the navigates in
+flight, so back-to-back navigates keep it open until the last reply, and a frame carrying no
+navigate's ref settles none: an old-page push carrying a navigate effect ahead of the reply, or the
+`OP_REPLACE` of a patch the server degraded to a replace, answers something else. A dropped event is
+logged by name. A `patch` does not arm the window: it usually keeps the view, and the client cannot
+know ahead that the server will degrade a cross-handler patch to a replace, so that case keeps the
+window. A debounced or throttled event the old page raised (before the navigate or inside its
+window, or before a patch the server degraded to a replace) is dropped when it fires after the new
+page is on screen. The native clients (Android/iOS) do not gate yet.
 
 **Reconnecting to the page on screen.** A reconnect always dials the page the DOM holds, never the
 address bar: the resync is an `OP_REPLACE` of that view, by its id, so dialing a page the DOM does
@@ -2829,7 +2829,11 @@ A navigation the socket cannot carry waits for that page to be live again:
   the pending one). A navigation the server failed is never among them: it is answered before
   the close. One whose reply was lost on the client's side (its socket dropped while the server
   was still handling it, a `pagehide`) may have run and runs again, so a navigation must be
-  idempotent, as any request.
+  idempotent, as any request. The exception is a close the client makes itself on a frame it could
+  not read (`4500`, see [Connection events](#connection-events)): that frame may be the reply, and
+  asking again could fail forever, so a navigation a person issued loads its page instead. One
+  nobody acted on (a page navigating itself on connect) is still sent again, paced by the worker's
+  backoff, since loading it would reload the page forever.
 
 Once the frame proving the page on screen mounted is applied (the first connect's frame, a
 reconnect's resync, with its form restore and focus), the pending navigation is sent, in that same
@@ -3173,7 +3177,11 @@ down -- a hooked widget, an embedded component, a status badge:
   schedules the reload, the moment a widget has to save its state. Write listeners to be
   idempotent. `code` is the close code the browser reports: the server's (`1001` drain, `4500`
   crash, `4501` mount failure) or, for a connection that ended without a close frame -- a network
-  drop, a failed handshake, a first connect that never opened -- `1006`. `reloadInMs` is the delay
+  drop, a failed handshake, a first connect that never opened -- `1006`. The client also closes
+  with `4500` itself, on a frame it cannot read (bad JSON, a fingerprint it does not hold): the
+  page would otherwise go stale with the socket up. The error still reaches the console and
+  `window`'s `error` event, and the reconnect remounts the view, which loses its in-memory state
+  as after any dropped connection. `reloadInMs` is the delay
   of the page reload this close scheduled (a `4501`), `null` otherwise (including such a close
   while a reload is already pending). `willReconnect` says whether the page comes back by itself:
   `true` while the client retries or a reload is pending, `false` once it has stopped trying, the

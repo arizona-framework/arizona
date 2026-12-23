@@ -60,18 +60,19 @@ const W_MOUNTED = 5;
 /** WebSocket close codes used by Arizona (must match `arizona_socket.erl`). */
 const WS_CLOSE_NORMAL = 1000;
 
-/** The view crashed after it mounted. */
+/** The view crashed after it mounted, or the worker could not read a frame of it. */
 const WS_CLOSE_CRASH = 4500;
 
 /** The view failed to mount. */
 const WS_CLOSE_MOUNT_FAILED = 4501;
 
 /**
- * Crash recovery, by the server's close code.
+ * Crash recovery, by the close code.
  *
  * - WS_CLOSE_CRASH: the page is current, so the worker's backoff reconnect
  *   remounts the view in place -- no reload, which would throw away client-only
- *   state for nothing.
+ *   state for nothing. The worker closes with it too, on a frame it could not read,
+ *   and says so: a navigation a person issued is then loaded instead of sent again.
  * - WS_CLOSE_MOUNT_FAILED: the page itself may be stale (a deploy changed the
  *   route or the assets), so reload it -- after a random
  *   MOUNT_RELOAD_DELAY_MIN..MAX delay, so the tabs a bad deploy breaks don't all
@@ -1368,7 +1369,9 @@ function settleNavReplies(ref, resync) {
  * longer comes would otherwise sit armed until something re-armed it.
  *
  * The last navigate/patch still owed becomes the pending one, sent again once the
- * reconnect has put the page on screen back, whatever the close. One the server
+ * reconnect has put the page on screen back, whatever the close -- except one a
+ * person issued, at a frame the worker could not read: its page loads (the `[2]`
+ * handler). One the server
  * failed is never among them: it answers a navigation it could not complete with
  * the full load of its page. One whose reply was lost on this side (a dropped
  * socket, a `pagehide`) may have run already and runs again, so a navigation must
@@ -2489,7 +2492,7 @@ export function connect(endpoint, params = {}) {
                     break;
                 }
                 case 2: {
-                    // [2, closeCode]
+                    // [2, closeCode, unreadable?]
                     const code = msg[1];
                     // An attempt that never opened (the socket was not up).
                     const failedAttempt = !_connected;
@@ -2501,6 +2504,11 @@ export function connect(endpoint, params = {}) {
                     // resyncs the page on screen and then sends the last
                     // navigation again (`dropOwedReplies`).
                     dropOwedReplies();
+                    // The worker could not read a frame, which may be the owed reply:
+                    // asking again could fail forever, so its page loads. Only for a
+                    // person: a page that navigates by itself on connect would load
+                    // itself forever, where the backoff paces asking again.
+                    if (msg[2] === true && _pendingNav?.acted && !pageLoading()) loadPendingNav();
                     // No reconnect follows a deliberate end, and an attempt that
                     // started after the navigation was pended failing without
                     // opening says none will carry it soon: either way it is

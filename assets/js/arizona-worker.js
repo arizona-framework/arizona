@@ -14,7 +14,10 @@
  *                                                        answered a navigate/patch
  *                                                        and put its page on screen
  *   [1, isReconnect]                                  -- WS opened
- *   [2, closeCode]                                    -- WS closed
+ *   [2, closeCode, unreadable?]                       -- WS closed; `unreadable`
+ *                                                        (`true`, with a 4500): by
+ *                                                        this worker, on a frame it
+ *                                                        could not read
  *   [3]                                               -- pong to a [4] ping
  *   [4, capped]                                       -- a connect attempt started;
  *                                                        `capped`: scheduled at the
@@ -262,7 +265,10 @@ function dialPage(path, qs) {
 /** @type {number} */
 let _attempt = 0;
 
-/** Close codes (must match `arizona_socket.erl`): crash after mount, mount failed. */
+/**
+ * Close codes (must match `arizona_socket.erl`): crash after mount (this worker's too,
+ * for a frame it could not read), mount failed.
+ */
 const WS_CLOSE_CRASH = 4500;
 const WS_CLOSE_MOUNT_FAILED = 4501;
 /** What a socket this worker gave up on reports: closed with no close frame. */
@@ -437,8 +443,9 @@ let _capped = false;
  * `close` (and any frame it still delivers) finds it is not `_ws` and does nothing.
  * @param {WebSocket} ws
  * @param {number} code
+ * @param {boolean} [unreadable] closed here, on a frame that could not be read
  */
-function socketGone(ws, code) {
+function socketGone(ws, code, unreadable = false) {
     if (_ws !== ws) return;
     if (_heartbeatInterval) clearInterval(_heartbeatInterval);
     _heartbeatInterval = null;
@@ -447,7 +454,7 @@ function socketGone(ws, code) {
     // The navigations it still owed a reply are the main thread's to send again.
     _navTargets.clear();
     _closes++;
-    postMessage([2, code]);
+    postMessage(unreadable ? [2, code, true] : [2, code]);
 
     if (code === 1000) return;
     // Reset the backoff only after a working session: one that mounted its
@@ -465,6 +472,51 @@ function socketGone(ws, code) {
     _reconnecting = true;
     _capped = _attempt >= BACKOFF_CAP_ATTEMPT;
     _reconnectTimer = setTimeout(openSocket, backoff(_attempt++));
+}
+
+/**
+ * Resolve a server frame and hand it to the main thread. Throws on one it cannot
+ * read (bad JSON, statics it does not hold), before anything is posted.
+ * @param {string} data
+ */
+function readFrame(data) {
+    const msg = JSON.parse(data);
+    const ops = msg.o || null;
+    const effects = msg.e || null;
+    // The `az-*` attribute names this frame proves the app can render: the
+    // connect frame carries the compile-time union walked from the route's
+    // handler and layouts, and any later frame carries only the per-socket
+    // delta (a render-observed command attribute, a dynamically mounted
+    // component's names, a navigate target's walk). Raw names, not event
+    // types: which of them are DOM events and which are framework directives
+    // is the main thread's call, so that list lives in one place. The worker
+    // only forwards -- deriving the names here would mean a regex over
+    // serialized HTML, which cannot tell an attribute NAME from `az-` text
+    // inside an attribute VALUE and is wrong in both directions.
+
+    if (ops) {
+        resolveOps(ops);
+        flushTouchedFps();
+    }
+
+    // The flag belongs to the frame that rebuilds the DOM, not merely the first
+    // one to arrive. A reconnect opens with the declared `az-*` names, which
+    // carry no ops: letting that frame claim the flag makes the main thread
+    // restore form state against the DOM the following OP_REPLACE is about to
+    // discard, silently losing what the user had typed.
+    const firstAfterReconnect = _reconnecting && ops !== null;
+    if (firstAfterReconnect) _reconnecting = false;
+
+    const ref = msg.r ?? null;
+    const target = ref === null ? undefined : _navTargets.get(ref);
+    let shown = false;
+    if (target) {
+        _navTargets.delete(ref);
+        shown = !navigates(effects, target.href, target.base ?? target.href);
+        if (shown) dialPage(target.path, target.qs);
+    }
+
+    postMessage([0, ops, effects, firstAfterReconnect, msg.a ?? null, ref, shown]);
 }
 
 /**
@@ -526,43 +578,17 @@ function openSocket() {
             return;
         }
 
-        const msg = JSON.parse(e.data);
-        const ops = msg.o || null;
-        const effects = msg.e || null;
-        // The `az-*` attribute names this frame proves the app can render: the
-        // connect frame carries the compile-time union walked from the route's
-        // handler and layouts, and any later frame carries only the per-socket
-        // delta (a render-observed command attribute, a dynamically mounted
-        // component's names, a navigate target's walk). Raw names, not event
-        // types: which of them are DOM events and which are framework directives
-        // is the main thread's call, so that list lives in one place. The worker
-        // only forwards -- deriving the names here would mean a regex over
-        // serialized HTML, which cannot tell an attribute NAME from `az-` text
-        // inside an attribute VALUE and is wrong in both directions.
-
-        if (ops) {
-            resolveOps(ops);
-            flushTouchedFps();
+        try {
+            readFrame(e.data);
+        } catch (err) {
+            // The frame is lost, so the page would go stale with the socket up: the
+            // reconnect's resync repairs it. Detached first, so the socket's own
+            // `close` finds it is not `_ws`.
+            socketGone(ws, WS_CLOSE_CRASH, true);
+            ws.close(WS_CLOSE_CRASH);
+            // Uncaught as before: main's `onerror` and `window`'s `error` get it.
+            throw err;
         }
-
-        // The flag belongs to the frame that rebuilds the DOM, not merely the first
-        // one to arrive. A reconnect opens with the declared `az-*` names, which
-        // carry no ops: letting that frame claim the flag makes the main thread
-        // restore form state against the DOM the following OP_REPLACE is about to
-        // discard, silently losing what the user had typed.
-        const firstAfterReconnect = _reconnecting && ops !== null;
-        if (firstAfterReconnect) _reconnecting = false;
-
-        const ref = msg.r ?? null;
-        const target = ref === null ? undefined : _navTargets.get(ref);
-        let shown = false;
-        if (target) {
-            _navTargets.delete(ref);
-            shown = !navigates(effects, target.href, target.base ?? target.href);
-            if (shown) dialPage(target.path, target.qs);
-        }
-
-        postMessage([0, ops, effects, firstAfterReconnect, msg.a ?? null, ref, shown]);
     };
 
     ws.onclose = (e) => socketGone(ws, e.code);
