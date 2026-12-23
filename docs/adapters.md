@@ -44,8 +44,8 @@ the crashed route's backend (see the `arizona_http` moduledoc).
 `arizona_req:new/3` takes a `request_id` the adapter generates for each request:
 
 - **Server-generated**, never copied from the client (an `X-Request-Id` header), so a client cannot
-  make its request's log lines read as another's; the 500 a page crash answers shows it, so the
-  user can quote it.
+  make its request's log lines read as another's; the default 500 a page crash answers shows it, so
+  the user can quote it.
 - **1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`**, a token safe unescaped in a log line, a
   header or a page; `new/3` raises `{bad_request_id, Value}` on anything else. 16
   lowercase hex characters from `crypto:strong_rand_bytes(8)` is a good choice (roadrunner's own,

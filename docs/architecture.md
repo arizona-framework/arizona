@@ -216,7 +216,7 @@ The contract is enforced where it costs nothing:
   (`?connected`, `?capabilities`/`?capability`, `?reconnected`) copied in for the render, so it
   takes the branches that produced the frame. That frame locating is node-wide (the
   `arizona_reload_url` persistent term, set while any listener serves a reload route) and affects
-  only the log. Production pays one match on the route's options per HTTP response and nothing per
+  only the log. Production pays a map match on the route's options per render and nothing per
   frame.
 
 `format_error/2` (`arizona_utf8`) names the byte, its offset, the value's bytes (as
