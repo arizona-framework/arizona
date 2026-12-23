@@ -3259,8 +3259,8 @@ time on the page. Reported are:
   throw;
 - a command of an event attribute: each time for `az-submit` and `az-drop`, else once per element
   and attribute, since such an event can fire at every pointer move. One an event runs inside a view
-  transition is reported once per element and event type, for a submit or a drop too. A value under an `az-*` name
-  that is no command list is a warning only.
+  transition is reported once per element and event type, for a submit or a drop too. A value under
+  an `az-*` name that is no command list is a warning only.
 
 ```javascript
 window.addEventListener('error', ({ error, message }) => report(error ?? message));
