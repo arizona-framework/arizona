@@ -16,7 +16,7 @@
 //        should use a state-ID-keyed Map + sessionStorage, not
 //        replaceState-on-scroll.
 //   full-document load of an existing entry (reload, Back without bfcache)
-//     -> 'manual' disables the browser's restore here too, so `pagehide`
+//     -> 'manual' disables the browser's restore here too, so the unload
 //        stamps the scroll onto the entry it leaves and `connect` restores it.
 
 /**

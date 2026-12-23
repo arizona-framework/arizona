@@ -707,10 +707,12 @@ let _teardown = null;
 let _unloadingToOtherPage = false;
 
 /**
- * Whether `pagehide` may still stamp the scroll: not once `beforeunload` did, nor on a
- * Back/Forward to another document. There WebKit has already moved history to the
- * destination, and a write wipes that entry's state. Any other load started since the
- * `beforeunload` allows it again, for what was scrolled while it was slow to answer.
+ * Whether `pagehide` may stamp the scroll, which it does for what was scrolled while the
+ * next page was slow to answer. Not on a Back/Forward to another document: there WebKit
+ * has already moved history to the destination, and a write wipes that entry's state.
+ * The Navigation API announces one after its `beforeunload`. Without that API nothing
+ * tells it from another load, so a `beforeunload` that stamped is the last word; with
+ * neither (an older iOS Safari) `pagehide` still writes, and the wipe remains.
  */
 let _pagehideStamps = true;
 
@@ -2214,7 +2216,7 @@ export function connect(endpoint, params = {}) {
 
     // 'manual' also switches off the browser's own restore for a full-document
     // load of an existing entry (a reload, a Back with no bfcache), so restore
-    // the position `pagehide` stamped onto this entry. A new entry carries no
+    // the position its unload stamped onto this entry. A new entry carries no
     // stamp and falls through to the hash (or stays at the top).
     const savedScroll = history.state?._azScroll;
     if (savedScroll) {
@@ -2778,7 +2780,7 @@ export function connect(endpoint, params = {}) {
         'beforeunload',
         () => {
             stampUnloadScroll();
-            _pagehideStamps = false;
+            _pagehideStamps = !!navApi?.addEventListener;
         },
         { signal },
     );
@@ -2858,7 +2860,6 @@ export function connect(endpoint, params = {}) {
         cancelNavLoad();
         setPendingScroll(null);
         _unloadingToOtherPage = false;
-        _pagehideStamps = true;
         pageStayed();
         armPendingTransition(null);
         _heldFrames = null;

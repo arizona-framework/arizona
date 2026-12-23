@@ -1316,6 +1316,28 @@ test.describe('SPA navigation', () => {
         expect(Math.abs(y - 600)).toBeLessThanOrEqual(2);
     });
 
+    test('back restores what was scrolled while the next page was loading', async ({ page }) => {
+        await page.route('**/scroll-about', async (route) => {
+            await new Promise((r) => setTimeout(r, 900));
+            await route.continue();
+        });
+        await page.goto('/scroll-home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await page.evaluate(() => {
+            window.scrollTo(0, 300);
+            window.addEventListener('unload', () => {});
+            setTimeout(() => window.scrollTo(0, 600), 300);
+            location.href = '/scroll-about';
+        });
+        await expect(page.locator('main h1')).toHaveText('Scroll About');
+        await page.waitForSelector('#status:has-text("Connected")');
+
+        await page.goBack();
+        await expect(page.locator('main h1')).toHaveText('Scroll Home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(600);
+    });
+
     // WebKit has moved history to the destination by the `pagehide` of a Back, so a write
     // there would wipe what the page returned to had stored.
     test('back from a full-document page keeps the state of the entry it lands on', async ({

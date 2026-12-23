@@ -1037,6 +1037,8 @@ describe('a navigation and a crash', () => {
             return n > 0;
         };
 
+        // The orders real browsers fire: a traversal is announced after `beforeunload`,
+        // any other load before it (WebKit's link click after), a typed URL never.
         it('not on a traversal, `beforeunload` fired or not', async () => {
             await connected();
             fire('beforeunload');
@@ -1046,19 +1048,27 @@ describe('a navigation and a crash', () => {
             expect(writes()).toBe(false);
         });
 
-        it('not after a `beforeunload` when nothing says where the page is going', async () => {
+        it.each([
+            ['a load announced before `beforeunload`', ['push', 'beforeunload']],
+            ['one announced after it', ['beforeunload', 'push']],
+            ['a typed URL, never announced', ['beforeunload']],
+            ['a load after an abandoned Back', ['traverse', 'beforeunload']],
+            ['an unload with no `beforeunload`', []],
+        ])('but on %s', async (_name, events) => {
+            await connected();
+            for (const e of events) {
+                if (e === 'beforeunload') fire(e);
+                else announce(e);
+            }
+            expect(writes()).toBe(true);
+        });
+
+        it('without the Navigation API, only when no `beforeunload` did', async () => {
+            vi.stubGlobal('navigation', undefined);
             await connected();
             fire('beforeunload');
             expect(writes()).toBe(false);
             // Each unload is judged alone: a page the bfcache restored starts over.
-            expect(writes()).toBe(true);
-        });
-
-        it('but on any other load, and with no `beforeunload` at all', async () => {
-            await connected();
-            fire('beforeunload');
-            announce('push');
-            expect(writes()).toBe(true);
             expect(writes()).toBe(true);
         });
 
