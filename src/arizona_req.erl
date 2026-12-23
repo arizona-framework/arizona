@@ -84,6 +84,8 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([flush/1]).
 -export([halt_reply/1]).
 -export([resp_status/1]).
+-export([refuse_origin/1]).
+-export([origin_refused/1]).
 -export([put_flash/3]).
 -export([flash/1]).
 -export([flash_out/1]).
@@ -187,7 +189,8 @@ Method = arizona_req:method(Req).          %% eager, no thread
     redirect => {redirect_status(), binary()},
     resp_headers => [{binary(), iodata()}],
     resp_cookies => [{binary(), binary(), resp_cookie_opts()}],
-    resp_status => resp_status(),
+    %% `origin_refused`: the `403` of `refuse_origin/1`.
+    resp_status => resp_status() | origin_refused,
     flash_out => flash(),
     flash_in => flash(),
     flash_consumed => boolean(),
@@ -892,6 +895,21 @@ halt_reply(Req) ->
     end.
 
 -doc """
+Stashes the refusal of the request's `Origin`: a `403`, marked so a WebSocket
+upgrade tells it from any other refusal (`arizona_ws:upgrade/3`).
+""".
+-spec refuse_origin(Request) -> Request when
+    Request :: request().
+refuse_origin(Req) ->
+    Req#{resp_status => origin_refused}.
+
+-doc "Whether `refuse_origin/1` refused this request.".
+-spec origin_refused(Request) -> boolean() when
+    Request :: request().
+origin_refused(#{resp_status := origin_refused}) -> true;
+origin_refused(_) -> false.
+
+-doc """
 Stashes the HTTP status for a rendered page. Lets a view or middleware return
 a non-200 status (e.g. `401` from an auth gate, `404` from a not-found page)
 while still rendering a body. Ignored for redirects and halts, which carry
@@ -906,6 +924,7 @@ put_resp_status(Req, Status) when is_integer(Status), Status >= 100, Status =< 5
 -doc "Returns the stashed response status, or `undefined`.".
 -spec resp_status(Request) -> resp_status() | undefined when
     Request :: request().
+resp_status(#{resp_status := origin_refused}) -> 403;
 resp_status(#{resp_status := Status}) -> Status;
 resp_status(_) -> undefined.
 

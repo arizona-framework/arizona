@@ -1865,7 +1865,7 @@ lives here independent of the server.
   this socket navigates its live process: `arizona_live:navigate/3,5` are transport-facing (apps
   navigate through the `arizona_js:navigate`/`patch` effects)
 
-**Exit reason to close code** -- five cases, plus the mount-failure close, and the difference
+**Exit reason to close code** -- five cases, plus the mount-failure and refusal closes, and the difference
 matters because the JS worker treats **any non-1000 code as reconnectable**:
 
 | Exit reason | Close code | Client behaviour |
@@ -1876,6 +1876,7 @@ matters because the JS worker treats **any non-1000 code as reconnectable**:
 | `shutdown` / `{shutdown, _}` (any other reason) | 1000 | No reconnect -- opt into the reconnect path by exiting `{shutdown, drain}` explicitly |
 | anything else, after the view mounted (a crash; the web client also closes with it itself, on a frame it could not read) | `?CLOSE_CRASH` (4500) | **Reconnects** with no page load: the worker's backoff reconnect remounts the page on screen in place, and the main thread restores typed form fields. A navigation the server could not complete was answered with the load of its page before the close; one still owed a reply is not one it failed, and goes out again once the page on screen is live, except that one a person issued loads its page when the client closed on a frame it could not read (see "Reconnecting to the page on screen"). A crash within 10 s of the view's last mount (the main thread tells the worker: a first connect's frame, a reconnect's resync, a navigate's `OP_REPLACE`) does not reset the backoff, so a view that crashes right after every remount keeps backing off; the native clients apply the same rule from their `OP_REPLACE`. Crash remount is deliberately not attempted server-side |
 | a failure to mount the page on screen (its connect or a reconnect's resync) | `?CLOSE_MOUNT_FAILED` (4501) | **Reconnects**, and reloads the page after a random 5-10 s delay (the page may be stale, e.g. after a deploy); a mount that succeeds first cancels the reload. Consecutive reloads of one path are counted per tab, in one `sessionStorage` key holding `{path, count}` (a reload of another path starts over), so a failing path, which may carry a secret, never outlives the tab; only a successful mount removes it (`pagehide` and `disconnect()` just cancel the pending reload); from the 10th on the delay is 30 s, logged once per page load, and retrying never stops. Form fields saved on the close are lost by the reload, unless a reconnect mounts first and restores them. Never resets the backoff. A navigation never closes 4501 |
+| none: the route refused the upgrade, and the client asked to be told (`_az_refusal=1`) | `?CLOSE_REFUSED` (4502) | Loads the page, so the refusal's own answer shows (see [A refused reconnect](#a-refused-reconnect)). No live process ever started. The worker's next attempt is at the backoff's cap, for a load that leaves the page on screen |
 
 An application stop takes the drain path: `arizona_app:prep_stop/1` drains the `arizona_http`
 listener (its adapter's `drain/2`) instead of
@@ -1934,8 +1935,8 @@ navigation's failure: the frame is dropped and the exit decides, as below.
 A navigate/patch whose middleware halts without a redirect is not a mount failure but
 a deliberate refusal: the socket replies with a full navigation to the requested URL
 (`arizona_js:navigate(Url, #{full => true})`), so the browser loads it over HTTP and shows the
-middleware's own response at once -- a reconnect's upgrade, refused by the same middleware, never
-would. A native client takes a `full` navigate as a fresh connection to that path and query.
+middleware's own response at once. A native client takes a `full` navigate as a fresh connection to
+that path and query.
 
 A raise inside the socket itself after the mount closes the same way as a crash: `handle_in/2`
 and `handle_info/2` each catch anything their handling raises -- a handler crash, or a frame that
@@ -2174,9 +2175,11 @@ end_pages(Channel, Url) ->
   In store mode deleting the entry ends that session for good, but the store finds none by user, and
   a request already under way that rotates the session (`clear_session/1` then `put_session/3`)
   stores a new one, login and all.
-- **A page with no open socket is not ended**: one in its reconnect backoff, or rendered and not
-  connected yet, when the ban lands. The middleware refuses its upgrade, so it stays on screen, dead,
-  until the user leaves it.
+- **A page with no open socket is not ended by the ban**, but refused by the middleware at its next
+  connect. A web page in its reconnect backoff then loads itself, and the middleware's own answer
+  (the login page) shows (see [A refused reconnect](#a-refused-reconnect)). Two stay on screen, dead,
+  until the user leaves them: a page rendered and not connected yet when the ban lands, and one of a
+  client that does not ask to hear a refusal (the native clients).
 - **Do not end other pages from a mount hook** ("one tab at a time"): each page that reloads ends the
   others, which reload and end it, without end.
 - **Effects.** `arizona_js:navigate/2` with `#{full => true}` loads any URL in a browser. A `?json`
@@ -2624,8 +2627,14 @@ Transport-agnostic upgrade bootstrap for WebSocket handlers.
   - `{cont, State}` -- `State` is a map carrying `handler`, `bindings`, `on_mount`, `on_event`,
     `layouts`, `req`, `reconnect`, `fps_follow`, `capabilities` that the caller threads into `arizona_socket:init/4`
 
+- `upgrade/3(QS, Adapter, AdapterState)` -- `prepare/3` folded into the answer to the request:
+  `{reply, Status, Headers, Raw}` for a halt or an unknown path, else `{upgrade, Headers, State}`.
+  A client that sends `_az_refusal=1` gets a refusal as `{upgrade, Headers, State}` too, whose
+  `init/1` closes `4502` (see [A refused reconnect](#a-refused-reconnect))
+- `init/1(State)` -- starts the socket for an upgraded connection, or closes it for a refused one
+
 `arizona_roadrunner_ws` collapses to a few lines that call `parse_qs`, invoke
-`arizona_ws:prepare/3`, and wire the result into roadrunner's callback contract.
+`arizona_ws:upgrade/3`, and wire the result into roadrunner's callback contract.
 
 ## API -- `arizona_static.erl`
 
@@ -2700,7 +2709,8 @@ its handler needs. Middleware halts that call `arizona_req:redirect/2,3` surface
 Status, Location}` result that the transport emits as a 3xx reply.
 
 **WebSocket mount:** `arizona_roadrunner_ws:handle/1` delegates to `arizona_ws:prepare/3`, which
-reads the framework query keys -- `_az_path`, `_az_reconnect`, `_az_fps_follow`, `_az_caps` --
+reads the framework query keys -- `_az_path`, `_az_reconnect`, `_az_fps_follow`, `_az_caps` (and
+`arizona_ws:upgrade/3` reads `_az_refusal`, see [A refused reconnect](#a-refused-reconnect)) --
 resolves the route, runs middlewares (so the Origin check gates the upgrade too), and returns the
 state for the transport to hand to `arizona_socket:init/4`. The socket calls
 `arizona_live:start_link/5` (passing `self()` as transport PID, the route `on_mount` hooks, and the
@@ -2906,10 +2916,11 @@ starts (in a listener of a `dispatch_event`) does not. A connection that could n
 (see "Connection events") is served the same way. After `disconnect()` nothing runs.
 
 A reconnect attempt that never opens tells the client nothing about the page (a proxy restarting
-answers for the app, an upgrade middleware may fail once), so the worker keeps backing off and the
-page stays as it is until an attempt opens -- unless a navigation is pending: once an attempt that
+answers for the app, an upgrade middleware may answer `503`), so the worker keeps backing off and
+the page stays as it is until an attempt opens (a refusal opens, and says so with its close code: see
+[A refused reconnect](#a-refused-reconnect)) -- unless a navigation is pending: once an attempt that
 started after it was pended fails without opening, no socket is about to carry it (a server down,
-an auth gate halting the upgrade), so it runs as with no socket, a load of the address bar's URL --
+a `404`, a halt with `503`), so it runs as with no socket, a load of the address bar's URL --
 leaving the page the user was already leaving. One pended while an attempt is in flight waits for
 the next attempt, so the resync wins when the socket comes back first. One requeued from a lost
 reply waits longer: the user issued nothing while down, so it loads only once an attempt scheduled
@@ -3019,6 +3030,62 @@ whole -- fine in a `case` tail or handed to a child as a prop, but `iolist_size/
 `badarg`, and in an **attribute** value it raises `bad_template_value` carrying the whole page in
 the error term. `az:inner_content/1` documents the full set of accepted and rejected placements;
 `arizona_render_SUITE`'s `ssr_inner_content_*` cases pin them.
+
+### A refused reconnect
+
+While a page's socket is down its user may sign out or be banned, and the route's middlewares then
+refuse the reconnect. A browser hides the HTTP answer to an upgrade from the page's script, so that
+would look like a server that is down. A page that has mounted once therefore sends `_az_refusal=1`
+on every connect after that, and the server reports a refusal as a close code: the upgrade proceeds
+and the socket closes `4502` at once, with no live process, no mount and no subscription. The client
+then loads the page, in place of its history entry, and the browser shows what the middlewares
+answer.
+The flag is the client's claim, so it changes only how a refusal is told, never whether there is one.
+
+| The upgrade | Answered with the flag |
+| ----------- | ---------------------- |
+| A middleware halts (a redirect, a `4xx`, a bare halt) | `101`, then close `4502` |
+| A middleware halts with `408`, `429` or a `5xx`: come back later | That status, as without the flag; the client keeps retrying |
+| A middleware halts while the session store cannot be read (`arizona_req:session_error/1`): a login gate sees no login in an outage | The halt's HTTP answer, as without the flag; the client keeps retrying |
+| Its path is no live route: a node of a rolling deploy may not know it yet | `404`, as without the flag; the client keeps retrying |
+| Its `Origin` is refused | `403`, as without the flag |
+| Allowed | The page's resync, as without the flag |
+
+- **The route's middlewares run twice**: for the refused upgrade, then for the page load, as they do
+  for a navigation that degrades to a load. What the halt stashed (cookies, a flash, a session
+  write) goes out on the `101` as it does on the plain answer; its redirect does not. The load runs
+  the halt again, which sets its flash again, so the flash shows once.
+- **Every open page of the user goes there**, not only the one in use: each tab loads itself, and
+  signing in again in one does not bring the others back. A gate that redirects should therefore
+  remember where to return to (the path asked for, as a query param of the login page).
+- **A gate that will let the page in again must not redirect.** Maintenance mode, a dependency that
+  is down: halt with `503` (`arizona_req:put_resp_status/2`), and every open page stays where it is
+  and reconnects once the gate opens. A redirect, or a `403`, moves them all away for good.
+- **The page is told first**: `arizona:disconnected` with `code: 4502` is dispatched as the load is
+  scheduled, `reloadInMs` its delay, normally `0`. Save state in that listener, synchronously
+  (`sessionStorage`): the load starts as soon as it returns.
+- **The load replaces the page's history entry.** A navigation that is pending, or was owed a reply
+  when the socket closed, loads its own page instead.
+- **A load the user cancels** at a `beforeunload` prompt leaves the page as it is, retrying every
+  10 s or so, and is not asked for again until the page has been live once more. A navigation the
+  user makes meanwhile loads its own page.
+- **A page the browser is already leaving is left to it**: a load would throw away the answer to a
+  native form POST, or a link the user followed. The client learns of it from `beforeunload`, which
+  iOS Safari does not fire. Nothing reports the page staying after all (a download, a cancelled
+  prompt), so after 2 minutes it counts as staying and the next refusal loads it. A navigation that
+  was pending before waits as long; one issued since does not.
+- **An `arizona_js:fetch/2` in flight is waited for**, and so is a write queued behind it
+  (`on_repeat => latest`): a load would cancel both. The client asks again every 10 s or so, and the
+  first refusal that finds none loads the page; a request that signed the user in makes that attempt
+  succeed instead. After 2 minutes of finding one each time (a hung request, a poll that repeats
+  itself) the page loads anyway. A pending navigation does not wait, as a link would not, and a
+  request of the app's own `fetch()` is not seen.
+- **A load nobody asked for is bounded** as those answering a page's own navigations are: a route
+  that serves its page over HTTP and refuses each reconnect settles at one load per 30 s. A page a
+  person acted on since it mounted is no loop, and a mount drops a load still waiting.
+- **A page that never mounted does not ask**: its connect was refused just after HTTP served it, so
+  a load could repeat that forever. It keeps retrying, and so do the native clients and the
+  reference JSON client, which do not send the flag.
 
 ## Embedding client-side components
 
@@ -3173,19 +3240,21 @@ down -- a hooked widget, an embedded component, a status badge:
   Fired **once per outage, and again when a page reload gets scheduled during it or `willReconnect`
   changes**: the first close of a live (or not yet live) page announces the outage, and the
   worker's reconnect attempts that fail while the server is still down report closes of their own,
-  which announce nothing until a mount has ended the outage -- unless one is a `4501` that
-  schedules the reload, the moment a widget has to save its state. Write listeners to be
+  which announce nothing until a mount has ended the outage -- unless one is a `4501` or a `4502`
+  that schedules a page load, the moment a widget has to save its state. Write listeners to be
   idempotent. `code` is the close code the browser reports: the server's (`1001` drain, `4500`
   crash, `4501` mount failure) or, for a connection that ended without a close frame -- a network
   drop, a failed handshake, a first connect that never opened -- `1006`. The client also closes
   with `4500` itself, on a frame it cannot read (bad JSON, a fingerprint it does not hold): the
   page would otherwise go stale with the socket up. The error still reaches the console and
   `window`'s `error` event, and the reconnect remounts the view, which loses its in-memory state
-  as after any dropped connection. `reloadInMs` is the delay
-  of the page reload this close scheduled (a `4501`), `null` otherwise (including such a close
-  while a reload is already pending). `willReconnect` says whether the page comes back by itself:
-  `true` while the client retries or a reload is pending, `false` once it has stopped trying, the
-  cue to offer a reload of your own. It is `false` in two cases:
+  as after any dropped connection. `reloadInMs` is the delay of the page load this close
+  scheduled, `null` for none (one already pending included): a `4501` reloads the page after some
+  seconds, and a refused reconnect (`4502`) loads it at once, `0`, or after the wait that bounds a
+  loop, unless the load is held back (see [A refused reconnect](#a-refused-reconnect)).
+  `willReconnect` says whether the page comes back by itself: `true` while the client retries or a
+  reload is pending, `false` once it has stopped trying, the cue to offer a reload of your own. It is
+  `false` in two cases:
   - The connection could not be started at all: the client's worker script did not load (a `404`
     after a deploy, a CSP that blocks it) or failed as it ran. No socket ever existed, so `code` is
     `null`. Fired once per failed start. Links, Back/Forward and navigations then load their pages

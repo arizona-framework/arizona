@@ -1066,6 +1066,14 @@ function sendDetached(req) {
 }
 
 /**
+ * Whether a fetch is in flight or queued, which a page load would cancel or lose.
+ * (With the socket down no push_event holds a slot: the close let them go.)
+ */
+export function fetchInFlight() {
+    return _flights.size > 0;
+}
+
+/**
  * Send every `keep_alive` request still queued, as the page is hidden (`pagehide`):
  * the browser lets a keepalive request outlive the page, but a queued one would
  * otherwise wait for a settle that never runs. It goes out beside the request it

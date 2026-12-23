@@ -79,6 +79,13 @@ internal state.
 -export([bare_halt_is_403/1]).
 -export([halt_with_status_uses_that_status/1]).
 -export([ws_upgrade_halted_by_redirect_gets_the_redirect/1]).
+-export([ws_refusal_asked_for_closes_4502/1]).
+-export([ws_refusal_keeps_the_halt_cookies/1]).
+-export([ws_refusal_starts_no_page/1]).
+-export([ws_refusal_that_may_pass_keeps_its_status/1]).
+-export([ws_refusal_is_not_an_unknown_path/1]).
+-export([ws_refusal_of_a_cross_origin_upgrade_keeps_its_status/1]).
+-export([ws_refusal_asked_for_refuses_nothing_itself/1]).
 %% Session / flash
 -export([controller_session_write_sets_a_decodable_cookie/1]).
 -export([controller_session_clear_sends_a_clearing_cookie/1]).
@@ -87,6 +94,8 @@ internal state.
 -export([cookie_written_twice_sends_its_latest_value_last/1]).
 -export([store_session_write_lands_in_the_store/1]).
 -export([store_session_clear_deletes_the_entry/1]).
+-export([store_session_written_by_a_refusal_lands_in_the_store/1]).
+-export([store_outage_is_not_a_refusal/1]).
 %% WebSocket
 -export([ws_upgrade_to_live_path_opens_with_names/1]).
 -export([ws_upgrade_to_unknown_path_is_404/1]).
@@ -151,6 +160,8 @@ internal state.
 ]).
 %% The channel the `/ends` pages join.
 -define(ENDS, arizona_conformance_ends).
+%% The registered name a page that must never mount would report to.
+-define(REFUSAL_WATCHER, arizona_conformance_refusal_watcher).
 %% The registered name a held loop reports what it receives to.
 -define(LOOP_WATCHER, arizona_conformance_loop_watcher).
 
@@ -234,7 +245,14 @@ groups() ->
                 halt_redirect_carries_location_and_cookie,
                 bare_halt_is_403,
                 halt_with_status_uses_that_status,
-                ws_upgrade_halted_by_redirect_gets_the_redirect
+                ws_upgrade_halted_by_redirect_gets_the_redirect,
+                ws_refusal_asked_for_closes_4502,
+                ws_refusal_keeps_the_halt_cookies,
+                ws_refusal_starts_no_page,
+                ws_refusal_that_may_pass_keeps_its_status,
+                ws_refusal_is_not_an_unknown_path,
+                ws_refusal_of_a_cross_origin_upgrade_keeps_its_status,
+                ws_refusal_asked_for_refuses_nothing_itself
             ]},
             {session, [], [
                 controller_session_write_sets_a_decodable_cookie,
@@ -247,7 +265,9 @@ groups() ->
             %% is switched on around this group only.
             {session_store, [], [
                 store_session_write_lands_in_the_store,
-                store_session_clear_deletes_the_entry
+                store_session_clear_deletes_the_entry,
+                store_session_written_by_a_refusal_lands_in_the_store,
+                store_outage_is_not_a_refusal
             ]},
             {websocket, [], [
                 ws_upgrade_to_live_path_opens_with_names,
@@ -442,6 +462,43 @@ main_routes(AssetDir) ->
         }},
         {live, ~"/halt_status", arizona_crashable, #{
             middlewares => [fun(Req, _B) -> {halt, arizona_req:put_resp_status(Req, 401)} end]
+        }},
+        {live, ~"/halt_unavailable", arizona_crashable, #{
+            middlewares => [fun(Req, _B) -> {halt, arizona_req:put_resp_status(Req, 503)} end]
+        }},
+        {live, ~"/halt_busy", arizona_crashable, #{
+            middlewares => [fun(Req, _B) -> {halt, arizona_req:put_resp_status(Req, 429)} end]
+        }},
+        {live, ~"/halt_timeout", arizona_crashable, #{
+            middlewares => [fun(Req, _B) -> {halt, arizona_req:put_resp_status(Req, 408)} end]
+        }},
+        %% An ordinary login gate.
+        {live, ~"/halt_signed_out", arizona_crashable, #{
+            middlewares => [
+                {arizona_middleware, fetch_session},
+                fun
+                    (Req, #{session := #{~"user_id" := _}} = B) -> {cont, Req, B};
+                    (Req, _B) -> {halt, arizona_req:redirect(Req, ~"/login")}
+                end
+            ]
+        }},
+        {live, ~"/halt_session", arizona_crashable, #{
+            middlewares => [
+                fun(Req, _B) ->
+                    Req1 = arizona_req:put_session(Req, ~"seen", ~"refused"),
+                    {halt, arizona_req:redirect(Req1, ~"/login")}
+                end
+            ]
+        }},
+        %% `ws_refusal_starts_no_page` hears of a mount under the registered name.
+        {live, ~"/halt_watched", arizona_crashable, #{
+            middlewares => [fun(Req, _B) -> {halt, Req} end],
+            on_mount => [
+                fun(B) ->
+                    ?REFUSAL_WATCHER ! mounted,
+                    B
+                end
+            ]
         }},
         %% Session / flash
         {post, ~"/session_write", arizona_session_write_controller, #{}},
@@ -1085,6 +1142,70 @@ ws_upgrade_halted_by_redirect_gets_the_redirect(Config) ->
     ?assertEqual(~"/login", header(~"location", Headers)),
     ?assertMatch([<<"gate=seen", _/binary>>], cookies(~"gate", Headers)).
 
+%% A client that asked (`_az_refusal=1`) hears a refusal as a close code, whatever
+%% it is: a redirect, a status, a bare halt.
+ws_refusal_asked_for_closes_4502(Config) ->
+    [
+        begin
+            {ok, Sock} = refusal_connect(Config, Path),
+            %% The frame a browser sends as the socket opens is on its way meanwhile.
+            _MayBeClosed = arizona_wire_client:ws_send_json(Sock, [~"cached_fps", []]),
+            ?assertMatch(
+                {Path, {close, 4502, _}}, {Path, arizona_wire_client:ws_recv(Sock)}
+            ),
+            ok = arizona_wire_client:ws_close(Sock)
+        end
+     || Path <- [~"/halt_redirect", ~"/halt_status", ~"/bare_halt"]
+    ].
+
+%% What the halt stashed rides the `101` as it rides the plain answer.
+ws_refusal_keeps_the_halt_cookies(Config) ->
+    {101, Gate} = refusal_head(Config, ~"/halt_redirect", []),
+    ?assertMatch([<<"gate=seen", _/binary>>], cookies(~"gate", Gate)),
+    ?assertEqual(undefined, header(~"location", Gate)),
+    {101, Flash} = refusal_head(Config, ~"/set_flash", []),
+    ?assertMatch([<<"az_flash=", _, _/binary>>], cookies(~"az_flash", Flash)),
+    {101, Session} = refusal_head(Config, ~"/halt_session", []),
+    ?assertEqual(#{~"seen" => ~"refused"}, arizona_session:decode(session_value(Session))).
+
+ws_refusal_starts_no_page(Config) ->
+    true = register(?REFUSAL_WATCHER, self()),
+    {ok, Sock} = refusal_connect(Config, ~"/halt_watched"),
+    ?assertMatch({close, 4502, _}, arizona_wire_client:ws_recv(Sock)),
+    ?assertEqual(
+        nothing,
+        receive
+            mounted -> mounted
+        after 100 -> nothing
+        end
+    ),
+    true = unregister(?REFUSAL_WATCHER),
+    ok = arizona_wire_client:ws_close(Sock).
+
+%% `408`, `429` and a `5xx` say to come back later: the client goes on retrying.
+ws_refusal_that_may_pass_keeps_its_status(Config) ->
+    ?assertMatch({503, _}, refusal_head(Config, ~"/halt_unavailable", [])),
+    ?assertMatch({429, _}, refusal_head(Config, ~"/halt_busy", [])),
+    ?assertMatch({408, _}, refusal_head(Config, ~"/halt_timeout", [])).
+
+%% No middleware answered: a node of a rolling deploy may not know the route yet.
+ws_refusal_is_not_an_unknown_path(Config) ->
+    ?assertMatch({404, _}, refusal_head(Config, ~"/no/such/route", [])),
+    ?assertMatch({404, _}, refusal_head(Config, ~"/echo", [])).
+
+%% The flag is any client's to send, so it opens nothing to another origin.
+ws_refusal_of_a_cross_origin_upgrade_keeps_its_status(Config) ->
+    Evil = [{~"origin", ?EVIL}],
+    ?assertMatch({403, _}, refusal_head(Config, ~"/", Evil)),
+    ?assertMatch({403, _}, refusal_head(Config, ~"/halt_redirect", Evil)),
+    Same = [{~"origin", same_origin(~"http", Config)}],
+    ?assertMatch({101, _}, refusal_head(Config, ~"/halt_redirect", Same)).
+
+ws_refusal_asked_for_refuses_nothing_itself(Config) ->
+    {ok, Sock} = refusal_connect(Config, ~"/"),
+    ?assertMatch({text, _}, arizona_wire_client:ws_recv(Sock)),
+    ok = arizona_wire_client:ws_close(Sock).
+
 %% --------------------------------------------------------------------
 %% Session / flash
 %% --------------------------------------------------------------------
@@ -1141,6 +1262,26 @@ store_session_clear_deletes_the_entry(Config) ->
     {200, Headers, _} = req(Config, ~"POST", ~"/session_clear", [stored_cookie(Id)]),
     ?assertMatch([<<"az_session=;", _/binary>>], cookies(~"az_session", Headers)),
     ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
+
+store_session_written_by_a_refusal_lands_in_the_store(Config) ->
+    Id = seed_stored_session(),
+    {101, _} = refusal_head(Config, ~"/halt_session", [stored_cookie(Id)]),
+    ?assertMatch(
+        {ok, #{~"user_id" := ~"u1", ~"seen" := ~"refused"}}, arizona_session_store_ets:get(Id)
+    ).
+
+%% With the store down the gate sees an empty session and redirects, which says
+%% nothing about the user: the client goes on retrying.
+store_outage_is_not_a_refusal(Config) ->
+    Id = seed_stored_session(),
+    ok = application:set_env(arizona, session_store, arizona_failing_session_store),
+    try
+        ?assertMatch({302, _}, refusal_head(Config, ~"/halt_signed_out", [stored_cookie(Id)]))
+    after
+        ok = application:set_env(arizona, session_store, arizona_session_store_ets)
+    end,
+    ok = arizona_session_store_ets:delete(Id),
+    ?assertMatch({101, _}, refusal_head(Config, ~"/halt_signed_out", [stored_cookie(Id)])).
 
 seed_stored_session() ->
     Id = arizona_session:new_id(),
@@ -1670,6 +1811,17 @@ same_origin(Scheme, Config) ->
 
 upgrade_head(Config, Path, Headers) ->
     arizona_wire_client:ws_upgrade_head(?config(port, Config), Path, #{headers => Headers}).
+
+%% An upgrade that asks to hear a refusal as a close code.
+refusal_head(Config, Path, Headers) ->
+    arizona_wire_client:ws_upgrade_head(?config(port, Config), Path, #{
+        headers => Headers, query => [{~"_az_refusal", ~"1"}]
+    }).
+
+refusal_connect(Config, Path) ->
+    arizona_wire_client:ws_connect(?config(port, Config), Path, #{
+        query => [{~"_az_refusal", ~"1"}]
+    }).
 
 ws_connect(Config, Path) ->
     arizona_wire_client:ws_connect(?config(port, Config), Path, #{}).

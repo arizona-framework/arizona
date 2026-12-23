@@ -14,6 +14,7 @@ request, over the in-memory `arizona_req_test_adapter` (no listener).
 -export([upgrade_carries_the_flushed_lines/1]).
 -export([upgrade_state_carries_the_route_hooks/1]).
 -export([user_query_is_rebuilt_as_escaped_ascii/1]).
+-export([refusal_asked_for_closes_with_its_code/1]).
 
 all() ->
     [
@@ -21,7 +22,8 @@ all() ->
         halt_is_its_halt_reply,
         upgrade_carries_the_flushed_lines,
         upgrade_state_carries_the_route_hooks,
-        user_query_is_rebuilt_as_escaped_ascii
+        user_query_is_rebuilt_as_escaped_ascii,
+        refusal_asked_for_closes_with_its_code
     ].
 
 init_per_suite(Config) ->
@@ -87,12 +89,42 @@ user_query_is_rebuilt_as_escaped_ascii(Config) when is_list(Config) ->
         {~"k&=", ~"%&=#"},
         {~"y", ~"a b+~-._"},
         {~"_az_reconnect", ~"1"},
+        {~"_az_refusal", ~"1"},
         {~"flag", true}
     ],
     {cont, #{req := Req}} = arizona_ws:prepare(QS, arizona_req_test_adapter, raw(#{})),
     ?assertMatch(
         #{resolved_qs := ~"x=%FF&k%26%3D=%25%26%3D%23&y=a%20b%2B~-._&flag"},
         arizona_req:raw(Req)
+    ).
+
+%% The upgrade completes only to carry the close code: the socket starts no process
+%% and the 101 carries the halt's cookies, not its redirect.
+refusal_asked_for_closes_with_its_code(Config) when is_list(Config) ->
+    Gate = fun(R, _B) ->
+        R1 = arizona_req:put_resp_cookie(R, ~"gate", ~"seen", #{}),
+        {halt, arizona_req:redirect(R1, 303, ~"/login")}
+    end,
+    Raw = raw(#{middlewares => [Gate]}),
+    QS = [{~"_az_refusal", ~"1"}],
+    {upgrade, Lines, State} = arizona_ws:upgrade(
+        [{~"_az_path", ~"/"} | QS], arizona_req_test_adapter, Raw
+    ),
+    ?assertEqual([{~"set-cookie", ~"gate=seen"}], Lines),
+    ?assertMatch({close, 4502, _, _}, arizona_ws:init(State)),
+    {close, _, _, Socket} = arizona_ws:init(State),
+    ?assertEqual(undefined, arizona_socket:live_pid(Socket)),
+    %% A path that is no live route is no refusal.
+    ?assertEqual(
+        {reply, 404, [], Raw},
+        arizona_ws:upgrade([{~"_az_path", ~"/missing"} | QS], arizona_req_test_adapter, Raw)
+    ),
+    %% Any other value asks for nothing.
+    ?assertMatch(
+        {reply, 303, _, _},
+        arizona_ws:upgrade(
+            [{~"_az_path", ~"/"}, {~"_az_refusal", true}], arizona_req_test_adapter, Raw
+        )
     ).
 
 raw(RouteOpts) ->

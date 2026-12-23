@@ -17,10 +17,15 @@ view; a route lists its steps under the `middlewares` key of
 `t:arizona_live:route_opts/0`.
 
 A halting step says what the client sees by stashing a redirect
-(`arizona_req:redirect/2,3`) or a status (`arizona_req:put_resp_status/2`,
-as `check_origin/2` does with its `403`). A bare `{halt, Request}` carrying
-neither is answered `403 Forbidden` -- the same on a page render, a
-controller, and a WebSocket upgrade.
+(`arizona_req:redirect/2,3`) or a status (`arizona_req:put_resp_status/2`).
+A bare `{halt, Request}` carrying neither is answered `403 Forbidden` -- the
+same on a page render, a controller, and a WebSocket upgrade. An upgrade shows a
+browser's script no answer at all, so the web client asks to hear a refused
+reconnect as a close code and then loads the page (`arizona_ws:upgrade/3`): the
+steps run again for that load. Every open page of the user goes there, and does not come
+back by itself. A halt with `408`, `429` or a `5xx`, or one while the session store could
+not be read, is no refusal there: the page stays and the client keeps retrying. So a gate
+that will let the page in again (maintenance mode) must halt with `503`, never redirect.
 
 ## Built-in steps
 
@@ -352,7 +357,7 @@ check_origin(Req0, Bindings) ->
     Host = maps:get(~"host", Headers, undefined),
     case arizona_origin:check(Origin, Host, Scheme) of
         ok -> {cont, Req, Bindings};
-        forbidden -> {halt, arizona_req:put_resp_status(Req, 403)}
+        forbidden -> {halt, arizona_req:refuse_origin(Req)}
     end.
 
 -doc """

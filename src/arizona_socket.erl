@@ -85,6 +85,11 @@ exit: the connect's mount (`init/4`) and a reconnect's deferred resync mount,
 each up to the frame that delivers the view.
 The page itself may be stale (a deploy changed the route or the assets), so
 the client reloads it after a jittered delay.
+
+An upgrade the route refused, from a client that asked to be told, closes
+`4502` as soon as it opens, with no live process ever started (`refuse/1`, see
+`arizona_ws:upgrade/3`): the client loads the page, so the refusal's own answer
+shows.
 """.
 
 -include("arizona_wire.hrl").
@@ -99,6 +104,7 @@ the client reloads it after a jittered delay.
 %% --------------------------------------------------------------------
 
 -export([init/4]).
+-export([refuse/1]).
 -export([handle_in/2]).
 -export([handle_info/2]).
 -export([live_pid/1]).
@@ -143,6 +149,7 @@ the client reloads it after a jittered delay.
 -define(CLOSE_GOING_AWAY, 1001).
 -define(CLOSE_CRASH, 4500).
 -define(CLOSE_MOUNT_FAILED, 4501).
+-define(CLOSE_REFUSED, 4502).
 %% Backstop for a deferred reconnect resync (`_az_fps_follow`): a client that
 %% set the flag promises its `cached_fps` frame as the first frame after open,
 %% typically in flight already -- the timeout only covers one that then sends
@@ -323,6 +330,14 @@ init(Handler, Bindings, Req, Opts) ->
         {ok, Pid} = arizona_live:start_link(Handler, Bindings, self(), OnMount, ConnInfo),
         init_view(Reconnect, FpsFollow, Handler, Pid, Socket)
     end).
+
+-doc """
+Ends a connection whose page the route refused: closes `4502`, starting nothing.
+""".
+-spec refuse(Req) -> result() when
+    Req :: az:request().
+refuse(Req) ->
+    {close, ?CLOSE_REFUSED, ~"refused", #socket{req = Req}}.
 
 %% The three connect shapes, by reconnect and the client's fingerprint-follow
 %% promise.
@@ -1037,8 +1052,7 @@ patch_view(Pid, ViewId, Bindings1, RouteOpts, Socket) ->
 %%
 %% Two halts have a response only HTTP can deliver, so the client is told to
 %% load `Requested` for real, where the same middleware halts again as a real
-%% response (a reconnect would not get there: the WebSocket upgrade runs the
-%% same halting middleware and is refused). One redirects nowhere. The other
+%% response. One redirects nowhere. The other
 %% redirects to a `Location` that is not a path on this origin -- an identity
 %% provider -- which the client cannot SPA-navigate to; replaying it over HTTP
 %% rather than navigating there directly also keeps any cookie the gate set
