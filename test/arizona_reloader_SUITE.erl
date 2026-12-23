@@ -508,7 +508,7 @@ load_failure_stashes_error(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => ErrorInfo#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )

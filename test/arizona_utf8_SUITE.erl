@@ -464,7 +464,8 @@ dev_http_serves_the_located_error_page(Config) when is_list(Config) ->
         Req = arizona_req_test_adapter:new(#{}),
         {error, 500, _Type, Body, _} = arizona_http:render(?VIEW, Req, #{
             bindings => #{content => latin1()},
-            reload_url => ?RELOAD_URL
+            reload_url => ?RELOAD_URL,
+            error_template => {arizona_error_template, render}
         }),
         Bin = iolist_to_binary(Body),
         ?assertNotEqual(nomatch, binary:match(Bin, ~"not valid UTF-8")),

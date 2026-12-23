@@ -241,22 +241,29 @@ package (`arizona_roadrunner_server`, `arizona_cowboy_server`); every other key 
 own options.
 
 A page crash answers `500` and names the request's ID, which the crash's log line carries too, so
-a user's report finds it. By default the crashed route's render backend answers in its own format
-(an HTML page for an `?html` route, JSON for a `?json` one): in production it never shows the
-crash, and on a dev listener (one serving a `{reload, ...}` route) it does, the HTML one reloading
-the browser after a fix. To brand it, name your own template in the `server` map's
-`error_template`. It is handed the route's bindings, `request_id`, and `error_info` with the whole
-crash in every mode, plus `dev` and the route's `backend`. In production anything it renders
-reaches every visitor, so showing the reason or the stack there is your choice to make:
+a user's report finds it. With no `error_template` in the `server` map the body is plain text,
+`Internal Server Error` and the ID: Arizona never decides on its own to show a crash. To show the
+crash report, name it, in your development config for instance:
+
+```erlang
+{server, #{
+    adapter => arizona_roadrunner_server,
+    error_template => {arizona_error_template, render},
+    routes => [ ... ]
+}}
+```
+
+It answers in the crashed route's render backend (an HTML report for an `?html` route, which
+reloads the browser after a fix when the listener serves a `{reload, ...}` route, JSON for a
+`?json` one). To brand the page, name your own template instead. It is handed the route's
+bindings, `request_id`, and `error_info` with the whole crash and the route's `backend`; every
+visitor sees what it renders, so what it shows is your choice:
 
 ```erlang
 -module(my_error_template).
 -include_lib("arizona/include/arizona_stateless.hrl").
 -export([render/1]).
 
-%% The framework's report in dev; a branded page otherwise.
-render(#{error_info := #{dev := true}} = Bindings) ->
-    arizona_error_template:render(Bindings);
 render(Bindings) ->
     ?html({html, [], [
         {head, [], [{title, [], [~"Something went wrong"]}]},
@@ -267,8 +274,8 @@ render(Bindings) ->
     ]}).
 ```
 
-There is no need to name `arizona_error_page` as the `error_template`: the default already answers
-an HTML route with it, and naming it would answer `?json` routes with HTML too. To print the ID on
+Name `arizona_error_template` rather than `arizona_error_page`: it answers each route in its own
+backend, where the page module would answer `?json` routes with HTML. To print the ID on
 every log line of a request, set `arizona_log_formatter` as your handler's formatter (see its
 moduledoc).
 

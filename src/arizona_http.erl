@@ -33,24 +33,22 @@ session answers `500` with `cache-control: no-store` (replacing a stashed one).
 It is logged with the request's ID (`arizona_req:request_id/1`), in the line's
 text and in the process's logger metadata, and the body names the same ID.
 
-The body comes from the listener's `error_template` (a `{Module, Function}`, any
-render target), else from `arizona_error_template`, which answers in the crashed
-route's render backend (HTML for an `?html` route, JSON for a `?json` one) and as
-plain text when the route's backend cannot be told. The template is handed the
-route's bindings, `request_id`, and `error_info`: the crash (class, reason,
-stacktrace), `dev`, `handler`, `backend`, and in dev `reload_url`. A custom
-template receives the crash in production too, and anything it renders reaches
-every visitor: showing the reason or the stack there is the app's choice. The
-default never shows it in production.
+With no listener `error_template` the body is plain text: `Internal Server Error`
+and a `Request ID:` line, never the crash. A page comes only from an explicit
+`error_template` (a `{Module, Function}`, any render target), handed the route's
+bindings, `request_id`, and `error_info`: the crash (class, reason, stacktrace),
+`handler`, `backend`, and `reload_url` when the listener serves a reload route.
+Anything it renders reaches every visitor: showing the crash is the choice of
+whoever names the template. `arizona_error_template` is the framework's crash
+report, answering in the crashed route's render backend.
 
 A template that crashes, or returns neither a template nor `{ContentType, Body}`,
-is logged and answered with plain text: `Internal Server Error` and a
-`Request ID:` line, plus the crash in dev.
+is logged and answered with that same plain text.
 
-Dev is per listener: one serving a `{reload, Path, _}` route
-(`arizona_route:build_opts/2`). Only there does the 500 carry the crash by
-default, the page render with every value checked for UTF-8, and a compile error
-the dev reloader holds answer every page.
+A listener serving a `{reload, Path, _}` route (`arizona_route:build_opts/2`)
+gets the reloader's features: the page renders with every value checked for
+UTF-8, so a bad one is located at its template line, and a compile error the
+reloader holds answers every page, through the same template.
 
 A flush crash answers with no stashed cookie or header, since the flush that
 would send them is what failed. A session a middleware wrote before the render
@@ -79,8 +77,7 @@ crashed is committed with the 500: only a middleware that succeeded wrote it.
 %% Macros
 %% --------------------------------------------------------------------
 
-%% The 500 served when no page renders one: production's status line and
-%% request ID, and dev's crash detail when the listener configures no page.
+%% The 500 served when no template renders one: the status line and request ID.
 -define(TEXT_TYPE, ~"text/plain; charset=utf-8").
 
 %% --------------------------------------------------------------------
@@ -95,14 +92,13 @@ crashed is committed with the 500: only a middleware that succeeded wrote it.
 %% Types definitions
 %% --------------------------------------------------------------------
 
-%% What an error template is handed under `error_info`. `dev` is the listener's
-%% (a `{reload, ...}` route mounted on it); `backend` the route's render backend,
-%% `undefined` when its handler records none or several; `reload_url` dev only.
+%% What an error template is handed under `error_info`. `backend` is the route's
+%% render backend, `undefined` when its handler records none or several;
+%% `reload_url` is present when the listener serves a reload route.
 -nominal error_info() :: #{
     class := error | exit | throw,
     reason := term(),
     stacktrace := erlang:stacktrace(),
-    dev := boolean(),
     handler := module(),
     backend := module() | undefined,
     reload_url => binary()
@@ -210,15 +206,16 @@ format_error({error_template_bad_return, {Mod, Fun}, Value}, _Stacktrace) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
-%% A dev listener serves a `{reload, Path, _}` route; `arizona_route:build_opts/2`
-%% baked its path into the route's opts, so dev is decided per listener: a public
-%% listener on a node that also runs a dev one renders as production.
-dev(#{reload_url := _}) -> true;
-dev(#{}) -> false.
+%% Whether the listener serves a `{reload, Path, _}` route:
+%% `arizona_route:build_opts/2` baked its path into the route's opts, so it is
+%% decided per listener, and a listener with none on a node that runs the
+%% reloader gets none of its features.
+reloader(#{reload_url := _}) -> true;
+reloader(#{}) -> false.
 
 do_render(H, ArzReq, Bindings, Opts) ->
-    %% A compile error the dev reloader holds is node-wide, so only a dev listener
-    %% answers it; another renders the page as it is loaded.
+    %% A compile error the reloader holds is node-wide, so only a listener serving
+    %% a reload route answers it; another renders the page as it is loaded.
     case compile_errors(Opts) of
         undefined ->
             try
@@ -245,9 +242,9 @@ do_render(H, ArzReq, Bindings, Opts) ->
     end.
 
 compile_errors(Opts) ->
-    case dev(Opts) andalso arizona_reloader:get_error() of
+    case reloader(Opts) andalso arizona_reloader:get_error() of
         #{errors := Errors} -> Errors;
-        _NoneOrProduction -> undefined
+        _NoneOrNoReloader -> undefined
     end.
 
 %% arizona catches the crash here, before the adapter's own crash logger would
@@ -302,39 +299,40 @@ log_crash(ArzReq, Class, Reason, Stacktrace) ->
 %% click or an HTTP-form submit in between runs only under a proven name.
 %%
 %% The page is served as UTF-8, and a binary value is emitted as the bytes it
-%% holds -- checking each one was measured too costly for every render. On a dev
-%% listener the page renders with every value checked instead (arizona_utf8:
-%% render_view/2, same output, one mount), so a bad one is raised at its template
-%% line into the catch above and reaches the dev error template.
+%% holds -- checking each one was measured too costly for every render. On a
+%% listener serving a reload route the page renders with every value checked
+%% instead (arizona_utf8:render_view/2, same output, one mount), so a bad one is
+%% raised at its template line into the catch above and reaches the error template.
 render_view(H, #{layouts := Layouts} = RenderOpts, Opts) ->
     Roots = [H | [Mod || {Mod, _Fun} <:- Layouts]],
     arizona_event_attrs:embed(Roots, fun() ->
-        case dev(Opts) of
+        case reloader(Opts) of
             false -> arizona_render:render_view(H, RenderOpts);
             true -> arizona_utf8:render_view(H, RenderOpts)
         end
     end).
 
-%% The template in use is the listener's `error_template`, else
-%% `arizona_error_template`, which answers in the route's backend. It is handed the
-%% route's bindings, `request_id` and the whole crash in every mode: what a custom
-%% template shows is the app's choice, and the default strips the crash before a
-%% backend sees it in production. A template that crashes, or returns neither a
-%% template nor a valid `{ContentType, Body}`, is logged and answered with plain
-%% text, never the crash in production; a custom template does not fall back to
-%% the default, which the app chose not to use.
+%% With no listener `error_template` there is no page: plain text naming the ID.
+%% A template is handed the route's bindings, `request_id` and the whole crash:
+%% what it shows is the choice of whoever named it. One that crashes, or returns
+%% neither a template nor a valid `{ContentType, Body}`, is logged and answered
+%% with the same plain text, never the crash.
 error_body(Class, Reason, Stacktrace, {Handler, Bindings, ArzReq}, Opts) ->
     Id = arizona_req:request_id(ArzReq),
-    ErrorInfo = error_info(Class, Reason, Stacktrace, Handler, Opts),
-    Template = maps:get(error_template, Opts, {arizona_error_template, render}),
-    try
-        answer(Template, Bindings#{request_id => Id, error_info => ErrorInfo})
-    catch
-        TemplateClass:TemplateReason:TemplateStacktrace ->
-            ok = log_template_crash(
-                Id, Template, TemplateClass, TemplateReason, TemplateStacktrace
-            ),
-            {?TEXT_TYPE, arizona_error:error_text(Id, ErrorInfo)}
+    case Opts of
+        #{error_template := Template} ->
+            ErrorInfo = error_info(Class, Reason, Stacktrace, Handler, Opts),
+            try
+                answer(Template, Bindings#{request_id => Id, error_info => ErrorInfo})
+            catch
+                TemplateClass:TemplateReason:TemplateStacktrace ->
+                    ok = log_template_crash(
+                        Id, Template, TemplateClass, TemplateReason, TemplateStacktrace
+                    ),
+                    {?TEXT_TYPE, arizona_error:error_text(Id)}
+            end;
+        #{} ->
+            {?TEXT_TYPE, arizona_error:error_text(Id)}
     end.
 
 error_info(Class, Reason, Stacktrace, Handler, Opts) ->
@@ -342,7 +340,6 @@ error_info(Class, Reason, Stacktrace, Handler, Opts) ->
         class => Class,
         reason => Reason,
         stacktrace => Stacktrace,
-        dev => dev(Opts),
         handler => Handler,
         backend => backend(Handler)
     },

@@ -314,8 +314,8 @@ transforms_apply_over_the_wire(Config) when is_list(Config) ->
     ]).
 
 %% A `?json` route answers GET and HEAD with its JSON document under
-%% `application/json`, an HTML route with `text/html`, and a render crash's
-%% production 500 is plain text.
+%% `application/json`, an HTML route with `text/html`, and a render crash with
+%% no error template configured is plain text.
 page_carries_its_targets_content_type(Config) when is_list(Config) ->
     Port = ?config(port, Config),
     {200, NativeHeaders, NativeBody} = raw_get(Port, ~"/json_page", []),
@@ -328,7 +328,7 @@ page_carries_its_targets_content_type(Config) when is_list(Config) ->
     Req = manual_body_req(~"", arizona_crashable, #{crash_on_mount => true}),
     {{500, CrashHeaders, _}, _} = arizona_roadrunner_http:handle(Req),
     ?assertEqual(
-        {~"content-type", ~"text/html; charset=utf-8"},
+        {~"content-type", ~"text/plain; charset=utf-8"},
         lists:keyfind(~"content-type", 1, CrashHeaders)
     ).
 
@@ -486,9 +486,8 @@ asset_route_answers_get_and_head_only(Config) when is_list(Config) ->
 %% Dev state
 %% --------------------------------------------------------------------
 
-%% The reload URL is the node's dev signal: while set, a render crash serves the
-%% rich error page (class, reason, stack). A dev listener stopped in the same
-%% node must take it along, or this production listener keeps leaking internals.
+%% A listener serving a reload route stopped in the same node takes the node's
+%% reload URL along, and this listener, which serves none, never shows the crash.
 stopped_dev_listener_leaves_no_dev_error_page(Config) when is_list(Config) ->
     undefined = persistent_term:get(arizona_reload_url, undefined),
     Dev = arizona_dev_listener_test,

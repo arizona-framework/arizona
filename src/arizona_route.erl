@@ -311,9 +311,9 @@ The `build_opts()` a listener compiles its routes with, from its `Routes` and it
 own options: `compress` (default `true`), `error_template` when the options set
 it, and `reload_url` when `Routes` holds a `{reload, Path, _}` route (the last one,
 as the server registry picks it). Every adapter builds them here, so the
-listener option set lives in one place and dev is decided per listener: a
-listener without a reload route renders as production whatever else the node
-runs.
+listener option set lives in one place and the reloader's features are decided
+per listener: a listener without a reload route gets none of them, whatever else
+the node runs.
 """.
 -spec build_opts(Routes, ListenerOpts) -> build_opts() when
     Routes :: [route()],

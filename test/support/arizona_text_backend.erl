@@ -106,7 +106,7 @@ supports_live_root() -> false.
 content_type() -> ~"text/plain; charset=utf-8".
 
 error_template(#{request_id := Id, error_info := ErrorInfo}) ->
-    {content_type(), arizona_error:error_text(Id, ErrorInfo)}.
+    {content_type(), arizona_error:crash_text(Id, ErrorInfo)}.
 
 supports_local() -> false.
 

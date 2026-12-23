@@ -14,13 +14,16 @@ Utilities consumed across the framework:
 - `format_title/3`, `format_reason/3`, `format_fun_name/2`, `format_loc/1`
   -- format-neutral crash formatting (location title, reason summary,
   `{compile_error, _}` and `{arizona_loc, ...}` reasons, stack frames), shared
-  by the plain-text dev 500 (`format_text/3`) and any rich error page.
+  by the plain-text crash report (`format_text/3`) and any rich error page.
+- `error_text/1`, `crash_text/2` -- the plain-text 500 bodies: the request ID
+  alone, and the crash report with it.
 """.
 
 -export([did_you_mean/2]).
 -export([raise_or_propagate/6]).
 -export([format_text/3]).
--export([error_text/2]).
+-export([error_text/1]).
+-export([crash_text/2]).
 -export([format_title/3]).
 -export([format_reason/3]).
 -export([format_fun_name/2]).
@@ -106,19 +109,30 @@ raise_or_propagate(OrigReason, ST, _MFA, _Reason, _ErrorArgs, _FormatErrorMod) -
     erlang:raise(error, OrigReason, ST).
 
 -doc """
-The plain-text 500 body naming `RequestId`: in dev (`ErrorInfo` holding
-`dev := true` and the crash) the crash report followed by a `Request ID:` line, else
-only `Internal Server Error` and that line, never the crash. The fallback every
-error template shares (`arizona_http`, `arizona_error_template`, a backend answering
-plain text).
+The plain-text 500 body naming only `RequestId`: `Internal Server Error` and a
+`Request ID:` line, never the crash. What `arizona_http` answers when the listener
+sets no `error_template`, or when the one it sets crashes.
 """.
--spec error_text(RequestId, ErrorInfo) -> binary() when
-    RequestId :: binary(),
-    ErrorInfo :: map().
-error_text(Id, #{dev := true, class := Class, reason := Reason, stacktrace := Stacktrace}) ->
-    <<(format_text(Class, Reason, Stacktrace))/binary, "Request ID: ", Id/binary, "\n">>;
-error_text(Id, #{}) ->
+-spec error_text(RequestId) -> binary() when
+    RequestId :: binary().
+error_text(Id) ->
     <<"Internal Server Error\nRequest ID: ", Id/binary, "\n">>.
+
+-doc """
+The plain-text crash report (`format_text/3`) followed by a `Request ID:` line:
+what `arizona_error_template` answers for a route whose backend cannot be told,
+and what a backend answering plain text renders.
+""".
+-spec crash_text(RequestId, ErrorInfo) -> binary() when
+    RequestId :: binary(),
+    ErrorInfo :: #{
+        class := error | exit | throw,
+        reason := term(),
+        stacktrace := erlang:stacktrace(),
+        _ => _
+    }.
+crash_text(Id, #{class := Class, reason := Reason, stacktrace := Stacktrace}) ->
+    <<(format_text(Class, Reason, Stacktrace))/binary, "Request ID: ", Id/binary, "\n">>.
 
 -doc """
 A plain-text crash report: the title, the reason and one line per stack frame.

@@ -616,7 +616,7 @@ call_unmount(H, Bindings) ->
 Formats dispatcher-tagged errors raised by the `call_*` wrappers above.
 
 Picked up by `erl_error:format_exception/3` via the `error_info`
-annotation, so the dev error page (and crash log) reads a sentence
+annotation, so the crash report (and crash log) reads a sentence
 that names the failing module/callback and (when known) the view id.
 """.
 -spec format_error(Reason, Stacktrace) -> ErrorInfo when

@@ -23,7 +23,7 @@ recompile and broadcasts a reload message:
 2. Otherwise falls back to `compile:file/2` with options recovered from
    the existing module's `module_info(compile)`.
 3. On compile error, structured errors from the changed files are
-   stashed in a persistent term, per file, so the dev error page can
+   stashed in a persistent term, per file, so the crash report can
    render them on the next request. A file's errors stay until a wave
    that carries it compiles it (or drops it as deleted); a clean
    `rebar_agent` compile builds the whole project, so it clears them all.
@@ -189,7 +189,7 @@ mirroring `reload_erl/1`. Called by the dev MCP's `reload` tool.
 
 Returns `{ok, #{agent := AgentUsed, reloaded := Mods}}` on success, or
 `{error, Reason}` when the `rebar_agent` compile fails. The failure is
-reported to the caller only -- the watcher wave owns the dev error page's
+reported to the caller only -- the watcher wave owns the crash report's
 stash, and a forced sync has no changed-file list to collect structured
 errors from.
 """.
@@ -266,7 +266,7 @@ clear_error() ->
 
 -doc """
 Formats a diagnostic this module adds to the stashed compile errors, the way
-`erl_lint:format_error/1` formats its own: the dev error page calls it through
+`erl_lint:format_error/1` formats its own: the crash report calls it through
 the `{Location, Module, Reason}` triple.
 """.
 -spec format_error(Reason) -> string() when
@@ -450,7 +450,7 @@ file_errors(File) ->
 
 %% The errors of each wave file that has any, in either mode. The watcher treats
 %% a delete as a relevant event, so a wave can carry paths that no longer exist;
-%% compiling one would stash a spurious {epp, enoent} error on the dev error page.
+%% compiling one would stash a spurious {epp, enoent} error on the crash report.
 %% A deletion is not a compile error, so vanished paths are skipped (and, being in
 %% the wave, have their stashed errors dropped).
 wave_errors(Files, FileErrors) ->

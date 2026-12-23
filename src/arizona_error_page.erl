@@ -1,26 +1,25 @@
 -module(arizona_error_page).
 -moduledoc """
-The HTML backend's error template: `arizona_html:error_template/1` delegates here.
+The HTML backend's crash report: `arizona_html:error_template/1` delegates here.
 
-A crash on an `?html` route with no listener `error_template` reaches it through
-`arizona_error_template`. In dev (`error_info` holding `dev := true`) it renders
-a self-contained crash report: the title, the reason and the stack frames styled
-for monospace display, the request ID, and a small `EventSource` script on the
-listener's `reload_url` so the browser reloads as soon as the dev watcher reports
-a successful recompile. In production it renders a plain page naming only the
-request ID: the crash would reach every visitor.
+A crash on an `?html` route reaches it through `arizona_error_template`, when a
+listener names that as its `error_template`. It renders a self-contained crash
+report: the title, the reason and the stack frames styled for monospace display,
+the request ID, and, when the listener serves a reload route (`reload_url`), a
+small `EventSource` script on it so the browser reloads as soon as the reloader
+reports a successful recompile.
 
 ## Bindings
 
 - `request_id` -- the request's ID, shown so a report matches the log line.
-- `error_info` -- `dev`, `handler`, `backend`, and in dev only `class`, `reason`,
-  `stacktrace` and `reload_url`.
+- `error_info` -- `class`, `reason`, `stacktrace`, `handler`, `backend`, and
+  `reload_url` when the listener serves a reload route.
 
 ## Reason formatting
 
 The title, the reason summary and each stack frame are formatted by
 `arizona_error` (`format_title/3`, `format_reason/3`, `format_fun_name/2`,
-`format_loc/1`), the same helpers the plain-text dev 500 uses.
+`format_loc/1`), the same helpers the plain-text crash report uses.
 
 A custom error template wanting this report delegates to
 `arizona_error_template:render/1`, which reaches it for an `?html` route, rather
@@ -49,26 +48,12 @@ than calling it directly.
 %% --------------------------------------------------------------------
 
 -doc """
-Renders the crash report in dev and a plain page naming the request ID otherwise.
+Renders the crash report.
 """.
 -spec render(Context) -> arizona_template:template() when
     Context :: arizona_renderer:error_context().
-render(#{request_id := RequestId, error_info := #{dev := true} = ErrorInfo}) ->
-    crash_report(RequestId, ErrorInfo);
-render(#{request_id := RequestId}) ->
-    ?html([
-        ~"<!DOCTYPE html>",
-        {html, [], [
-            {head, [], [
-                {meta, [{charset, ~"utf-8"}]},
-                {title, [], [~"500 -- Server Error"]}
-            ]},
-            {body, [], [
-                {h1, [], [~"Something went wrong"]},
-                {p, [], [~"Request ID: ", RequestId]}
-            ]}
-        ]}
-    ]).
+render(#{request_id := RequestId, error_info := ErrorInfo}) ->
+    crash_report(RequestId, ErrorInfo).
 
 %% --------------------------------------------------------------------
 %% Internal functions
@@ -76,7 +61,7 @@ render(#{request_id := RequestId}) ->
 
 crash_report(RequestId, ErrorInfo) ->
     #{class := Class, reason := Reason, stacktrace := Stacktrace} = ErrorInfo,
-    %% Absent when a custom template delegates the dev report outside a dev listener.
+    %% Absent on a listener that serves no reload route.
     ReloadUrl = maps:get(reload_url, ErrorInfo, undefined),
     Title = arizona_error:format_title(Class, Reason, Stacktrace),
     ReasonStr = arizona_error:format_reason(Class, Reason, Stacktrace),
@@ -136,7 +121,6 @@ reload_script(Url) ->
 
 render_with_reload_url_test() ->
     ErrorInfo = #{
-        dev => true,
         handler => ?MODULE,
         backend => arizona_html,
         class => error,

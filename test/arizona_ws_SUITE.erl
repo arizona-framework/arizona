@@ -558,7 +558,8 @@ init_per_group(roadrunner, Config) ->
     ServerMod = arizona_roadrunner_server,
     {ok, _} = ServerMod:start(ws_test, #{
         transport_opts => [{port, Port}],
-        routes => Routes
+        routes => Routes,
+        error_template => {arizona_error_template, render}
     }),
     [{port, Port}, {server_mod, ServerMod} | Config];
 init_per_group(session_store, Config) ->
@@ -1528,7 +1529,7 @@ http_halt_redirect_via_req(Config) ->
     ?assertNotEqual(nomatch, binary:match(Resp, <<"location: /login">>)).
 
 http_render_crash_emits_error_page(Config) ->
-    %% HTTP: view mount raises; transport renders the dev error page with 500.
+    %% HTTP: view mount raises; the listener's crash report answers the 500.
     Port = proplists:get_value(port, Config),
     {ok, Sock} = gen_tcp:connect("localhost", Port, [binary, {active, false}]),
     Req = [

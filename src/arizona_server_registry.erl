@@ -15,8 +15,9 @@ An adapter reports each listener it starts (`listener_up/3`) and stops
   WebSocket frame's template line in the log, `arizona_utf8:locate_live/3`) and
   whether a dev MCP route is mounted (`arizona_dev_mcp_route`, read by
   `arizona_reloader:enabled/0`). A dev listener that stops takes them along.
-  Neither decides what an HTTP response shows: a page's crash detail and its
-  checked render are per listener (`arizona_route:build_opts/2`).
+  Neither decides what an HTTP response shows: a crash's body is the listener's
+  `error_template`, and the checked render is per listener
+  (`arizona_route:build_opts/2`).
 
 Everything lives in `persistent_term`s, so it needs no process: a node that
 never starts a server pays nothing, and readers never call. An adapter is never

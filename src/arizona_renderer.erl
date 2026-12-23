@@ -221,31 +221,29 @@ serving one of its views answers an HTTP request.
 """.
 -callback content_type() -> binary().
 
-%% What a backend's error template is handed: the request's ID and the crash, the
-%% crash itself (class, reason, stacktrace) only in dev -- in production the
-%% default template strips it before a backend sees it, so whatever a backend
-%% prints, the framework's own 500 never shows the crash.
+%% What a backend's error template is handed: the request's ID and the whole
+%% crash. `reload_url` is present when the listener serves a reload route.
 -type error_context() :: #{
     request_id := binary(),
     error_info := #{
-        dev := boolean(),
+        class := error | exit | throw,
+        reason := term(),
+        stacktrace := erlang:stacktrace(),
         handler := module(),
         backend := module() | undefined,
-        class => error | exit | throw,
-        reason => term(),
-        stacktrace => erlang:stacktrace(),
         reload_url => binary()
     }
 }.
 -export_type([error_context/0]).
 
 -doc """
-This backend's default answer to a page crash on a route rendering in it, called
-by `arizona_error_template` when no listener `error_template` is set. Returns a
-template of any target, or `{ContentType, Body}` for a body built without one: a
-backend is compiled before the parse transform runs and is never transformed
-itself, so it cannot build a template with its own target macro. The crash keys
-are present only in dev (`dev := true`); never show them otherwise.
+This backend's crash report for a page crash on a route rendering in it, called
+by `arizona_error_template`, which a listener names as its `error_template` to show
+the crash (in development, say). Returns a template of any target, or
+`{ContentType, Body}` for a body built without one: a backend is compiled before
+the parse transform runs and is never transformed itself, so it cannot build a
+template with its own target macro. It shows the crash: whoever named the report
+chose to see it.
 """.
 -callback error_template(Context :: error_context()) ->
     arizona_template:template() | {binary(), iodata()}.

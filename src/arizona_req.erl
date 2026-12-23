@@ -456,15 +456,15 @@ Returns route-pattern path bindings. Lazy-loaded via the adapter on
 first access, cached in the returned request for subsequent calls.
 
 A value is the octets its percent-escapes encode, not necessarily UTF-8 (as with
-`params/1`), so validate it before rendering it: a non-UTF-8 one fails a
-dev-mode render and any `?json` render (`500`), and any live frame that renders
-it: a reconnect resync (socket closed `4501`), a navigate or patch to its page
-(answered with the load of that page, then socket closed `4500`), or a later diff
-(socket closed `4500`). Only the HTTP render of a
-production `?html` page carries its raw bytes, so such a page loads and then
-dies on its first reconnect. `unicode:characters_to_binary/1` returns a binary
-unchanged only when it is UTF-8; a `*name` binding is a list of segments, so
-apply it to each (the call would join them into one).
+`params/1`), so validate it before rendering it: a non-UTF-8 one fails a render
+on a listener serving a reload route and any `?json` render (`500`), and any
+live frame that renders it: a reconnect resync (socket closed `4501`), a
+navigate or patch to its page (answered with the load of that page, then socket
+closed `4500`), or a later diff (socket closed `4500`). Only the HTTP render of
+an `?html` page on any other listener carries its raw bytes, so such a page
+loads and then dies on its first reconnect. `unicode:characters_to_binary/1`
+returns a binary unchanged only when it is UTF-8; a `*name` binding is a list of
+segments, so apply it to each (the call would join them into one).
 """.
 -spec bindings(request()) -> {bindings(), request()}.
 bindings(#{bindings := Bindings} = Req) ->

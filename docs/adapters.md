@@ -34,10 +34,10 @@ By convention an adapter also takes `compress` and `error_template`, and builds 
 `BuildOpts` it compiles its routes with by calling `arizona_route:build_opts(Routes, Opts)`
 with the listener's routes and options, never by hand: that is where the listener option set
 lives (`compress`, `error_template` when set, and `reload_url` when the listener serves a
-`{reload, Path, _}` route, which makes its live routes dev), so a new option needs no adapter
-change. `error_template` is a `{Module, Function}` answering a page crash on any of the
-listener's live routes, in any render target; unset, core's `arizona_error_template` answers in
-the crashed route's backend (see the `arizona_http` moduledoc).
+`{reload, Path, _}` route, which gives its live routes the reloader's features), so a new
+option needs no adapter change. `error_template` is a `{Module, Function}` answering a page crash
+on any of the listener's live routes, in any render target; unset, a crash answers plain text
+naming the request ID (see the `arizona_http` moduledoc).
 
 ### The request ID
 
