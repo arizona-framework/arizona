@@ -25,9 +25,11 @@ const PRELUDE = `{
 test('a page whose worker cannot read a frame reconnects and stays usable', async ({
     page,
     context,
+    browserName,
 }) => {
-    // Chromium refuses a socket from a fulfilled worker script without it.
-    await context.grantPermissions(['local-network-access']);
+    // Chromium refuses a socket from a fulfilled worker script without it; WebKit has no
+    // such permission, nor the need.
+    if (browserName !== 'webkit') await context.grantPermissions(['local-network-access']);
     await page.route(WORKER, async (route) => {
         const response = await route.fetch();
         await route.fulfill({ response, body: PRELUDE + (await response.text()) });
