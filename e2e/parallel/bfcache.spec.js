@@ -8,8 +8,8 @@ import { expect, test } from '@playwright/test';
 // (persisted). This test drives those lifecycle events against a REAL worker +
 // real WebSocket and asserts the teardown/reconnect round-trip works.
 //
-// It deliberately does NOT assert Chromium actually froze the page into the
-// bfcache: a CDP-driven browser (Playwright) disables bfcache, so the real
+// It deliberately does NOT assert the browser actually froze the page into the
+// bfcache: Chromium disables it when driven by Playwright, so the real
 // eligibility is verified out-of-band with Lighthouse. What this guards is the
 // runtime behavior of the fix, beyond the mocked-worker unit test.
 // ---------------------------------------------------------------------------
