@@ -268,7 +268,9 @@ render(Bindings) ->
 ```
 
 There is no need to name `arizona_error_page` as the `error_template`: the default already answers
-an HTML route with it, and naming it would answer `?json` routes with HTML too.
+an HTML route with it, and naming it would answer `?json` routes with HTML too. To print the ID on
+every log line of a request, set `arizona_log_formatter` as your handler's formatter (see its
+moduledoc).
 
 A config file is read by `file:consult/1`, so every route entry must be a literal **term**. That
 becomes visible once a route needs `middlewares`: a `{Module, Function}` pair is a term, but a

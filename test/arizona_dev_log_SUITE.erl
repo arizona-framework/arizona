@@ -7,6 +7,7 @@
 -export([end_per_suite/1]).
 
 -export([captures_log_events/1]).
+-export([shows_the_request_id_from_metadata/1]).
 -export([filters_by_level/1]).
 -export([filters_by_grep_case_insensitively/1]).
 -export([invalid_grep_reports_in_band/1]).
@@ -27,6 +28,7 @@ groups() ->
         %% them back by `grep`, so they share the one global buffer safely.
         {capture, [parallel], [
             captures_log_events,
+            shows_the_request_id_from_metadata,
             filters_by_level,
             filters_by_grep_case_insensitively,
             invalid_grep_reports_in_band,
@@ -66,6 +68,33 @@ captures_log_events(Config) when is_list(Config) ->
     Token = token(),
     logger:error("captured ~ts", [Token]),
     ?assertMatch([_], entries(Token)).
+
+%% A default formatter prints no metadata; the buffer names the request ID, so a
+%% crash report core does not write (a live process's) still shows it.
+shows_the_request_id_from_metadata(Config) when is_list(Config) ->
+    Token = token(),
+    {Pid, Ref} = spawn_monitor(fun() ->
+        logger:set_process_metadata(#{request_id => ~"abc123"}),
+        logger:error("with id ~ts", [Token])
+    end),
+    receive
+        {'DOWN', Ref, process, Pid, normal} -> ok
+    after 5000 -> ct:fail(logger_process_did_not_finish)
+    end,
+    logger:error("without id ~ts", [Token]),
+    {ok, Entries, _} = arizona_dev_log:tail(#{grep => Token, count => 100}),
+    [WithId] = [E || E <- Entries, binary:match(E, ~"with id") =/= nomatch],
+    [WithoutId] = [E || E <- Entries, binary:match(E, ~"without id") =/= nomatch],
+    ?assertNotEqual(nomatch, binary:match(WithId, ~"request_id=abc123 with id")),
+    ?assertEqual(nomatch, binary:match(WithoutId, ~"request_id=")),
+    %% Core's own crash line holds the ID in its text, flagged so: printed once.
+    logger:error("request_id=abc123 flagged ~ts", [Token], #{
+        request_id => ~"abc123", request_id_in_text => true
+    }),
+    {ok, Flagged, _} = arizona_dev_log:tail(#{grep => <<"flagged ", Token/binary>>, count => 10}),
+    ?assertMatch([_], Flagged),
+    [Line] = Flagged,
+    ?assertEqual(1, length(binary:matches(Line, ~"request_id=abc123"))).
 
 filters_by_level(Config) when is_list(Config) ->
     Token = token(),
