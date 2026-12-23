@@ -328,7 +328,7 @@ page_carries_its_targets_content_type(Config) when is_list(Config) ->
     Req = manual_body_req(~"", arizona_crashable, #{crash_on_mount => true}),
     {{500, CrashHeaders, _}, _} = arizona_roadrunner_http:handle(Req),
     ?assertEqual(
-        {~"content-type", ~"text/plain; charset=utf-8"},
+        {~"content-type", ~"text/html; charset=utf-8"},
         lists:keyfind(~"content-type", 1, CrashHeaders)
     ).
 

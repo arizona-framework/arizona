@@ -504,7 +504,14 @@ load_failure_stashes_error(Config) ->
         stacktrace => []
     },
     Page = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => ErrorInfo}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => ErrorInfo#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     ?assertMatch({match, _}, re:run(Page, ~"arizona_dev_ct_onload compiled but did not load")).
 

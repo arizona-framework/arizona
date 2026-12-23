@@ -1,20 +1,20 @@
 -module(arizona_error_page).
 -moduledoc """
-Stateless template that renders the dev-mode error page.
+The HTML backend's error template: `arizona_html:error_template/1` delegates here.
 
-When a request crashes, `arizona_http` builds an `error_info` map
-and calls this template's `render/1` to produce a self-contained
-HTML page with the exception class, reason, and stack frames styled
-for monospace display.
-
-If a `reload_url` is present in the bindings, the page also embeds a
-small `EventSource` script so the browser auto-reloads as soon as
-the dev watcher reports a successful recompile.
+A crash on an `?html` route with no listener `error_template` reaches it through
+`arizona_error_template`. In dev (`error_info` holding `dev := true`) it renders
+a self-contained crash report: the title, the reason and the stack frames styled
+for monospace display, the request ID, and a small `EventSource` script on the
+listener's `reload_url` so the browser reloads as soon as the dev watcher reports
+a successful recompile. In production it renders a plain page naming only the
+request ID: the crash would reach every visitor.
 
 ## Bindings
 
-- `error_info` -- map with `class`, `reason`, `stacktrace`, and
-  optional `reload_url`
+- `request_id` -- the request's ID, shown so a report matches the log line.
+- `error_info` -- `dev`, `handler`, `backend`, and in dev only `class`, `reason`,
+  `stacktrace` and `reload_url`.
 
 ## Reason formatting
 
@@ -22,8 +22,9 @@ The title, the reason summary and each stack frame are formatted by
 `arizona_error` (`format_title/3`, `format_reason/3`, `format_fun_name/2`,
 `format_loc/1`), the same helpers the plain-text dev 500 uses.
 
-This page is opt-in: a listener serves it when its config sets
-`error_page => {arizona_error_page, render}`.
+A custom error template wanting this report delegates to
+`arizona_error_template:render/1`, which reaches it for an `?html` route, rather
+than calling it directly.
 """.
 -include("arizona_stateless.hrl").
 
@@ -48,19 +49,39 @@ This page is opt-in: a listener serves it when its config sets
 %% --------------------------------------------------------------------
 
 -doc """
-Renders the error page from `error_info` bindings.
+Renders the crash report in dev and a plain page naming the request ID otherwise.
 """.
--spec render(Bindings) -> arizona_template:template() when
-    Bindings :: #{error_info := az:error_info(), _ => _}.
-render(Bindings) ->
-    ErrorInfo = maps:get(error_info, Bindings),
-    Class = maps:get(class, ErrorInfo),
-    Reason = maps:get(reason, ErrorInfo),
-    Stacktrace = maps:get(stacktrace, ErrorInfo),
+-spec render(Context) -> arizona_template:template() when
+    Context :: arizona_renderer:error_context().
+render(#{request_id := RequestId, error_info := #{dev := true} = ErrorInfo}) ->
+    crash_report(RequestId, ErrorInfo);
+render(#{request_id := RequestId}) ->
+    ?html([
+        ~"<!DOCTYPE html>",
+        {html, [], [
+            {head, [], [
+                {meta, [{charset, ~"utf-8"}]},
+                {title, [], [~"500 -- Server Error"]}
+            ]},
+            {body, [], [
+                {h1, [], [~"Something went wrong"]},
+                {p, [], [~"Request ID: ", RequestId]}
+            ]}
+        ]}
+    ]).
+
+%% --------------------------------------------------------------------
+%% Internal functions
+%% --------------------------------------------------------------------
+
+crash_report(RequestId, ErrorInfo) ->
+    #{class := Class, reason := Reason, stacktrace := Stacktrace} = ErrorInfo,
+    %% Absent when a custom template delegates the dev report outside a dev listener.
     ReloadUrl = maps:get(reload_url, ErrorInfo, undefined),
     Title = arizona_error:format_title(Class, Reason, Stacktrace),
     ReasonStr = arizona_error:format_reason(Class, Reason, Stacktrace),
-    ?html(
+    ?html([
+        ~"<!DOCTYPE html>",
         {html, [], [
             {head, [], [
                 {meta, [{charset, ~"utf-8"}]},
@@ -70,6 +91,7 @@ render(Bindings) ->
                     *{margin:0;padding:0;box-sizing:border-box}
                     body{font-family:monospace;background:#1e1e2e;color:#cdd6f4;padding:2rem}
                     h1{color:#f38ba8;font-size:1.4rem;margin-bottom:1rem}
+                    .request-id{color:#9399b2;margin-bottom:1rem}
                     .reason{background:#313244;padding:1rem;border-radius:6px;
                     margin-bottom:1.5rem;overflow-x:auto;white-space:pre-wrap;word-break:break-all}
                     .frame{padding:.5rem 1rem;border-left:2px solid #45475a}
@@ -79,6 +101,7 @@ render(Bindings) ->
             ]},
             {body, [], [
                 {h1, [], [Title]},
+                {p, [{class, ~"request-id"}], [~"Request ID: ", RequestId]},
                 {pre, [{class, ~"reason"}], [ReasonStr]},
                 {'div', [{id, ~"stacktrace"}], [
                     ?each(
@@ -97,11 +120,7 @@ render(Bindings) ->
                 ?raw(reload_script(ReloadUrl))
             ]}
         ]}
-    ).
-
-%% --------------------------------------------------------------------
-%% Internal functions
-%% --------------------------------------------------------------------
+    ]).
 
 %% Trusted, framework-built markup -- the caller wraps it in `?raw` so the
 %% content slot splices it verbatim and the browser sees a real <script> tag
@@ -117,12 +136,15 @@ reload_script(Url) ->
 
 render_with_reload_url_test() ->
     ErrorInfo = #{
+        dev => true,
+        handler => ?MODULE,
+        backend => arizona_html,
         class => error,
         reason => badarg,
         stacktrace => [],
         reload_url => <<"/reload">>
     },
-    Tmpl = render(#{error_info => ErrorInfo}),
+    Tmpl = render(#{request_id => <<"r1">>, error_info => ErrorInfo}),
     HTML = iolist_to_binary(arizona_render:render_to_iolist(Tmpl)),
     %% Must be a real <script> tag, not escaped text -- assert the literal
     %% opening tag is present and that no escaped form (&lt;script&gt;) leaked.

@@ -634,6 +634,7 @@
 -export([scope_slot_keeps_static_marker_text/1]).
 -export([scope_repeated_stateless_keeps_static_marker_text/1]).
 -export([az_attrs_records_command_names/1]).
+-export([targets_record_the_backends_used/1]).
 -export([builder_of_other_target_rejected/1]).
 -export([builder_outside_core_folds/1]).
 -export([builder_non_command_not_folded/1]).
@@ -1382,6 +1383,7 @@ groups() ->
         ]},
         {az_attrs, [parallel], [
             az_attrs_records_command_names,
+            targets_record_the_backends_used,
             builder_of_other_target_rejected,
             builder_outside_core_folds,
             builder_non_command_not_folded,
@@ -13655,6 +13657,27 @@ builder_non_command_not_folded(Config) when is_list(Config) ->
         "{button, [{title, pt_ext_builder_label:label(~\"t\")}], []}). "
     ),
     ?assertMatch([_], maps:get(d, Mod:render(#{}))).
+
+%% A module records the render backends its templates name (`-arizona_targets`),
+%% read at crash time to answer a route in its own target; a module naming none
+%% records none.
+targets_record_the_backends_used(Config) when is_list(Config) ->
+    HtmlOnly = compile_module(
+        "-module(pt_targets_html). -export([render/1]). "
+        "render(_B) -> arizona_template:target(arizona_html, {'p', [], [<<\"x\">>]}). "
+    ),
+    Both = compile_module(
+        "-module(pt_targets_both). -export([page/1, native/1]). "
+        "page(_B) -> arizona_template:target(arizona_html, {'p', [], [<<\"x\">>]}). "
+        "native(_B) -> arizona_template:target(arizona_json, {'Text', [], [<<\"x\">>]}). "
+    ),
+    None = compile_module("-module(pt_targets_none). -export([f/0]). f() -> ok. "),
+    Targets = fun(Mod) ->
+        proplists:get_all_values(arizona_targets, Mod:module_info(attributes))
+    end,
+    ?assertEqual([[arizona_html]], Targets(HtmlOnly)),
+    ?assertEqual([[arizona_html, arizona_json]], Targets(Both)),
+    ?assertEqual([], Targets(None)).
 
 az_attrs_records_command_names(Config) when is_list(Config) ->
     Mod = compile_module(

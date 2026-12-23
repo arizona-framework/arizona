@@ -29,13 +29,11 @@ start() ->
     }),
     ok.
 
-%% The rich HTML dev error page is opt-in; the crash e2e specs assert on it.
 %% Exposed so the outage fixture (arizona_outage_admin) can bring it back up.
 start_listener() ->
     arizona_roadrunner_server:start(http, #{
         transport_opts => [{port, {env, "PORT", 4040}}],
-        routes => routes(),
-        error_page => {arizona_error_page, render}
+        routes => routes()
     }).
 
 %% The dev server's routes. Exposed so the dev MCP server's `list_routes` tool

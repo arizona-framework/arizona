@@ -2348,7 +2348,14 @@ error_page_typical_crash(Config) when is_list(Config) ->
         ]
     },
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     ?assertMatch({match, _}, re:run(Result, <<"<h1">>)),
     ?assertMatch({match, _}, re:run(Result, <<"bad argument">>)),
@@ -2363,7 +2370,14 @@ error_page_empty_stacktrace(Config) when is_list(Config) ->
         stacktrace => []
     },
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     ?assertMatch({match, _}, re:run(Result, <<"<h1">>)),
     ?assertMatch({match, _}, re:run(Result, <<"id=\"stacktrace\"">>)).
@@ -2375,7 +2389,14 @@ error_page_undef(Config) when is_list(Config) ->
         stacktrace => [{missing_mod, missing_fun, [arg1], []}]
     },
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     ?assertMatch({match, _}, re:run(Result, <<"missing_mod">>)).
 
@@ -2386,9 +2407,17 @@ error_page_escapes_unsafe_chars(Config) when is_list(Config) ->
         stacktrace => [{mod, fn, 0, []}]
     },
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
-    ?assertEqual(nomatch, re:run(Result, <<"<script>">>)),
+    %% The page's one real `<script>` is its own reload script; the reason's is escaped.
+    ?assertEqual(nomatch, re:run(Result, <<"<script>alert">>)),
     ?assertMatch({match, _}, re:run(Result, <<"&lt;script&gt;">>)).
 
 error_page_arizona_loc(Config) when is_list(Config) ->
@@ -2401,7 +2430,14 @@ error_page_arizona_loc(Config) when is_list(Config) ->
         stacktrace => []
     },
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     ?assertMatch({match, _}, re:run(Result, <<"my_handler:42">>)),
     ?assertMatch({match, _}, re:run(Result, <<"bad_template_value">>)).
@@ -2533,7 +2569,14 @@ error_page_format_reason_unwraps_loc(Config) when is_list(Config) ->
         stacktrace => [{m, f, 0, []}]
     },
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     ?assertMatch({match, _}, re:run(Result, <<"bad argument">>)),
     ?assertMatch({match, _}, re:run(Result, <<"handler_mod:10">>)).
@@ -2561,7 +2604,14 @@ error_page_title_is_user_frame_location(Config) when is_list(Config) ->
         ]
     },
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     Title = slice_between(Result, <<"<h1">>, <<"</h1>">>),
     %% User frame wins: title shows asobi_user_view:42, not arizona_template:153.
@@ -2575,7 +2625,14 @@ error_page_format_error_sentence_in_body(Config) when is_list(Config) ->
     %% sentence including the detail clauses the title trims out.
     Bindings = error_info_for_missing_binding(),
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     Body = slice_between(Result, <<"<pre">>, <<"</pre>">>),
     ?assertNotEqual(nomatch, binary:match(Body, <<"binding missing_key not found">>)),
@@ -2596,7 +2653,14 @@ error_page_title_falls_back_to_arizona_loc(Config) when is_list(Config) ->
         ]
     },
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => Bindings}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => Bindings#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     Title = slice_between(Result, <<"<h1">>, <<"</h1>">>),
     ?assertNotEqual(nomatch, binary:match(Title, <<"my_view:17">>)),
@@ -2633,7 +2697,12 @@ error_page_error_summaries(Config) when is_list(Config) ->
     RenderError = fun(EI) ->
         iolist_to_binary(
             arizona_render:render_to_iolist(
-                arizona_error_page:render(#{error_info => EI})
+                arizona_error_page:render(#{
+                    request_id => ~"r1",
+                    error_info => EI#{
+                        dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    }
+                })
             )
         )
     end,
@@ -2662,7 +2731,14 @@ error_page_compile_error_locations(Config) when is_list(Config) ->
     ],
     EI = #{class => error, reason => {compile_error, Errors}, stacktrace => []},
     Result = iolist_to_binary(
-        arizona_render:render_to_iolist(arizona_error_page:render(#{error_info => EI}))
+        arizona_render:render_to_iolist(
+            arizona_error_page:render(#{
+                request_id => ~"r1",
+                error_info => EI#{
+                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                }
+            })
+        )
     ),
     ?assertMatch({match, _}, re:run(Result, ~"error_page_no_pt")),
     ?assertMatch({match, _}, re:run(Result, ~"line 7: variable &#39;Y&#39; is unbound")),

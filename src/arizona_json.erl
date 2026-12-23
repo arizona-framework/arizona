@@ -49,6 +49,7 @@ the wire value. On the wire itself a value stays raw
 -export([target/0]).
 -export([supports_live_root/0]).
 -export([content_type/0]).
+-export([error_template/1]).
 -export([supports_local/0]).
 -export([single_root_document/0]).
 -export([supports_nodiff_keep/0]).
@@ -177,6 +178,12 @@ target() -> json.
 supports_live_root() -> true.
 
 content_type() -> ~"application/json".
+
+%% One `Text` node in the wire's own shape, built as JSON directly: a backend is
+%% compiled first and never transformed, so it cannot use `?json` itself.
+error_template(#{request_id := Id, error_info := ErrorInfo}) ->
+    Node = #{~"type" => ~"Text", ~"children" => [arizona_error:error_text(Id, ErrorInfo)]},
+    {content_type(), json:encode(Node)}.
 
 supports_local() -> false.
 

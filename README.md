@@ -240,10 +240,35 @@ The `server` map's required `adapter` key names the `arizona_server` module of t
 package (`arizona_roadrunner_server`, `arizona_cowboy_server`); every other key is that adapter's
 own options.
 
-A page crash answers `500` with a plain-text `Internal Server Error` in production. With the dev
-reloader on it carries the crash (class, reason, location, stack) as plain text; for the rich HTML
-dev page, set `error_page => {arizona_error_page, render}` in the `server` map; only that page
-reloads the browser after a fix, since a plain-text body runs no script.
+A page crash answers `500` and names the request's ID, which the crash's log line carries too, so
+a user's report finds it. By default the crashed route's render backend answers in its own format
+(an HTML page for an `?html` route, JSON for a `?json` one): in production it never shows the
+crash, and on a dev listener (one serving a `{reload, ...}` route) it does, the HTML one reloading
+the browser after a fix. To brand it, name your own template in the `server` map's
+`error_template`. It is handed the route's bindings, `request_id`, and `error_info` with the whole
+crash in every mode, plus `dev` and the route's `backend`. In production anything it renders
+reaches every visitor, so showing the reason or the stack there is your choice to make:
+
+```erlang
+-module(my_error_template).
+-include_lib("arizona/include/arizona_stateless.hrl").
+-export([render/1]).
+
+%% The framework's report in dev; a branded page otherwise.
+render(#{error_info := #{dev := true}} = Bindings) ->
+    arizona_error_template:render(Bindings);
+render(Bindings) ->
+    ?html({html, [], [
+        {head, [], [{title, [], [~"Something went wrong"]}]},
+        {body, [], [
+            {h1, [], [~"Something went wrong"]},
+            {p, [], [~"Please try again. If it keeps happening, quote this ID: ", ?get(request_id)]}
+        ]}
+    ]}).
+```
+
+Copying an old `error_page => {arizona_error_page, render}` into `error_template` is not needed
+(the default already answers HTML for an HTML route) and would force HTML on `?json` routes.
 
 A config file is read by `file:consult/1`, so every route entry must be a literal **term**. That
 becomes visible once a route needs `middlewares`: a `{Module, Function}` pair is a term, but a

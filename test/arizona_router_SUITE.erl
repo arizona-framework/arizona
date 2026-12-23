@@ -20,7 +20,7 @@
     compile_routes_match_custom_verb/1,
     compile_routes_same_path_dispatch/1,
     compile_routes_per_listener_dispatch/1,
-    compile_routes_per_listener_error_page/1,
+    compile_routes_per_listener_error_template/1,
     compile_routes_mcp/1,
     compile_routes_live/1,
     compile_routes_live_no_layout/1,
@@ -62,7 +62,7 @@ groups() ->
         compile_routes_match_custom_verb,
         compile_routes_same_path_dispatch,
         compile_routes_per_listener_dispatch,
-        compile_routes_per_listener_error_page,
+        compile_routes_per_listener_error_template,
         compile_routes_mcp,
         compile_routes_mixed,
         compile_routes_http_transforms,
@@ -387,24 +387,24 @@ compile_routes_per_listener_dispatch(_Config) ->
         ok = arizona_roadrunner_router:forget_routes(listener_b)
     end.
 
-compile_routes_per_listener_error_page(_Config) ->
+compile_routes_per_listener_error_template(_Config) ->
     %% Each listener's `error_page` (threaded via BuildOpts) is baked into its own
     %% live routes, so the render-crash path serves the owning listener's error
     %% page. Before the fix this was one global term the last listener overwrote
     %% (and either listener's stop/1 erased).
     ok = arizona_roadrunner_router:compile_routes(
-        [{live, ~"/e", handler_a, #{}}], #{error_page => {page_a, render}}, listener_a
+        [{live, ~"/e", handler_a, #{}}], #{error_template => {page_a, render}}, listener_a
     ),
     ok = arizona_roadrunner_router:compile_routes(
-        [{live, ~"/e", handler_b, #{}}], #{error_page => {page_b, render}}, listener_b
+        [{live, ~"/e", handler_b, #{}}], #{error_template => {page_b, render}}, listener_b
     ),
     try
         {ok, handler_a, OptsA, _} =
             arizona_roadrunner_req:resolve_route(~"/e", <<>>, listener_req(listener_a, ~"/e")),
         {ok, handler_b, OptsB, _} =
             arizona_roadrunner_req:resolve_route(~"/e", <<>>, listener_req(listener_b, ~"/e")),
-        ?assertEqual({page_a, render}, maps:get(error_page, OptsA)),
-        ?assertEqual({page_b, render}, maps:get(error_page, OptsB))
+        ?assertEqual({page_a, render}, maps:get(error_template, OptsA)),
+        ?assertEqual({page_b, render}, maps:get(error_template, OptsB))
     after
         ok = arizona_roadrunner_router:forget_routes(listener_a),
         ok = arizona_roadrunner_router:forget_routes(listener_b)

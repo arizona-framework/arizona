@@ -77,6 +77,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([halted_redirect/1]).
 -export([location_kind/1]).
 -export([put_resp_header/3]).
+-export([delete_resp_header/2]).
 -export([put_resp_cookie/4]).
 -export([put_resp_status/2]).
 -export([resp_headers/1]).
@@ -130,6 +131,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -ignore_xref([redirect/3]).
 -ignore_xref([halted_redirect/1]).
 -ignore_xref([put_resp_header/3]).
+-ignore_xref([delete_resp_header/2]).
 -ignore_xref([client_scheme/2]).
 -ignore_xref([put_resp_cookie/4]).
 -ignore_xref([put_resp_status/2]).
@@ -698,6 +700,24 @@ calls accumulate (newest first).
 put_resp_header(Req, Name, Value) when is_binary(Name) ->
     Headers = maps:get(resp_headers, Req, []),
     Req#{resp_headers => [{Name, Value} | Headers]}.
+
+-doc """
+Removes every response header stashed on `Request` under `Name`, compared
+ASCII case-insensitively (`put_resp_header/3` keeps a name's case), so a header
+the framework sets itself (the 500's `cache-control`) replaces a stashed one
+rather than going out beside it.
+""".
+-spec delete_resp_header(Request, Name) -> Request when
+    Request :: request(),
+    Name :: binary().
+delete_resp_header(Req, Name) when is_binary(Name) ->
+    Lower = string:lowercase(Name),
+    Headers = [
+        Header
+     || {HeaderName, _Value} = Header <:- maps:get(resp_headers, Req, []),
+        string:lowercase(HeaderName) =/= Lower
+    ],
+    Req#{resp_headers => Headers}.
 
 -doc """
 Stashes a response cookie on `Request`, serialized by the transport when the

@@ -20,12 +20,15 @@ Utilities consumed across the framework:
 -export([did_you_mean/2]).
 -export([raise_or_propagate/6]).
 -export([format_text/3]).
+-export([error_text/2]).
 -export([format_title/3]).
 -export([format_reason/3]).
 -export([format_fun_name/2]).
 -export([format_loc/1]).
 -ignore_xref([did_you_mean/2]).
 -ignore_xref([raise_or_propagate/6]).
+%% The plain-text crash report, public for an error template that wants it.
+-ignore_xref([format_text/3]).
 
 %% --------------------------------------------------------------------
 %% Macros
@@ -101,6 +104,21 @@ raise_or_propagate(
     erlang:error(Reason, ErrorArgs, [{error_info, #{module => FormatErrorMod}}]);
 raise_or_propagate(OrigReason, ST, _MFA, _Reason, _ErrorArgs, _FormatErrorMod) ->
     erlang:raise(error, OrigReason, ST).
+
+-doc """
+The plain-text 500 body naming `RequestId`: in dev (`ErrorInfo` holding
+`dev := true` and the crash) the crash report followed by a `Request ID:` line, else
+only `Internal Server Error` and that line, never the crash. The fallback every
+error template shares (`arizona_http`, `arizona_error_template`, a backend answering
+plain text).
+""".
+-spec error_text(RequestId, ErrorInfo) -> binary() when
+    RequestId :: binary(),
+    ErrorInfo :: map().
+error_text(Id, #{dev := true, class := Class, reason := Reason, stacktrace := Stacktrace}) ->
+    <<(format_text(Class, Reason, Stacktrace))/binary, "Request ID: ", Id/binary, "\n">>;
+error_text(Id, #{}) ->
+    <<"Internal Server Error\nRequest ID: ", Id/binary, "\n">>.
 
 -doc """
 A plain-text crash report: the title, the reason and one line per stack frame.
