@@ -448,8 +448,9 @@ backend_without_the_callback_answers_plain_text(Config) when is_list(Config) ->
     ).
 
 %% The reloader's features are per listener: the node-wide reload signal another
-%% listener set gives this one no checked render, a plain-text crash when it names
-%% no template, and no reload script in its crash report.
+%% listener set gives this one no checked render, a bare `Internal Server Error`
+%% (never the crash) when it names no template, and no reload script in its crash
+%% report.
 reloader_is_per_listener(Config) when is_list(Config) ->
     persistent_term:put(arizona_reload_url, ?RELOAD_URL),
     try
