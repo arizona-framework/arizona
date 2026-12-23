@@ -978,6 +978,15 @@ describe('arizona-worker', () => {
             expect(ws.latest().url).not.toContain('_az_refusal');
         });
 
+        it('a mount told only after its socket closed counts', () => {
+            slf.send([0, 'ws://host/ws?_az_path=%2F', false, 0, false]);
+            ws.latest().simulateOpen();
+            ws.latest().close(1006);
+            mounted();
+            vi.advanceTimersByTime(12000);
+            expect(ws.latest().url).toContain('&_az_refusal=1');
+        });
+
         it('a respawned worker asks when the page had mounted under the last one', () => {
             slf.send([0, 'ws://host/ws?_az_path=%2F', true, 3, true]);
             expect(ws.latest().url).toContain('&_az_refusal=1');

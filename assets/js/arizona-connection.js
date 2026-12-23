@@ -272,7 +272,7 @@ function cancelNavLoad() {
 }
 
 /**
- * A load answering a refusal started and nothing has mounted since: the user may have
+ * The load of the refused page started and nothing has mounted since: the user may have
  * cancelled it at a `beforeunload` prompt, which nothing reports, so a further refusal
  * of the page does not prompt again.
  */
@@ -308,11 +308,9 @@ function forgetRefusal() {
 /**
  * The server refused the page on screen (4502: its login ended, say). Nothing brings
  * it back but the user, so load it: the refusal's own answer shows. A pending
- * navigation loads its page instead, at once, as the link it was would. A load already
- * under way goes first, but one counts as under way even when it left the page on screen
- * (a download), so only until an attempt at the backoff's cap is refused. So does the
- * browser leaving for a page of its own (`pageLeaving`), whose answer may be a form
- * POST's, and a fetch in flight (`fetchHolds`).
+ * navigation loads its page instead, at once, as the link it was would. The browser
+ * leaving the page goes first (`pageLeaving`): a load of ours, or one of its own, whose
+ * answer may be a form POST's. So does a fetch in flight (`fetchHolds`).
  * @returns {number|null} the delay of the load this call scheduled, 0 for one that starts
  *   once the running code, which announces it, has returned; null for none
  */
@@ -323,7 +321,6 @@ function loadRefused() {
     // has just served the page, so loading it could go on forever.
     if (!_hadMount) return null;
     if (_refusedLoad && _pendingNav === null) return null;
-    if (pageLoading() && !_dialCapped) return null;
     if (pageLeaving()) return null;
     // A navigation's load waits out the failsafe: it leaves this page anyway.
     if (_navLoadTimer !== null && !_navLoadRefused) return null;
@@ -334,10 +331,15 @@ function loadRefused() {
     if (bounded && _navLoadTimer !== null) return null;
     const delay = bounded ? navLoadDelay() : 0;
     const worker = _worker;
+    const own = _pendingNav === null;
     if (delay === 0) {
-        // A listener of the announcement may disconnect().
         queueMicrotask(() => {
-            if (_worker === worker) leaveRefused();
+            // A listener of the announcement called disconnect().
+            if (_worker !== worker) return;
+            // One that navigated instead took this load's place: still asked for once,
+            // or it would be told, and navigate, again after each load the user cancels.
+            if (own) _refusedLoad = true;
+            leaveRefused();
         });
         return 0;
     }
@@ -352,11 +354,15 @@ function loadRefused() {
 
 /** Load the page a pending navigation asked for, else the one refused. */
 function leaveRefused() {
+    if (_pendingNav !== null) {
+        // It may be a download, so the page refused can still need its own load.
+        loadPendingNav();
+        return;
+    }
     _refusedLoad = true;
-    if (_pendingNav !== null) loadPendingNav();
     // The page refused, not the address bar's: that may name one whose load the user
     // cancelled.
-    else leavePage(_shownHref, true, true);
+    leavePage(_shownHref, true, true);
 }
 
 /**

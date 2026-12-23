@@ -120,6 +120,12 @@ export function pageLeft() {
     _leftAt = Date.now();
 }
 
+/** A load of ours starts. Counted as leaving here too: iOS Safari fires no `beforeunload`. */
+function loadStarts() {
+    _loading = true;
+    pageLeft();
+}
+
 /** Whether the browser is leaving the page (see `_leftAt`). */
 export function pageLeaving() {
     return _leftAt !== null && Date.now() - _leftAt < LEAVE_TIMEOUT;
@@ -144,7 +150,7 @@ export function loadPage(url, replace) {
     const href = pageUrl(url).href;
     queueMicrotask(() => {
         // To a fragment of the page on screen it only scrolls.
-        if (!isFragmentOfPage(new URL(href))) _loading = true;
+        if (!isFragmentOfPage(new URL(href))) loadStarts();
         if (replace) location.replace(href);
         else location.assign(href);
     });
@@ -157,7 +163,7 @@ export function loadPage(url, replace) {
  */
 export function reloadPage() {
     queueMicrotask(() => {
-        _loading = true;
+        loadStarts();
         location.reload();
     });
 }

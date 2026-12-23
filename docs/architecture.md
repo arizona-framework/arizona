@@ -3070,9 +3070,10 @@ The flag is the client's claim, so it changes only how a refusal is told, never 
   10 s or so, and is not asked for again until the page has been live once more. A navigation the
   user makes meanwhile loads its own page.
 - **A page the browser is already leaving is left to it**: a load would throw away the answer to a
-  native form POST, or a link the user followed. The client learns of it from `beforeunload`. Nothing
-  reports the page staying after all (a download, a cancelled prompt), so after 2 minutes it counts
-  as staying and the next refusal loads it.
+  native form POST, or a link the user followed. The client learns of it from `beforeunload`, which
+  iOS Safari does not fire. Nothing reports the page staying after all (a download, a cancelled
+  prompt), so after 2 minutes it counts as staying and the next refusal loads it. A navigation that
+  was pending before waits as long; one issued since does not.
 - **An `arizona_js:fetch/2` in flight is waited for**, and so is a write queued behind it
   (`on_repeat => latest`): a load would cancel both. The client asks again every 10 s or so, and the
   first refusal that finds none loads the page; a request that signed the user in makes that attempt

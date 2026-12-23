@@ -696,12 +696,10 @@ self.onmessage = (e) => {
             break;
         case 5:
             // [5] -- the open socket's view mounted (a first connect's frame, a
-            // reconnect's resync, a navigate's OP_REPLACE). A message about a
-            // socket that already closed finds none open and is dropped.
-            if (_ws && _ws.readyState === 1) {
-                _mountedAt = Date.now();
-                _hadMount = true;
-            }
+            // reconnect's resync, a navigate's OP_REPLACE). One about a socket that
+            // already closed finds none open: only that the page mounted counts then.
+            _hadMount = true;
+            if (_ws && _ws.readyState === 1) _mountedAt = Date.now();
             break;
     }
 };
