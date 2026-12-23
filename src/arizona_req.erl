@@ -430,7 +430,8 @@ roadrunner's 16-char hex correlation token).
 
 Arizona puts it in the logger metadata of every process serving the request (as
 `request_id`, which a formatter can print) and in the text of the line logging a
-page crash.
+page crash, and the default 500 a page crash answers shows it, so a user's
+report matches the log line.
 """.
 -spec request_id(request()) -> binary().
 request_id(#{request_id := Id}) -> Id.

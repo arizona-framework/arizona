@@ -132,6 +132,9 @@ Runs the full render pipeline for `Handler` against an already-wrapped
     ArzReq :: arizona_req:request(),
     Opts :: arizona_live:route_opts().
 render(Handler, ArzReq, Opts) ->
+    %% The request's ID rides in the logger metadata of the process serving it, so
+    %% every log line of the request carries it, a crash report this module does
+    %% not write included. `update`, so the adapter's own keys stay.
     ok = logger:update_process_metadata(#{request_id => arizona_req:request_id(ArzReq)}),
     Bindings = maps:get(bindings, Opts, #{}),
     Middlewares = maps:get(middlewares, Opts, []),

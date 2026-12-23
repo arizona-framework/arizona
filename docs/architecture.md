@@ -214,8 +214,10 @@ The contract is enforced where it costs nothing:
   `arizona_live:view_state/1`): each view renders again from the bindings it holds, children skipped
   and checked from their own, so nothing is mounted, and with the live process's connection state
   (`?connected`, `?capabilities`/`?capability`, `?reconnected`) copied in for the render, so it
-  takes the branches that produced the frame. Production pays one dev-flag read per HTTP response
-  and nothing per frame.
+  takes the branches that produced the frame. That frame locating is node-wide (the
+  `arizona_reload_url` persistent term, set while any listener serves a reload route) and affects
+  only the log. Production pays one match on the route's options per HTTP response and nothing per
+  frame.
 
 `format_error/2` (`arizona_utf8`) names the byte, its offset, the value's bytes (as
 integers -- `~p` would print a Latin-1 binary as the very text it fails to be) and the

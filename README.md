@@ -267,8 +267,8 @@ render(Bindings) ->
     ]}).
 ```
 
-Copying an old `error_page => {arizona_error_page, render}` into `error_template` is not needed
-(the default already answers HTML for an HTML route) and would force HTML on `?json` routes.
+There is no need to name `arizona_error_page` as the `error_template`: the default already answers
+an HTML route with it, and naming it would answer `?json` routes with HTML too.
 
 A config file is read by `file:consult/1`, so every route entry must be a literal **term**. That
 becomes visible once a route needs `middlewares`: a `{Module, Function}` pair is a term, but a
