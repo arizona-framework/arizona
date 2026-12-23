@@ -710,11 +710,19 @@ let _unloadingToOtherPage = false;
  * Whether `pagehide` may stamp the scroll, which it does for what was scrolled while the
  * next page was slow to answer. Not on a Back/Forward to another document: there WebKit
  * has already moved history to the destination, and a write wipes that entry's state.
- * The Navigation API announces one after its `beforeunload`. Without that API nothing
- * tells it from another load, so a `beforeunload` that stamped is the last word; with
- * neither (an older iOS Safari) `pagehide` still writes, and the wipe remains.
+ * Only a load the Navigation API announced is known not to be one: a Back to another
+ * origin looks like a typed URL, so after a `beforeunload` (which stamped) neither
+ * writes. Without a `beforeunload` (iOS Safari) only an announced Back/Forward is held.
  */
 let _pagehideStamps = true;
+
+/**
+ * When a load, not a Back/Forward, was last announced (`performance.now()`). It is
+ * announced right before its `beforeunload` (WebKit's link click, right after), so an
+ * older one was another load's: a download, a 204, one the app cancelled.
+ */
+let _loadAnnouncedAt = -Infinity;
+const LOAD_ANNOUNCED_MS = 500;
 
 /**
  * Save the current scroll position onto the current (outgoing) history entry so
@@ -2201,7 +2209,9 @@ export function connect(endpoint, params = {}) {
             'navigate',
             (/** @type {any} */ e) => {
                 _traverseByUser = e.navigationType === 'traverse' && e.userInitiated === true;
-                if (!e.destination?.sameDocument) _pagehideStamps = e.navigationType !== 'traverse';
+                if (e.destination?.sameDocument) return;
+                _pagehideStamps = e.navigationType !== 'traverse';
+                _loadAnnouncedAt = _pagehideStamps ? performance.now() : -Infinity;
             },
             { signal },
         );
@@ -2780,7 +2790,7 @@ export function connect(endpoint, params = {}) {
         'beforeunload',
         () => {
             stampUnloadScroll();
-            _pagehideStamps = !!navApi?.addEventListener;
+            _pagehideStamps = performance.now() - _loadAnnouncedAt < LOAD_ANNOUNCED_MS;
         },
         { signal },
     );

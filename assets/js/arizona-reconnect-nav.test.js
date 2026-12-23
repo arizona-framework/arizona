@@ -1016,8 +1016,12 @@ describe('a navigation and a crash', () => {
         beforeEach(() => {
             nav = new EventTarget();
             vi.stubGlobal('navigation', nav);
+            vi.useFakeTimers({ toFake: ['performance'] });
         });
-        afterEach(() => vi.unstubAllGlobals());
+        afterEach(() => {
+            vi.useRealTimers();
+            vi.unstubAllGlobals();
+        });
 
         /** The browser announces a navigation, as the Navigation API does. */
         const announce = (navigationType, sameDocument = false) =>
@@ -1037,29 +1041,43 @@ describe('a navigation and a crash', () => {
             return n > 0;
         };
 
-        // The orders real browsers fire: a traversal is announced after `beforeunload`,
-        // any other load before it (WebKit's link click after), a typed URL never.
-        it('not on a traversal, `beforeunload` fired or not', async () => {
+        // The orders real browsers fire: a same-origin traversal is announced after
+        // `beforeunload`, a load before it (WebKit's link click after), and a typed URL
+        // or a Back to another origin never.
+        const leave = (events) => {
+            for (const e of events) {
+                if (e === 'beforeunload') fire(e);
+                else if (e === 'a while') vi.advanceTimersByTime(1000);
+                else announce(e);
+            }
+        };
+
+        it.each([
+            ['a Back', ['beforeunload', 'traverse']],
+            ['a Back with no `beforeunload`', ['traverse']],
+            ['a Back to another origin, or a typed URL', ['beforeunload']],
+            [
+                'one after a load that left the page',
+                ['push', 'beforeunload', 'a while', 'beforeunload'],
+            ],
+            ['one after a load with no `beforeunload`', ['push', 'a while', 'beforeunload']],
+            ['one after an abandoned Back', ['traverse', 'beforeunload']],
+        ])('not on %s', async (_name, events) => {
             await connected();
-            fire('beforeunload');
-            announce('traverse');
+            leave(events);
             expect(writes()).toBe(false);
-            announce('traverse');
-            expect(writes()).toBe(false);
+            // Each unload is judged alone: a page the bfcache restored starts over.
+            expect(writes()).toBe(true);
         });
 
         it.each([
             ['a load announced before `beforeunload`', ['push', 'beforeunload']],
             ['one announced after it', ['beforeunload', 'push']],
-            ['a typed URL, never announced', ['beforeunload']],
-            ['a load after an abandoned Back', ['traverse', 'beforeunload']],
+            ['a load after an abandoned Back', ['traverse', 'push', 'beforeunload']],
             ['an unload with no `beforeunload`', []],
         ])('but on %s', async (_name, events) => {
             await connected();
-            for (const e of events) {
-                if (e === 'beforeunload') fire(e);
-                else announce(e);
-            }
+            leave(events);
             expect(writes()).toBe(true);
         });
 
@@ -1068,7 +1086,6 @@ describe('a navigation and a crash', () => {
             await connected();
             fire('beforeunload');
             expect(writes()).toBe(false);
-            // Each unload is judged alone: a page the bfcache restored starts over.
             expect(writes()).toBe(true);
         });
 
