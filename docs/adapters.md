@@ -78,7 +78,9 @@ the listener keeps accepting and the reconnects land on it.
 `parse_bindings/1` (binary keys, percent-decoded values), `parse_params/1` (form decoding: `+` is a
 space, each escape the octet it encodes, a bare key `true`; a key or value holding a malformed
 escape such as `%G1` is kept as written, its `+` still a space, never a `400`; an adapter may cap
-the number of query keys and answer `400` past it), `parse_cookies/1`,
+the number of query keys and answer `400` past it, not counting, on a WebSocket upgrade, the ones
+Arizona's client adds: `_az_path`, `_az_reconnect`, `_az_fps_follow`, `_az_refusal` and `_az_caps`,
+each once), `parse_cookies/1`,
 `parse_headers/1` (lowercase names; a repeated field combined in order, `Cookie` lines joined by a semicolon),
 `read_body/1` (`{ok, Body, Raw1}`, or `{error, too_large | trailers_too_large | timeout |
 invalid}`), and `scheme/1` (the connection's own, `https` only on TLS). `resolve_route/3` resolves a
@@ -152,11 +154,13 @@ advances the raw request.
 
 On the upgrade request, `arizona_ws:upgrade(QS, Adapter, Raw)` (with `QS` the parsed query
 string) answers `{reply, Status, Headers, Raw1}` -- send it as a plain HTTP response -- or
-`{upgrade, Headers, State}`: upgrade, with `Headers` on the `101`. In the process that owns the
+`{upgrade, Headers, State}`: upgrade, with `Headers` on the `101`. `State` is a map whose keys are
+core's: hand it to `init/1` whole. In the process that owns the
 upgraded connection, `arizona_ws:init(State)` starts the socket. Feed text frames to
 `arizona_socket:handle_in/2` and every other message to `arizona_socket:handle_info/2`. Each
 returns `{ok, Socket}`, `{reply, Data, Socket}`, `{reply_many, Frames, Socket}` (send the text
-frames in order), or `{close, Code, Reason, Socket}`.
+frames in order), or `{close, Code, Reason, Socket}`. `init/1` may close at once: that is how a
+client hears that its page is refused (`4502`), so that close frame must reach it.
 
 ### Controllers
 

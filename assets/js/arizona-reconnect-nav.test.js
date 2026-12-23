@@ -2187,8 +2187,8 @@ describe('popstate', () => {
 });
 
 describe('a reconnect that never opens', () => {
-    // A refused attempt says nothing about the page: a proxy restarting answers for
-    // the app, an upgrade middleware may fail once. The worker keeps retrying, and
+    // Such an attempt says nothing about the page: a proxy restarting answers for
+    // the app, an upgrade middleware may answer `503`. The worker keeps retrying, and
     // the page stays as it is -- nothing is asked over HTTP, nothing is loaded.
     it('asks nothing over HTTP and loads nothing, however many attempts fail', async () => {
         const fetchMock = vi.fn(() => Promise.resolve({ status: 404, url: location.href }));
@@ -2209,5 +2209,292 @@ describe('a reconnect that never opens', () => {
         mock.open(true);
         mock.resync();
         expect(document.querySelector('#page')).not.toBeNull();
+    });
+});
+
+// The server refuses the page on screen a reconnect asked for (the user signed out or
+// was banned meanwhile): a load of that page shows the refusal's own answer.
+describe('a refused reconnect (4502)', () => {
+    const REFUSED = 4502;
+    /** @type {any} */
+    let loads;
+    beforeEach(() => sessionStorage.clear());
+    afterEach(() => sessionStorage.clear());
+
+    /** Stub `location` around `fn`, flush the load microtask, collect the loads. */
+    async function during(/** @type {() => void} */ fn, over = {}) {
+        loads = { assign: vi.fn(), replace: vi.fn(), reload: vi.fn() };
+        const { origin, href, pathname, search, hash } = window.location;
+        vi.stubGlobal('location', { ...loads, origin, href, pathname, search, hash, ...over });
+        try {
+            fn();
+            await Promise.resolve();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        return loads.assign.mock.calls.length + loads.replace.mock.calls.length + reloads();
+    }
+    const reloads = () => loads.reload.mock.calls.length;
+    /** A reconnect attempt the server opens only to refuse the page. */
+    const refuse = (capped = false) => {
+        mock.dial(capped);
+        mock.open(true);
+        mock.close(REFUSED);
+    };
+
+    it('loads the page on screen in place of its entry', async () => {
+        await down();
+        expect(await during(() => refuse())).toBe(1);
+        expect(loads.replace).toHaveBeenCalledWith('http://localhost:3000/start');
+    });
+
+    it('loads nothing for any other failed or broken attempt', async () => {
+        await down();
+        const n = await during(() => {
+            mock.failAttempt();
+            for (const code of [1006, 1001, 4500]) {
+                mock.dial(true);
+                mock.open(true);
+                mock.close(code);
+            }
+        });
+        expect(n).toBe(0);
+    });
+
+    it('keeps the fragment on screen, reloading an entry this client stamped', async () => {
+        await down();
+        history.replaceState({ _azIdx: 0 }, '', '/start#sec');
+        expect(await during(() => refuse())).toBe(1);
+        expect(reloads()).toBe(1);
+    });
+
+    it('names the page on screen when the address bar names one a cancelled load left', async () => {
+        await down();
+        history.pushState(null, '', '/elsewhere');
+        await during(() => refuse());
+        expect(loads.replace).toHaveBeenCalledWith('http://localhost:3000/start');
+    });
+
+    it('a load the user cancels is not asked for again: the page stays, retrying', async () => {
+        await down();
+        expect(await during(() => refuse())).toBe(1);
+        // Still here: the prompt was cancelled.
+        expect(
+            await during(() => {
+                refuse(true);
+                refuse(true);
+            }),
+        ).toBe(0);
+        expect(document.documentElement.classList.contains('az-disconnected')).toBe(true);
+        // Allowed again, the page resyncs in place...
+        mock.open(true);
+        mock.resync();
+        expect(document.documentElement.classList.contains('az-connected')).toBe(true);
+        // ...and a later refusal is a new one.
+        mock.close(1006);
+        expect(await during(() => refuse())).toBe(1);
+    });
+
+    it('gives way to a load already under way, until an attempt at the cap', async () => {
+        await connected();
+        // A full navigate that leaves the page on screen: a download, a slow page.
+        await during(() => navigate('/export', { full: true }));
+        mock.close(1006);
+        expect(await during(() => refuse())).toBe(0);
+        expect(await during(() => refuse(true))).toBe(1);
+    });
+
+    describe('while the browser is leaving for a page of its own (a form POST, a plain link)', () => {
+        const leave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+        const LEAVE = 30000;
+        beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }));
+
+        it('gives way to it, an attempt at the cap included, until it evidently stayed', async () => {
+            await down();
+            leave();
+            expect(await during(() => refuse())).toBe(0);
+            vi.advanceTimersByTime(LEAVE - 1);
+            expect(await during(() => refuse(true))).toBe(0);
+            // Still here: a download, or a prompt the user cancelled.
+            vi.advanceTimersByTime(1);
+            expect(await during(() => refuse(true))).toBe(1);
+        });
+
+        it('a pending navigation issued before it gives way too, one issued after does not', async () => {
+            await down();
+            navigate('/next');
+            leave();
+            expect(await during(() => refuse())).toBe(0);
+            navigate('/other');
+            await during(() => refuse());
+            expect(loads.replace.mock.calls).toEqual([['http://localhost:3000/other']]);
+        });
+
+        it('a page back from the bfcache is not leaving', async () => {
+            await down();
+            leave();
+            window.dispatchEvent(new Event('pagehide'));
+            window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+            expect(await during(() => refuse())).toBe(1);
+        });
+
+        it('a load waiting out the failsafe gives way as its turn comes', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            sessionStorage.setItem(
+                'arizona:nav-loads',
+                JSON.stringify(Array.from({ length: 10 }, () => ({ t: Date.now(), slow: false }))),
+            );
+            await down();
+            expect(await during(() => refuse())).toBe(0);
+            vi.advanceTimersByTime(20000);
+            leave();
+            expect(await during(() => vi.advanceTimersByTime(10000))).toBe(0);
+        });
+    });
+
+    it('loads nothing for a page that never mounted, asked for by its own query or not', async () => {
+        vi.resetModules();
+        mod = await import('./arizona.js');
+        document.body.innerHTML = PAGE;
+        mock = setupMockWorker();
+        expect(
+            await during(() => {
+                mock.dial(true);
+                mock.open();
+                mock.close(REFUSED);
+            }),
+        ).toBe(0);
+    });
+
+    it('a page connected again after disconnect() loads as any other', async () => {
+        await down();
+        expect(await during(() => refuse())).toBe(1); // cancelled
+        mock.restore();
+        mock = setupMockWorker();
+        expect(await during(() => refuse())).toBe(1);
+    });
+
+    it('a pending navigation loads its own page, at once, and once', async () => {
+        await down();
+        mock.dial(); // in flight already when the navigation is pended
+        navigate('/next');
+        await during(() => {
+            mock.open(true);
+            mock.close(REFUSED);
+        });
+        expect(loads.replace.mock.calls).toEqual([['http://localhost:3000/next']]);
+        // Cancelled: neither it nor the page on screen loads at the next refusal.
+        expect(await during(() => refuse(true))).toBe(0);
+    });
+
+    it('a navigation issued after a cancelled load still loads', async () => {
+        await down();
+        await during(() => refuse());
+        navigate('/next');
+        await during(() => refuse(true));
+        expect(loads.replace.mock.calls).toEqual([['http://localhost:3000/next']]);
+    });
+
+    it('a navigation the close left owed loads its own page', async () => {
+        await connected();
+        navigate('/next');
+        mock.close(1006); // its reply is lost
+        await during(() => refuse());
+        expect(loads.replace.mock.calls).toEqual([['http://localhost:3000/next']]);
+    });
+
+    it('a navigation sent as the socket opened to refuse the page loads its own page', async () => {
+        await down();
+        mock.open(true);
+        navigate('/next');
+        await during(() => mock.close(REFUSED));
+        expect(loads.replace.mock.calls).toEqual([['http://localhost:3000/next']]);
+    });
+
+    it('a page restored from the bfcache tells its worker it had mounted', async () => {
+        await connected();
+        expect(mock.posted.find((/** @type {Array<*>} */ d) => d[0] === 0)[4]).toBe(false);
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        const connects = mock.posted.filter((/** @type {Array<*>} */ d) => d[0] === 0);
+        expect(connects.at(-1)[4]).toBe(true);
+        expect(await during(() => refuse())).toBe(1);
+    });
+
+    it('a page that left on the load and came back by the bfcache loads again', async () => {
+        await down();
+        expect(await during(() => refuse())).toBe(1);
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        expect(await during(() => refuse())).toBe(1);
+    });
+
+    it('a refusal reported after disconnect() or pagehide loads nothing', async () => {
+        await down();
+        window.dispatchEvent(new Event('pagehide'));
+        expect(await during(() => refuse())).toBe(0);
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        const m = mock;
+        m.restore();
+        expect(await during(() => m.raw([2, REFUSED]))).toBe(0);
+        mock = null;
+    });
+
+    describe('with nobody acting on the page', () => {
+        const KEY = 'arizona:nav-loads';
+        const WAIT = 30000;
+        async function looping() {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+            const now = Date.now();
+            sessionStorage.setItem(
+                KEY,
+                JSON.stringify(Array.from({ length: 10 }, () => ({ t: now, slow: false }))),
+            );
+            await down();
+            return vi.spyOn(console, 'error').mockImplementation(() => {});
+        }
+
+        it('is counted, and waits once ten loads fell within five minutes', async () => {
+            await down();
+            await during(() => refuse());
+            expect(JSON.parse(sessionStorage.getItem(KEY) ?? '[]')).toHaveLength(1);
+            mock.restore();
+            sessionStorage.clear();
+            const error = await looping();
+            expect(await during(() => refuse())).toBe(0);
+            expect(error).toHaveBeenCalledOnce();
+            // Refused again meanwhile: the same load, at the same time.
+            expect(await during(() => vi.advanceTimersByTime(WAIT - 1))).toBe(0);
+            expect(await during(() => refuse(true))).toBe(0);
+            expect(await during(() => vi.advanceTimersByTime(1))).toBe(1);
+        });
+
+        it('a person on the page is not a loop: never counted nor delayed', async () => {
+            await looping();
+            person();
+            expect(await during(() => refuse())).toBe(1);
+        });
+
+        it('leaves a navigation load waiting its turn alone', async () => {
+            await looping();
+            mock.open(true);
+            mock.resync();
+            navigate('/next');
+            const ref = mock.navs().at(-1)[2];
+            const full = [[JS_NAVIGATE, '/other', { full: true, replace: true }]];
+            expect(await during(() => mock.frame(null, full, false, ref))).toBe(0);
+            mock.close(1006);
+            await during(() => refuse());
+            expect(await during(() => vi.advanceTimersByTime(WAIT))).toBe(1);
+            expect(loads.replace).toHaveBeenCalledWith('http://localhost:3000/other');
+        });
+
+        it('a waiting load is dropped once the page is live again', async () => {
+            await looping();
+            await during(() => refuse());
+            mock.open(true);
+            mock.resync();
+            expect(await during(() => vi.advanceTimersByTime(WAIT))).toBe(0);
+        });
     });
 });

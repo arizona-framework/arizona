@@ -2482,7 +2482,7 @@ test.describe('reconnect to the page on screen', () => {
         expect(t.loads).toBe(0);
     });
 
-    test('a refused upgrade while HTTP answers resyncs the page in place once one opens', async ({
+    test('an upgrade answered 503 while HTTP answers resyncs the page in place once one opens', async ({
         page,
         context,
         baseURL,
@@ -2493,16 +2493,38 @@ test.describe('reconnect to the page on screen', () => {
             window.__marker = 'alive';
         });
         const t = track(page);
-        // The route halts while the cookie is set, the WebSocket upgrade included,
-        // and HTTP still answers: one refused attempt says nothing about the page.
-        await context.addCookies([{ name: 'az_e2e_gate', value: '1', url: baseURL }]);
+        // The route halts the WebSocket upgrade with `503` while the cookie is set, and
+        // HTTP still answers: come back later says nothing about the page.
+        await context.addCookies([{ name: 'az_e2e_gate', value: '503', url: baseURL }]);
         await page.evaluate(() => window._ws.close(4000));
-        // The first reconnect attempt goes out about 1 s later, and is refused.
+        // The first reconnect attempt goes out about 1 s later, and fails.
         await page.waitForTimeout(2000);
         await context.clearCookies({ name: 'az_e2e_gate' });
         await wsReady(page);
         expect(await page.evaluate(() => window.__marker)).toBe('alive');
         expect(t.loads).toBe(0);
+        expect(new URL(page.url()).pathname).toBe('/upgrade-gate');
+    });
+
+    // A refusal is an answer about the page, even one its HTTP side does not repeat.
+    test('an upgrade refused while HTTP answers loads the page once, which goes live', async ({
+        page,
+        context,
+        baseURL,
+    }) => {
+        await page.goto('/upgrade-gate');
+        await wsReady(page);
+        const t = track(page);
+        await context.addCookies([{ name: 'az_e2e_gate', value: '1', url: baseURL }]);
+        const loaded = page.waitForEvent('load');
+        await page.evaluate(() => window._ws.close(4000));
+        await loaded;
+        // Refused again, now as a page that has not mounted: it waits, loading nothing.
+        await page.waitForTimeout(2500);
+        expect(t.loads).toBe(1);
+        await context.clearCookies({ name: 'az_e2e_gate' });
+        await wsReady(page);
+        expect(t.loads).toBe(1);
         expect(new URL(page.url()).pathname).toBe('/upgrade-gate');
     });
 
@@ -2615,7 +2637,7 @@ test.describe('reconnect to the page on screen', () => {
         expect(navFrames(t)).toEqual([]);
     });
 
-    // An upgrade-only outage after a mount (an auth gate halting the upgrade): a
+    // An upgrade-only outage after a mount (an upgrade answered `503`): a
     // link waits for the attempt in flight, then loads once one started after it
     // fails, as main loads a link while disconnected.
     test('a link during an upgrade-only outage loads its page once an attempt fails', async ({
@@ -2634,7 +2656,7 @@ test.describe('reconnect to the page on screen', () => {
             a.textContent = 'go';
             document.body.prepend(a);
         });
-        await context.addCookies([{ name: 'az_e2e_gate', value: '1', url: baseURL }]);
+        await context.addCookies([{ name: 'az_e2e_gate', value: '503', url: baseURL }]);
         await page.evaluate(() => window._ws.close(4000));
         await page.waitForFunction(() =>
             document.documentElement.classList.contains('az-disconnected'),

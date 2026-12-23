@@ -371,9 +371,12 @@ routes() ->
         {live, <<"/reconnect-probe">>, arizona_reconnect_probe, #{layouts => Layouts}},
         %% Stops the listener, then starts it again: a server outage and restart.
         {get, <<"/_test/outage">>, arizona_outage_admin, #{}},
+        %% Switches the session store, an outage of it included.
+        {get, <<"/_test/session-store">>, arizona_session_store_admin, #{}},
+        {match, [get, post], <<"/_test/slow">>, arizona_slow_page, #{}},
         %% A page whose WebSocket upgrade halts while the `az_e2e_gate` cookie is
-        %% set, while HTTP still answers: a proxy that does not upgrade, or one
-        %% refused reconnect attempt.
+        %% set, while HTTP still answers: with `503` when the cookie says so (come
+        %% back later), else a redirect (a refusal).
         {live, <<"/upgrade-gate">>, arizona_about, #{
             bindings => #{title => <<"Gate">>},
             layouts => Layouts,
@@ -502,6 +505,16 @@ routes() ->
             ],
             on_mount => [{arizona_members_auth, join_pages}]
         }},
+        %% The refusal sets a flash, which `/login` shows.
+        {live, <<"/members/flash">>, arizona_members, #{
+            layouts => Layouts,
+            middlewares => [
+                {arizona_middleware, fetch_session},
+                {arizona_members_auth, no_store},
+                {arizona_members_auth, require_login_flash}
+            ],
+            on_mount => [{arizona_members_auth, join_pages}]
+        }},
         {post, <<"/members/login">>, arizona_members_auth, #{action => login}},
         {post, <<"/members/logout">>, arizona_members_auth, #{
             action => logout,
@@ -566,6 +579,7 @@ gate(Req0, Bindings) ->
     Upgrade = string:lowercase(iolist_to_binary(maps:get(<<"upgrade">>, Headers, <<>>))),
     case {proplists:get_value(<<"az_e2e_gate">>, Cookies), Upgrade} of
         {undefined, _} -> {cont, Req, Bindings};
+        {<<"503">>, <<"websocket">>} -> {halt, arizona_req:put_resp_status(Req, 503)};
         {_, <<"websocket">>} -> {halt, arizona_req:redirect(Req, <<"/">>)};
         {_, _} -> {cont, Req, Bindings}
     end.

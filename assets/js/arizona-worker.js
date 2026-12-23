@@ -24,9 +24,10 @@
  *                                                        backoff's cap
  *
  * Main -> Worker protocol:
- *   [0, wsUrl, isReconnect, closes] -- connect (full URL; isReconnect
+ *   [0, wsUrl, isReconnect, closes, hadMount] -- connect (full URL; isReconnect
  *                              resyncs an already-rendered DOM, e.g. a bfcache
- *                              restore; `closes` the closes main has seen)
+ *                              restore; `closes` the closes main has seen;
+ *                              `hadMount`: the page has mounted once)
  *   [1, jsonString, nav?]   -- send data (pre-stringified on main); `nav`
  *                              ({ref, path, qs, href, base, closes}) tags a
  *                              navigate/patch frame with the page it asks for,
@@ -267,10 +268,11 @@ let _attempt = 0;
 
 /**
  * Close codes (must match `arizona_socket.erl`): crash after mount (this worker's too,
- * for a frame it could not read), mount failed.
+ * for a frame it could not read), mount failed, refused.
  */
 const WS_CLOSE_CRASH = 4500;
 const WS_CLOSE_MOUNT_FAILED = 4501;
+const WS_CLOSE_REFUSED = 4502;
 /** What a socket this worker gave up on reports: closed with no close frame. */
 const WS_CLOSE_ABNORMAL = 1006;
 
@@ -281,6 +283,13 @@ const WS_CLOSE_ABNORMAL = 1006;
  * @type {number|null}
  */
 let _mountedAt = null;
+
+/**
+ * The page has mounted once, on this worker's socket or an earlier one's (a bfcache
+ * respawn). Only then is a refusal asked for: a page whose first connect is refused
+ * loads fine over HTTP, so loading it again would loop.
+ */
+let _hadMount = false;
 
 /**
  * A view that crashes (4500) within this long of its mount does not reset the
@@ -469,6 +478,9 @@ function socketGone(ws, code, unreadable = false) {
     ) {
         _attempt = 0;
     }
+    // The main thread answers a refusal by loading the page, which this leaves the
+    // time to finish. Still tried again: nothing reports a load the user cancels.
+    if (code === WS_CLOSE_REFUSED) _attempt = BACKOFF_CAP_ATTEMPT;
     _reconnecting = true;
     _capped = _attempt >= BACKOFF_CAP_ATTEMPT;
     _reconnectTimer = setTimeout(openSocket, backoff(_attempt++));
@@ -546,6 +558,9 @@ function openSocket() {
     const protocol = self.location.protocol === 'https:' ? 'wss:' : 'ws:';
     let url = `${protocol}//${self.location.host}${incoming.pathname}${incoming.search}`;
     if (_reconnecting) url += '&_az_reconnect=1&_az_fps_follow=1';
+    // A handshake the server refuses looks here like a server that is down: ask for
+    // a refusal as a close code (4502).
+    if (_reconnecting && _hadMount) url += '&_az_refusal=1';
 
     const ws = new WebSocket(url);
     _ws = ws;
@@ -609,7 +624,7 @@ self.onmessage = (e) => {
     const msg = e.data;
     switch (msg[0]) {
         case 0: {
-            // [0, wsUrl, isReconnect] -- connect. isReconnect marks a connect
+            // [0, wsUrl, isReconnect, closes, hadMount] -- connect. isReconnect marks a connect
             // that must resync an already-rendered DOM (a bfcache restore
             // respawns the worker against the page state pagehide froze), so
             // the socket opens with `_az_reconnect=1` exactly like an
@@ -617,6 +632,7 @@ self.onmessage = (e) => {
             _wsUrl = msg[1];
             if (msg[2]) _reconnecting = true;
             _closes = msg[3] ?? 0;
+            _hadMount = msg[4] === true;
             openSocket();
 
             // Hydrate in-memory cache from IDB (cross-session persistence),
@@ -682,7 +698,10 @@ self.onmessage = (e) => {
             // [5] -- the open socket's view mounted (a first connect's frame, a
             // reconnect's resync, a navigate's OP_REPLACE). A message about a
             // socket that already closed finds none open and is dropped.
-            if (_ws && _ws.readyState === 1) _mountedAt = Date.now();
+            if (_ws && _ws.readyState === 1) {
+                _mountedAt = Date.now();
+                _hadMount = true;
+            }
             break;
     }
 };

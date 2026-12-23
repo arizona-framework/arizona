@@ -98,6 +98,31 @@ export function pageLoading() {
  */
 export function pageStayed() {
     _loading = false;
+    _leftAt = null;
+}
+
+/**
+ * How long a page the browser started to leave counts as leaving. A form POST may take
+ * long to answer, and a load of ours would throw its answer away.
+ */
+const LEAVE_TIMEOUT = 30_000;
+
+/**
+ * When the browser last started to leave the page (`beforeunload`), whatever for: our
+ * loads, a native form POST, a plain link. Nothing reports the page staying after all
+ * (a download, a prompt the user cancels), hence the timeout.
+ * @type {number|null}
+ */
+let _leftAt = null;
+
+/** The `beforeunload` listener. */
+export function pageLeft() {
+    _leftAt = Date.now();
+}
+
+/** Whether the browser is leaving the page (see `_leftAt`). */
+export function pageLeaving() {
+    return _leftAt !== null && Date.now() - _leftAt < LEAVE_TIMEOUT;
 }
 
 /**

@@ -44,6 +44,7 @@ via `arizona_req:raw/1`.
 
 -export_type([qs/0]).
 -export_type([state/0]).
+-export_type([refusal/0]).
 -export_type([result/0]).
 -export_type([upgrade/0]).
 
@@ -65,6 +66,11 @@ via `arizona_req:raw/1`.
     capabilities := map()
 }.
 
+%% What `upgrade/3` hands on instead of a `state()` when it upgrades only to say
+%% the page is refused. A map, as `state()` is: an adapter may keep its own keys
+%% in it. `req` is the one key of `state()` an adapter reads.
+-nominal refusal() :: #{refused := true, req := az:request()}.
+
 -nominal result() :: {halt, az:request()} | {cont, state()} | not_found.
 
 %% What an adapter answers a WebSocket upgrade request with: a plain HTTP reply
@@ -72,7 +78,7 @@ via `arizona_req:raw/1`.
 %% upgrade itself, whose `101` carries `Headers`. Header lines are in send order.
 -nominal upgrade() ::
     {reply, arizona_req:resp_status(), [{binary(), binary()}], AdapterState :: term()}
-    | {upgrade, [{binary(), binary()}], state()}.
+    | {upgrade, [{binary(), binary()}], state() | refusal()}.
 
 %% --------------------------------------------------------------------
 %% API Functions
@@ -147,6 +153,22 @@ prepare(QS, Adapter, AdapterState) ->
 the adapter state the reply belongs to; otherwise the upgrade proceeds and
 `arizona_req:flush/1`'s lines (cookies and headers the route's middlewares
 stashed, and a committed session write) ride the `101`.
+
+A browser shows its script no HTTP answer to an upgrade: the socket only fails to
+open, as with the server down. A client that sends `_az_refusal=1` therefore gets a
+refusal as a close code: the upgrade proceeds, the halt's lines (but its
+`location`) on the `101`, and `init/1` closes the socket with `4502`, having
+started nothing. The flag is a claim of the client's: it changes how a refusal is
+told, never whether there is one. What says nothing definite about the page stays plain
+HTTP whatever it says, and the client keeps retrying:
+
+- a halt with `408`, `429` or a `5xx`: come back later;
+- a halt while the session store could not be read (`arizona_req:session_error/1`),
+  since a login gate then takes a signed-in user for a signed-out one;
+- an unresolvable path, which another node of a rolling deploy may resolve.
+
+So does a refused `Origin` (`arizona_middleware:check_origin/2`), so another origin's
+script learns nothing.
 """.
 -spec upgrade(QS, Adapter, AdapterState) -> upgrade() when
     QS :: qs(),
@@ -156,7 +178,13 @@ upgrade(QS, Adapter, AdapterState) ->
     case prepare(QS, Adapter, AdapterState) of
         {halt, HaltReq} ->
             {Status, Headers} = arizona_req:halt_reply(HaltReq),
-            {reply, Status, Headers, arizona_req:raw(HaltReq)};
+            case asks_refusal(QS) andalso is_refusal(Status, HaltReq) of
+                true ->
+                    Lines = [Line || {Name, _} = Line <:- Headers, Name =/= ~"location"],
+                    {upgrade, Lines, #{refused => true, req => HaltReq}};
+                false ->
+                    {reply, Status, Headers, arizona_req:raw(HaltReq)}
+            end;
         not_found ->
             {reply, 404, [], AdapterState};
         {cont, #{req := ArzReq} = State} ->
@@ -169,7 +197,9 @@ it, from the state `upgrade/3` returned. The result is `arizona_socket`'s,
 which the adapter maps onto its server's WebSocket replies.
 """.
 -spec init(State) -> arizona_socket:result() when
-    State :: state().
+    State :: state() | refusal().
+init(#{refused := true, req := ArzReq}) ->
+    arizona_socket:refuse(ArzReq);
 init(#{handler := H, bindings := IB, on_mount := OM, req := ArzReq} = State) ->
     arizona_socket:init(H, IB, ArzReq, #{
         reconnect => maps:get(reconnect, State),
@@ -184,6 +214,13 @@ init(#{handler := H, bindings := IB, on_mount := OM, req := ArzReq} = State) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
+asks_refusal(QS) -> proplists:get_value(~"_az_refusal", QS, ~"0") =:= ~"1".
+
+is_refusal(Status, HaltReq) ->
+    Status < 500 andalso Status =/= 408 andalso Status =/= 429 andalso
+        arizona_req:session_error(HaltReq) =:= undefined andalso
+        not arizona_req:origin_refused(HaltReq).
+
 %% Strip framework keys (`_az_*`) from the parsed qs and rebuild a raw
 %% qs binary for the adapter / arizona_req. Leaves user params untouched.
 user_qs(QS) ->
@@ -194,6 +231,7 @@ user_qs(QS) ->
 is_framework_key(~"_az_path") -> true;
 is_framework_key(~"_az_reconnect") -> true;
 is_framework_key(~"_az_fps_follow") -> true;
+is_framework_key(~"_az_refusal") -> true;
 is_framework_key(~"_az_caps") -> true;
 is_framework_key(_) -> false.
 

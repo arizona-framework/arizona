@@ -956,6 +956,52 @@ describe('arizona-worker', () => {
         expect(ws.latest().url).toContain('_az_fps_follow=1');
     });
 
+    describe('asking to hear a refusal (_az_refusal)', () => {
+        const drop = () => {
+            ws.latest().close(1006);
+            vi.advanceTimersByTime(12000);
+        };
+
+        it('a reconnect asks once the page has mounted, never a first connect', () => {
+            slf.send([0, 'ws://host/ws?_az_path=%2F', false, 0, false]);
+            expect(ws.latest().url).not.toContain('_az_refusal');
+            ws.latest().simulateOpen();
+            mounted();
+            drop();
+            expect(ws.latest().url).toContain('&_az_refusal=1');
+        });
+
+        it('a page that never mounted reconnects without asking', () => {
+            slf.send([0, 'ws://host/ws?_az_path=%2F', false, 0, false]);
+            drop();
+            expect(ws.latest().url).toContain('_az_reconnect=1');
+            expect(ws.latest().url).not.toContain('_az_refusal');
+        });
+
+        it('a respawned worker asks when the page had mounted under the last one', () => {
+            slf.send([0, 'ws://host/ws?_az_path=%2F', true, 3, true]);
+            expect(ws.latest().url).toContain('&_az_refusal=1');
+        });
+
+        it('a refusal (4502) is reported and tried again at the cap, once', () => {
+            slf.send([0, 'ws://host/ws?_az_path=%2F', false, 0, false]);
+            ws.latest().simulateOpen();
+            mounted();
+            ws.latest().close(1006);
+            vi.advanceTimersByTime(1200); // the first step: the reconnect opens
+            ws.latest().simulateOpen();
+            slf.posted.length = 0;
+            // The next step would be 2 s: the page load has the time to finish.
+            expect(inStep(reopenDelay(4502), [8000, 12000])).toBe(true);
+            expect(slf.posted).toEqual([
+                [2, 4502],
+                [4, true],
+            ]);
+            ws.latest().simulateOpen();
+            expect(inStep(reopenDelay(4502), [8000, 12000])).toBe(true);
+        });
+    });
+
     it('a flagged reconnect announces even an empty cache', async () => {
         slf.send([0, 'ws://host/ws?_az_path=%2F']);
         ws.latest().simulateOpen();

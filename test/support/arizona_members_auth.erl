@@ -12,6 +12,7 @@ a test.
 -export([init/0]).
 -export([no_store/2]).
 -export([require_login/2]).
+-export([require_login_flash/2]).
 -export([ban_on_arrival/2]).
 -export([join_pages/1]).
 -export([end_login_pages/1]).
@@ -47,6 +48,15 @@ require_login(Req, #{session := #{~"login" := Login}} = Bindings) ->
     end;
 require_login(Req, _Bindings) ->
     {halt, arizona_req:redirect(Req, ~"/login")}.
+
+%% Middleware: `require_login/2`, whose refusal says why in a flash.
+-spec require_login_flash(arizona_req:request(), az:bindings()) ->
+    arizona_middleware:middleware_result().
+require_login_flash(Req, Bindings) ->
+    case require_login(Req, Bindings) of
+        {halt, HaltReq} -> {halt, arizona_req:put_flash(HaltReq, error, ~"Your login ended.")};
+        Cont -> Cont
+    end.
 
 %% Middleware: bans the user as the navigate that runs it is under way, so the page
 %% ends with that navigate still owed its reply.

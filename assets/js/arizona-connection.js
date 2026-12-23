@@ -39,6 +39,8 @@ import {
     isSamePage,
     isWebUrl,
     loadPage,
+    pageLeaving,
+    pageLeft,
     pageLoading,
     pageStayed,
     pageUrl,
@@ -66,6 +68,9 @@ const WS_CLOSE_CRASH = 4500;
 
 /** The view failed to mount. */
 const WS_CLOSE_MOUNT_FAILED = 4501;
+
+/** The route refused the page a reconnect asked for. */
+const WS_CLOSE_REFUSED = 4502;
 
 /**
  * Crash recovery, by the close code.
@@ -175,7 +180,9 @@ function cancelMountReload() {
  * answering another such navigation while one waits takes its place and keeps its
  * deadline. Nothing clears the record: its entries expire. A load answering a
  * navigation issued after user input (a layout-crossing click, a wizard step whose
- * handler redirects) is never counted or delayed.
+ * handler redirects) is never counted or delayed. The load of a refused page
+ * (`loadRefused`) follows the same rule: a page HTTP serves, whose reconnect is
+ * refused each time, would load forever.
  */
 const NAV_LOAD_KEY = 'arizona:nav-loads';
 
@@ -237,9 +244,9 @@ function navLoadDelay() {
     if (slow && !_navLoadLogged) {
         _navLoadLogged = true;
         console.error(
-            `[arizona] the server answered ${recent.length} of its own navigations with a ` +
-                `page load within ${NAV_LOAD_WINDOW / 60000} min; loading every ` +
-                `${NAV_LOAD_FAILSAFE / 1000} s until the loads stop.`,
+            `[arizona] ${recent.length} page loads nobody asked for within ` +
+                `${NAV_LOAD_WINDOW / 60000} min (navigations answered with a load, refused ` +
+                `reconnects); loading every ${NAV_LOAD_FAILSAFE / 1000} s until they stop.`,
         );
     }
     return delay;
@@ -252,10 +259,50 @@ function navLoadDelay() {
  */
 let _navLoadNext = null;
 
+/** The load waiting out the failsafe is a refused page's (`loadRefused`). */
+let _navLoadRefused = false;
+
 function cancelNavLoad() {
     if (_navLoadTimer !== null) clearTimeout(_navLoadTimer);
     _navLoadTimer = null;
     _navLoadNext = null;
+    _navLoadRefused = false;
+}
+
+/**
+ * A load answering a refusal started and nothing has mounted since: the user may have
+ * cancelled it at a `beforeunload` prompt, which nothing reports, so a further refusal
+ * of the page does not prompt again.
+ */
+let _refusedLoad = false;
+
+/**
+ * The server refused the page on screen (4502: its login ended, say). Nothing brings
+ * it back but the user, so load it: the refusal's own answer shows. A pending
+ * navigation loads its page instead. A load already under way goes first, but one
+ * counts as under way even when it left the page on screen (a download), so only until
+ * an attempt at the backoff's cap is refused. So does the browser leaving for a page of
+ * its own (`pageLeaving`), whose answer may be a form POST's.
+ */
+function loadRefused() {
+    // Reported by a worker torn down since.
+    if (_worker === null) return;
+    // Not asked for by this client (the page's own query may hold `_az_refusal`): HTTP
+    // has just served the page, so loading it could go on forever.
+    if (!_hadMount) return;
+    if (_refusedLoad && _pendingNav === null) return;
+    if (pageLoading() && !_dialCapped) return;
+    if (pageLeaving()) return;
+    // A navigation's load waits out the failsafe: it leaves this page anyway.
+    if (_navLoadTimer !== null && !_navLoadRefused) return;
+    if (_pendingNav !== null) {
+        _refusedLoad = true;
+        loadPendingNav();
+        return;
+    }
+    // The page refused, not the address bar's: that may name one whose load the user
+    // cancelled.
+    leavePage(_shownHref, true, true, true);
 }
 
 /**
@@ -266,6 +313,12 @@ function cancelNavLoad() {
 function mountSucceeded(acted = false) {
     _userActed = acted;
     cancelMountReload();
+    // The page is allowed again.
+    if (_navLoadRefused) cancelNavLoad();
+    if (_refusedLoad) {
+        _refusedLoad = false;
+        shownAgain();
+    }
     // The worker's reconnect backoff keys on mounts too; this is their one source.
     workerPost(W_MOUNTED);
     try {
@@ -474,8 +527,8 @@ function withoutNavigations(cmds) {
  *
  * `dials` is how many connect attempts the worker had started when it was pended:
  * once one started after it fails without opening, the socket will not carry it
- * soon (an upgrade-only outage, an auth gate halting the upgrade), so it runs as
- * with no socket, a load of its URL -- leaving the page the user was already
+ * soon (an upgrade-only outage, a halt with `503`), so it runs as with no socket, a
+ * load of its URL -- leaving the page the user was already
  * leaving. One requeued from a lost reply (`lost`) waits for a failed attempt at
  * the backoff's cap instead: the user issued nothing while down, and an ordinary
  * server restart gets the whole backoff to come back before the page loads.
@@ -1531,9 +1584,9 @@ function loadPendingNav() {
  * entry pushed before asking -- so it must not add a second entry. One that loads
  * the very page that navigation asked for reloads the entry instead, keeping its
  * state (`isOwnPage`). A load the server answered a navigation with is bounded
- * (`navLoadDelay`). The URL is resolved now, as `loadPage` resolves it, so a load
- * waiting out the bound goes where it named when asked for, wherever the address
- * bar has moved since.
+ * (`navLoadDelay`), and so is a refused page's. The URL is resolved now, as
+ * `loadPage` resolves it, so a load waiting out the bound goes where it named when
+ * asked for, wherever the address bar has moved since.
  *
  * Only an http(s) URL may be loaded. Any other scheme (`javascript:`, `data:`)
  * would run in this page, and the URL can come from a server that echoed a
@@ -1543,13 +1596,19 @@ function loadPendingNav() {
  * @param {boolean} [recover] a recovery load of the address bar's own URL -- a
  *   pending navigation's fallback, or the resync of a view the page does not hold --
  *   rather than a load an effect or a link asked for
+ * @param {boolean} [refused] the load of a refused page (`loadRefused`)
  */
-function leavePage(url, replace, recover = false) {
+function leavePage(url, replace, recover = false, refused = false) {
     if (!isWebUrl(url)) return;
     const own = _answeringOwn;
     const u = pageUrl(url);
     const target = u.href;
     const load = () => {
+        if (refused) {
+            // It waited out the failsafe. The next refusal asks again.
+            if (pageLeaving()) return;
+            _refusedLoad = true;
+        }
         // A replace finishes a navigation whose entry already names `url`, so the
         // scroll on screen is not that entry's to keep (see _unloadingToOtherPage).
         _unloadingToOtherPage = Boolean(replace);
@@ -1583,21 +1642,23 @@ function leavePage(url, replace, recover = false) {
     };
     // A load answering a navigation issued with no input while another waits takes its
     // place, keeping its deadline (and its one entry in the record).
-    if (_answeringNav && _navLoadTimer !== null) {
+    const bounded = _answeringNav || (refused && !_userActed);
+    if (bounded && _navLoadTimer !== null) {
         _navLoadNext = load;
+        _navLoadRefused = refused;
         return;
     }
     cancelNavLoad();
-    const delay = _answeringNav ? navLoadDelay() : 0;
+    const delay = bounded ? navLoadDelay() : 0;
     if (delay === 0) {
         load();
         return;
     }
     _navLoadNext = load;
+    _navLoadRefused = refused;
     _navLoadTimer = setTimeout(() => {
         const next = _navLoadNext;
-        _navLoadTimer = null;
-        _navLoadNext = null;
+        cancelNavLoad();
         next?.();
     }, delay);
 }
@@ -2531,6 +2592,8 @@ export function connect(endpoint, params = {}) {
                         (!_pendingNav.lost || _dialCapped)
                     ) {
                         loadPendingNav();
+                    } else if (code === WS_CLOSE_REFUSED) {
+                        loadRefused();
                     }
                     document.documentElement.classList.add('az-disconnected');
                     document.documentElement.classList.remove('az-connected');
@@ -2576,7 +2639,7 @@ export function connect(endpoint, params = {}) {
 
         // Send connect message to Worker, rebuilding the URL from the
         // currently tracked route (see buildWsUrl).
-        workerPost(W_CONNECT, buildWsUrl(), reconnect, _closeCount);
+        workerPost(W_CONNECT, buildWsUrl(), reconnect, _closeCount, _hadMount);
     };
 
     spawnWorker(false);
@@ -2643,6 +2706,7 @@ export function connect(endpoint, params = {}) {
         } catch {}
     };
     window.addEventListener('beforeunload', stampUnloadScroll, { signal });
+    window.addEventListener('beforeunload', pageLeft, { signal });
 
     // Back/forward cache: a live WebSocket makes the page ineligible for the
     // bfcache, so tear the worker (and its socket) down when the page is hidden,
@@ -2655,6 +2719,7 @@ export function connect(endpoint, params = {}) {
         () => {
             stampUnloadScroll();
             _unloadingToOtherPage = false;
+            _refusedLoad = false;
             pageStayed();
             // A queued keep_alive fetch must not wait for a settle the page may
             // never run.
@@ -2710,6 +2775,7 @@ export function connect(endpoint, params = {}) {
         _reconnectDue = false;
         _navOwed.clear();
         _pendingNav = null;
+        _refusedLoad = false;
         _replayedForms.clear();
         cancelMountReload();
         cancelNavLoad();
