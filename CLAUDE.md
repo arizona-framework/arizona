@@ -36,9 +36,9 @@ npx vitest run                            # JS unit tests (Vitest + jsdom)
 | `make test-eunit` | EUnit only (inline private fn tests) |
 | `make test-js` | JS unit tests (Vitest) |
 | `make test-e2e` | Playwright E2E tests (incl. the `json` wire project) |
-| `make test-e2e-parallel` | Playwright `parallel` project only (Chromium) |
-| `make test-e2e-firefox` | Playwright `firefox` project only: the `parallel` specs in Firefox |
-| `make test-e2e-webkit` | Playwright `webkit` project only: the `parallel` specs in WebKit, Safari's engine |
+| `make test-e2e-chromium` | Playwright `chromium` project only: the `e2e/parallel` specs in Chromium |
+| `make test-e2e-firefox` | Playwright `firefox` project only: the `e2e/parallel` specs in Firefox |
+| `make test-e2e-webkit` | Playwright `webkit` project only: the `e2e/parallel` specs in WebKit, Safari's engine |
 | `make test-e2e-sequential` | Playwright `sequential` project only (`workers: 1`; in a full run it waits for the other projects, since its specs disturb every connection) |
 | `make test-e2e-json` | Playwright `json` project only (`?json` wire, no browser) |
 | `make cover` | Coverage check (`cover-erl` `cover-js`) |
