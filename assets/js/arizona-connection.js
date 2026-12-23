@@ -707,6 +707,14 @@ let _teardown = null;
 let _unloadingToOtherPage = false;
 
 /**
+ * Whether `pagehide` may still stamp the scroll: not once `beforeunload` did, nor on a
+ * Back/Forward to another document. There WebKit has already moved history to the
+ * destination, and a write wipes that entry's state. Any other load started since the
+ * `beforeunload` allows it again, for what was scrolled while it was slow to answer.
+ */
+let _pagehideStamps = true;
+
+/**
  * Save the current scroll position onto the current (outgoing) history entry so
  * back/popstate can restore it. When leaving via a patch, also tag the outgoing
  * entry `_azNav: 'patch'` so a later back-navigation to it replays as a patch
@@ -2191,6 +2199,7 @@ export function connect(endpoint, params = {}) {
             'navigate',
             (/** @type {any} */ e) => {
                 _traverseByUser = e.navigationType === 'traverse' && e.userInitiated === true;
+                if (!e.destination?.sameDocument) _pagehideStamps = e.navigationType !== 'traverse';
             },
             { signal },
         );
@@ -2745,7 +2754,8 @@ export function connect(endpoint, params = {}) {
     // per scroll. Both events: Chromium snapshots a reloading entry's state
     // before `pagehide` runs, so only a `beforeunload` write survives a reload,
     // while `pagehide` is the one that fires on every unload (iOS Safari skips
-    // `beforeunload`). Neither listener kept a page out of Chromium's bfcache
+    // `beforeunload`) and sees the last scroll, but may not always write (see
+    // _pagehideStamps). Neither listener kept a page out of Chromium's bfcache
     // (checked with its own eligibility report); other engines unverified. A
     // throw (Safari's history-write rate limit) only loses the restore, so it
     // is swallowed rather than allowed to abort the `pagehide` teardown.
@@ -2764,7 +2774,14 @@ export function connect(endpoint, params = {}) {
             );
         } catch {}
     };
-    window.addEventListener('beforeunload', stampUnloadScroll, { signal });
+    window.addEventListener(
+        'beforeunload',
+        () => {
+            stampUnloadScroll();
+            _pagehideStamps = false;
+        },
+        { signal },
+    );
     window.addEventListener('beforeunload', pageLeft, { signal });
 
     // Back/forward cache: a live WebSocket makes the page ineligible for the
@@ -2776,7 +2793,8 @@ export function connect(endpoint, params = {}) {
     window.addEventListener(
         'pagehide',
         () => {
-            stampUnloadScroll();
+            if (_pagehideStamps) stampUnloadScroll();
+            _pagehideStamps = true;
             _unloadingToOtherPage = false;
             forgetRefusal();
             pageStayed();
@@ -2840,6 +2858,7 @@ export function connect(endpoint, params = {}) {
         cancelNavLoad();
         setPendingScroll(null);
         _unloadingToOtherPage = false;
+        _pagehideStamps = true;
         pageStayed();
         armPendingTransition(null);
         _heldFrames = null;

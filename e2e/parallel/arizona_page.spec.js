@@ -1316,6 +1316,27 @@ test.describe('SPA navigation', () => {
         expect(Math.abs(y - 600)).toBeLessThanOrEqual(2);
     });
 
+    // WebKit has moved history to the destination by the `pagehide` of a Back, so a write
+    // there would wipe what the page returned to had stored.
+    test('back from a full-document page keeps the state of the entry it lands on', async ({
+        page,
+    }) => {
+        await page.goto('/scroll-home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await page.evaluate(() => {
+            history.replaceState({ ...history.state, mine: 'kept' }, '');
+            window.addEventListener('unload', () => {});
+            location.href = '/scroll-about';
+        });
+        await expect(page.locator('main h1')).toHaveText('Scroll About');
+        await page.waitForSelector('#status:has-text("Connected")');
+
+        await page.goBack();
+        await expect(page.locator('main h1')).toHaveText('Scroll Home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        expect(await page.evaluate(() => history.state?.mine)).toBe('kept');
+    });
+
     test('a navigate degraded to a full load lands at the top, not at the old scroll', async ({
         page,
     }) => {

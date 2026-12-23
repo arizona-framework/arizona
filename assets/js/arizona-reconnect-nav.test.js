@@ -1010,6 +1010,68 @@ describe('a navigation and a crash', () => {
         expect(history.state?._azScroll).toBeUndefined();
     });
 
+    describe('pagehide never writes over the entry a Back or Forward lands on', () => {
+        /** @type {EventTarget} */
+        let nav;
+        beforeEach(() => {
+            nav = new EventTarget();
+            vi.stubGlobal('navigation', nav);
+        });
+        afterEach(() => vi.unstubAllGlobals());
+
+        /** The browser announces a navigation, as the Navigation API does. */
+        const announce = (navigationType, sameDocument = false) =>
+            nav.dispatchEvent(
+                Object.assign(new Event('navigate'), {
+                    navigationType,
+                    destination: { sameDocument },
+                }),
+            );
+        const fire = (type) => window.dispatchEvent(new Event(type));
+        /** Does `pagehide` write to history? */
+        const writes = () => {
+            const spy = vi.spyOn(history, 'replaceState');
+            fire('pagehide');
+            const n = spy.mock.calls.length;
+            spy.mockRestore();
+            return n > 0;
+        };
+
+        it('not on a traversal, `beforeunload` fired or not', async () => {
+            await connected();
+            fire('beforeunload');
+            announce('traverse');
+            expect(writes()).toBe(false);
+            announce('traverse');
+            expect(writes()).toBe(false);
+        });
+
+        it('not after a `beforeunload` when nothing says where the page is going', async () => {
+            await connected();
+            fire('beforeunload');
+            expect(writes()).toBe(false);
+            // Each unload is judged alone: a page the bfcache restored starts over.
+            expect(writes()).toBe(true);
+        });
+
+        it('but on any other load, and with no `beforeunload` at all', async () => {
+            await connected();
+            fire('beforeunload');
+            announce('push');
+            expect(writes()).toBe(true);
+            expect(writes()).toBe(true);
+        });
+
+        it('and a same-document navigation decides nothing', async () => {
+            await connected();
+            announce('traverse', true);
+            expect(writes()).toBe(true);
+            announce('traverse');
+            announce('replace', true);
+            expect(writes()).toBe(false);
+        });
+    });
+
     it('an unload after a same-page fragment jump still stamps the page on screen', async () => {
         await connected();
         history.pushState(history.state, '', `${location.pathname}${location.search}#section`);
