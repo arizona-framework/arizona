@@ -53,13 +53,6 @@ Renders the crash report.
 -spec render(Context) -> arizona_template:template() when
     Context :: arizona_renderer:error_context().
 render(#{request_id := RequestId, error_info := ErrorInfo}) ->
-    crash_report(RequestId, ErrorInfo).
-
-%% --------------------------------------------------------------------
-%% Internal functions
-%% --------------------------------------------------------------------
-
-crash_report(RequestId, ErrorInfo) ->
     #{class := Class, reason := Reason, stacktrace := Stacktrace} = ErrorInfo,
     %% Absent on a listener that serves no reload route.
     ReloadUrl = maps:get(reload_url, ErrorInfo, undefined),
@@ -106,6 +99,10 @@ crash_report(RequestId, ErrorInfo) ->
             ]}
         ]}
     ]).
+
+%% --------------------------------------------------------------------
+%% Internal functions
+%% --------------------------------------------------------------------
 
 %% Trusted, framework-built markup -- the caller wraps it in `?raw` so the
 %% content slot splices it verbatim and the browser sees a real <script> tag
