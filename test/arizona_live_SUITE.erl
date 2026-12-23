@@ -1961,8 +1961,8 @@ live_send_unknown_view(Config) when is_list(Config) ->
     receive
         {'DOWN', Ref, process, Pid, Reason} ->
             ?assertMatch({{unknown_view, <<"nonexistent">>, hello}, _}, Reason),
-            %% The raise carries an error_info annotation so the dev
-            %% page can route the reason through arizona_live:format_error/2.
+            %% The raise carries an error_info annotation so the crash
+            %% report can route the reason through arizona_live:format_error/2.
             {{unknown_view, _, _}, Stack} = Reason,
             [{arizona_live, _, _, Info} | _] = Stack,
             ?assertEqual(

@@ -26,7 +26,7 @@
 -export([to_bin_matches_the_classify_first_reference/1]).
 -export([escape_classifies_a_value_once/1]).
 -export([unchecked_http_serves_bytes_as_they_are/1]).
--export([reload_http_locates_every_shape/1]).
+-export([checked_render_locates_every_shape/1]).
 -export([reload_http_serves_the_located_crash_report/1]).
 -export([reload_http_passes_valid_utf8/1]).
 -export([reload_http_mounts_once/1]).
@@ -63,7 +63,7 @@ groups() ->
         {global, [], [
             escape_classifies_a_value_once,
             unchecked_http_serves_bytes_as_they_are,
-            reload_http_locates_every_shape,
+            checked_render_locates_every_shape,
             reload_http_serves_the_located_crash_report,
             reload_http_passes_valid_utf8,
             reload_http_mounts_once,
@@ -382,37 +382,34 @@ unchecked_http_serves_bytes_as_they_are(Config) when is_list(Config) ->
     }),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Page), latin1())).
 
-reload_http_locates_every_shape(Config) when is_list(Config) ->
-    with_reload_url(fun() ->
-        [
-            ?assertEqual(
-                {Key, {arizona_loc, {?VIEW, line_of(Needle)}, {non_utf8_render, 16#E9, 3}}},
-                {Key,
-                    raised(fun() ->
-                        arizona_utf8:render_view(?VIEW, #{bindings => bad_bindings(Key)})
-                    end)}
-            )
-         || {Key, Needle} <- [
-                {content, ~"?get(content)"},
-                {attr, ~"?get(attr)"},
-                {raw, ~"?get(raw))"},
-                {raw_attr, ~"?get(raw_attr)"},
-                {items, ~"?get(items)"},
-                {child, ~"{em, [], [?get(text)]}"}
-            ]
-        ],
-        %% A `?stateful` child's value, located in the child's own template.
+checked_render_locates_every_shape(Config) when is_list(Config) ->
+    [
         ?assertEqual(
-            {arizona_loc,
-                {arizona_utf8_mount_child, line_of(arizona_utf8_mount_child, ~"?get(text)")},
-                {non_utf8_render, 16#E9, 3}},
-            raised(fun() ->
-                arizona_utf8:render_view(arizona_utf8_mount_page, #{
-                    bindings => #{notify => self(), child_text => latin1()}
-                })
-            end)
+            {Key, {arizona_loc, {?VIEW, line_of(Needle)}, {non_utf8_render, 16#E9, 3}}},
+            {Key,
+                raised(fun() ->
+                    arizona_utf8:render_view(?VIEW, #{bindings => bad_bindings(Key)})
+                end)}
         )
-    end).
+     || {Key, Needle} <- [
+            {content, ~"?get(content)"},
+            {attr, ~"?get(attr)"},
+            {raw, ~"?get(raw))"},
+            {raw_attr, ~"?get(raw_attr)"},
+            {items, ~"?get(items)"},
+            {child, ~"{em, [], [?get(text)]}"}
+        ]
+    ],
+    %% A `?stateful` child's value, located in the child's own template.
+    ?assertEqual(
+        {arizona_loc, {arizona_utf8_mount_child, line_of(arizona_utf8_mount_child, ~"?get(text)")},
+            {non_utf8_render, 16#E9, 3}},
+        raised(fun() ->
+            arizona_utf8:render_view(arizona_utf8_mount_page, #{
+                bindings => #{notify => self(), child_text => latin1()}
+            })
+        end)
+    ).
 
 %% The checked render renders the page once, values checked as they render, so a
 %% failing page's mount/1 and its stateful child's run exactly once, as in an

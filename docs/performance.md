@@ -522,10 +522,10 @@ entirely. Paired `bench-ab`, folded vs SWAR gate: all SSR labels within +-2% exc
 +11% to +24% -- a C call on every value, which the fold pays only for a non-ASCII or
 escaped one.
 
-Checking the whole response once instead of each value, in production: one C pass over
-the finished page or frame, no per-value work, and no template line. `unicode:characters_to_binary/1`
-on the page iodata copies it into a fresh binary: paired against the folded check it
-cost `render_view_small` +151%, `render_view_page` +118%, `render_each_100` +123%,
+Checking the whole response once instead of each value, on the unchecked render: one C pass over the
+finished page or frame, no per-value work, and no template line. `unicode:characters_to_binary/1` on
+the page iodata copies it into a fresh binary: paired against the folded check it cost
+`render_view_small` +151%, `render_view_page` +118%, `render_each_100` +123%,
 `render_view_many_dyn_50` +26%, `http_get_e2e` +18%. Cheaper shapes, measured against each fixture's
 own render: a BIF per binary leaf of the iolist +46% / +42% / +90% / +16% (small, page, each_100,
 many_dyn_50), `iolist_to_binary` then the BIF +77% / +35% / +58% / +9%. That is why the response
