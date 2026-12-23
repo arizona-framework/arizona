@@ -382,15 +382,24 @@ req_unread_write_error_names_the_remedy(Config) when is_list(Config) ->
     Id = stored_session(#{~"user_id" => ~"7"}),
     application:set_env(arizona, session_store, arizona_failing_session_store),
     Req = arizona_req:put_session(req_with_session(Id), theme, ~"dark"),
-    Text =
+    {Reason, Stack} =
         try arizona_req:flush(Req) of
-            _ -> ~""
+            Lines -> error({not_raised, Lines})
         catch
-            error:Reason:Stack ->
-                iolist_to_binary(erl_error:format_exception(error, Reason, Stack))
+            error:{session_unread, _} = Unread:ST -> {Unread, ST}
         end,
-    ?assertMatch({_, _}, binary:match(Text, ~"session_error/1")),
-    ?assertMatch({_, _}, binary:match(Text, ~"store_unreachable")).
+    %% An arity, not arguments, which would put the session in the crash log.
+    ?assertMatch([{arizona_req, _, Arity, _} | _] when is_integer(Arity), Stack),
+    Text = iolist_to_binary(erl_error:format_exception(error, Reason, Stack)),
+    [
+        ?assertMatch({_, _}, binary:match(Text, Part))
+     || Part <- [~"read_session/1", ~"session_error/1", ~"store_unreachable"]
+    ],
+    %% What it says: the error shows once the session is read.
+    Fresh = req_with_session(Id),
+    ?assertEqual(undefined, arizona_req:session_error(Fresh)),
+    {#{}, Read} = arizona_req:read_session(Fresh),
+    ?assertEqual({error, store_unreachable}, arizona_req:session_error(Read)).
 
 stored_session(Session) ->
     Id = arizona_session:new_id(),

@@ -834,6 +834,9 @@ The order is part of the contract: the stash is newest first, and a browser
 keeps the **last** `Set-Cookie` for a name, so a cookie written twice must
 reach the wire in the order it was written. Emit the lines as listed.
 
+A write to a session revoked meanwhile is dropped, its cookie left out. One to a session
+the store could not read raises (see `commit_session/1`): answer it as any other crash.
+
 A server adapter calls this, or `halt_reply/1` on a middleware halt, exactly
 once for every response it builds from an Arizona request, whatever the
 response's shape: a page, a controller reply, a stream, a WebSocket upgrade
@@ -1089,6 +1092,9 @@ The first write seeds the pending session from the **incoming** session (reading
 cookie if not already read), so a write merges onto existing state even without the
 `fetch_session` middleware. Requires `secret_key` in the `arizona` application env
 (used to encrypt the cookie); errors if it is unset.
+
+In store mode, a write to a session the store failed to read makes the response fail; see
+`session_error/1`.
 """.
 -spec put_session(Request, Key, Value) -> Request when
     Request :: request(),
@@ -1107,7 +1113,8 @@ put_session(Req0, Key, Value) ->
 -doc """
 Removes `Key` from the session and marks it written. On the response the session
 serializes to the re-encrypted (still non-empty) cookie, or a clearing cookie if
-this removed the last key.
+this removed the last key. A write like `put_session/3`, so it fails the response in the
+same case.
 """.
 -spec delete_session(Request, Key) -> Request when
     Request :: request(),
@@ -1176,17 +1183,19 @@ session_id(_) -> undefined.
 
 -doc """
 Returns `{error, Reason}` when reading the server-side session failed this request, or
-`undefined` when it did not.
+`undefined` when it did not, or when nothing has read it yet (`read_session/1`, or the
+`fetch_session` middleware).
 
 Set in store mode when the store's `get/1` answers `{error, Reason}` (the backing store
 was unreachable) -- **not** for a genuinely absent, expired, or revoked session, nor a
 tampered/forged cookie, all of which read as a signed-out request with no error. Lets an
-app at the request boundary (a controller, or a middleware after `fetch_session`) log the
-outage or serve a degraded response; the auth decision is unaffected, since a failed read
-still yields an empty session. Check it before writing the session: a write to an unread
-one makes the response fail (`{session_unread, Reason}`), since it would replace
-everything stored. After `clear_session/1` (a logout, or a login) writing is safe. The
-wrapper keeps any `Reason` (including `undefined`) distinct from the no-error sentinel.
+app at the request boundary (a controller, or a middleware after `fetch_session`) log
+the outage or serve a degraded response; the auth decision is unaffected, since a failed
+read still yields an empty session. Read the session and check this before writing it: a
+write to an unread one makes the response fail (`{session_unread, Reason}`), since it
+would replace everything stored. After `clear_session/1` (a logout, or a login) writing
+is safe. The wrapper keeps any `Reason` (including `undefined`) distinct from the
+no-error sentinel.
 """.
 -spec session_error(Request) -> {error, term()} | undefined when
     Request :: request().
@@ -1376,8 +1385,9 @@ format_error({session_unread, Reason}, _ST) ->
     #{
         general => io_lib:format(
             "the session was written, but the session store failed to read it first (~0tp), so "
-            "the write would replace everything it holds. Nothing was stored. Check "
-            "`arizona_req:session_error/1` before writing the session; a login can call "
+            "the write would replace everything it holds. Nothing was stored. Read the session "
+            "first (`arizona_req:read_session/1`, or the `fetch_session` middleware) and write "
+            "it only when `arizona_req:session_error/1` is then `undefined`; a login can call "
             "`clear_session/1` first, which needs nothing of the old one.",
             [Reason]
         )

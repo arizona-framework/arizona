@@ -2449,7 +2449,8 @@ is flushed (a flash has its own in-process carry instead).
   revoke later; `session_error/1` reports a store read failure, kept distinct from a genuinely
   absent session. A write to a session that was revoked meanwhile is dropped and sends no session
   cookie. One to a session that could not be read raises `{session_unread, Reason}` as the response
-  is built, with the store untouched: check `session_error/1` before writing
+  is built, with the store untouched: read it first and check `session_error/1` before
+  writing
 
 ### Session and flash cookie security
 
