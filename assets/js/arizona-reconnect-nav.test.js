@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { expectErrors } from './test-errors.js';
+import { catchErrors, expectErrors } from './test-errors.js';
 import { embedAttrs } from './test-proofs.js';
 
 // jsdom's own wrapper-to-impl map: a test cannot make a trusted event through the
@@ -2516,13 +2516,12 @@ describe('a refused reconnect (4502)', () => {
 
         it('a listener that throws does not stop the load', async () => {
             await down();
-            const reported = vi.fn((/** @type {Event} */ e) => e.preventDefault());
-            window.addEventListener('error', reported, { signal: off.signal });
+            const errors = catchErrors();
             onHeard = () => {
                 throw new Error('listener');
             };
             expect(await during(() => refuse())).toBe(1);
-            expect(reported).toHaveBeenCalledOnce();
+            expect(errors).toEqual([new Error('listener')]);
         });
 
         it('a listener that disconnects stops the load, and a pending navigation', async () => {
