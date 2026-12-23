@@ -2387,7 +2387,9 @@ adapter's behaviour callbacks on first access and cached in the returned request
   matches a plain HTTP GET to the same route on both transports
 - `scheme/1` -- the connection's own scheme (`https` only on TLS); what `check_origin/2` compares
   the `Origin` against, after folding in `X-Forwarded-Proto`
-- `request_id/1` -- the transport's request id, for log correlation
+- `request_id/1` -- the ID the adapter generated for the request, in the logger metadata as
+  `request_id` and shown to the client on a crash (see "The request ID" in
+  [adapters.md](adapters.md))
 - `adapter/1` -- the `arizona_req` adapter module backing this request
 - `raw/1` -- the native transport value the adapter wraps
 

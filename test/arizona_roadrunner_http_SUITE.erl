@@ -244,6 +244,8 @@ framed_body_req(Declared, Buffered, Max, Handler, Bindings) ->
         version => {1, 1},
         headers => [{~"host", ~"localhost"}],
         bindings => #{},
+        %% Roadrunner gives every request it parses an ID.
+        request_id => ~"0123456789abcdef",
         %% Built by roadrunner itself, so the reader keeps the shape its body
         %% functions read; the socket reports closed past the buffer.
         body_reader => roadrunner_conn:make_body_reader(

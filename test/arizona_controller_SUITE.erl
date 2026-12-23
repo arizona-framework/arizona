@@ -14,6 +14,7 @@
 -export([dispatch_sends_flushed_lines_ahead_of_the_reply/1]).
 -export([dispatch_hands_the_action_state_and_bindings/1]).
 -export([dispatch_halt_skips_the_action/1]).
+-export([dispatch_puts_the_request_id_in_logger_metadata/1]).
 -export([dispatch_flushes_the_returned_request/1]).
 -export([dispatch_refuses_a_bad_reply_before_committing/1]).
 -export([dispatch_refuses_a_loop_without_handle_info/1]).
@@ -41,6 +42,7 @@ groups() ->
             dispatch_sends_flushed_lines_ahead_of_the_reply,
             dispatch_hands_the_action_state_and_bindings,
             dispatch_halt_skips_the_action,
+            dispatch_puts_the_request_id_in_logger_metadata,
             dispatch_flushes_the_returned_request,
             dispatch_refuses_a_bad_reply_before_committing,
             dispatch_refuses_a_loop_without_handle_info,
@@ -211,6 +213,20 @@ dispatch_halt_skips_the_action(Config) when is_list(Config) ->
         {{303, [{~"location", ~"/login"}], <<>>}, _},
         dispatch(arizona_fetch_push_controller, handle, #{}, [Gate])
     ).
+
+%% The request ID is in the process's logger metadata before any middleware or
+%% the action runs, so a crash report the adapter writes carries it.
+dispatch_puts_the_request_id_in_logger_metadata(Config) when is_list(Config) ->
+    Self = self(),
+    Gate = fun(R, _B) ->
+        Self ! {metadata, logger:get_process_metadata()},
+        {halt, R}
+    end,
+    {{403, _, _}, _} = dispatch(arizona_fetch_push_controller, handle, #{}, [Gate]),
+    receive
+        {metadata, Meta} -> ?assertMatch(#{request_id := ~"test-request"}, Meta)
+    after 1000 -> ct:fail(no_metadata)
+    end.
 
 %% What is flushed is the request the action returned: a write it discards never
 %% reaches the response.

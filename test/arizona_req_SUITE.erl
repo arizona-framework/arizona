@@ -8,6 +8,8 @@
 
 -export([new_stores_adapter_method_and_path/1]).
 -export([new_accepts_prepopulated_fields/1]).
+-export([new_refuses_a_bad_request_id/1]).
+-export([client_scheme_from_a_scheme_and_headers/1]).
 -export([method_and_path_are_eager/1]).
 -export([scheme_comes_from_the_adapter/1]).
 -export([raw_returns_underlying/1]).
@@ -54,6 +56,8 @@ groups() ->
         {accessors, [parallel], [
             new_stores_adapter_method_and_path,
             new_accepts_prepopulated_fields,
+            new_refuses_a_bad_request_id,
+            client_scheme_from_a_scheme_and_headers,
             method_and_path_are_eager,
             scheme_comes_from_the_adapter,
             raw_returns_underlying,
@@ -110,10 +114,38 @@ end_per_suite(_Config) ->
 
 new_stores_adapter_method_and_path(Config) when is_list(Config) ->
     Req = arizona_req:new(arizona_req_test_adapter, #{}, #{
-        method => ~"POST", path => ~"/items"
+        method => ~"POST", path => ~"/items", request_id => ~"r1"
     }),
     ?assertEqual(~"POST", arizona_req:method(Req)),
     ?assertEqual(~"/items", arizona_req:path(Req)).
+
+%% The ID is shown to the client and sent as a WebSocket close reason, so an
+%% adapter's ID outside 1..64 bytes of [A-Za-z0-9_-] fails at once, in its own
+%% tests.
+new_refuses_a_bad_request_id(Config) when is_list(Config) ->
+    New = fun(Id) ->
+        arizona_req:new(arizona_req_test_adapter, #{}, #{
+            method => ~"GET", path => ~"/", request_id => Id
+        })
+    end,
+    [
+        ?assertError({bad_request_id, Bad}, New(Bad))
+     || Bad <- [
+            <<>>, binary:copy(~"a", 65), ~"has space", ~"quo\"te", ~"new\nline", ~"é", undefined
+        ]
+    ],
+    ?assertEqual(~"Az09_-", arizona_req:request_id(New(~"Az09_-"))),
+    ?assertEqual(64, byte_size(arizona_req:request_id(New(binary:copy(~"a", 64))))).
+
+%% The forwarded-proto rule on a scheme and headers alone, as an adapter reads it
+%% off a request it never wrapped: upgrade-only, first entry, case-insensitive.
+client_scheme_from_a_scheme_and_headers(Config) when is_list(Config) ->
+    ?assertEqual(https, arizona_req:client_scheme(https, #{~"x-forwarded-proto" => ~"http"})),
+    ?assertEqual(
+        https, arizona_req:client_scheme(http, #{~"x-forwarded-proto" => ~" HTTPS , http"})
+    ),
+    ?assertEqual(http, arizona_req:client_scheme(http, #{~"x-forwarded-proto" => ~"http, https"})),
+    ?assertEqual(http, arizona_req:client_scheme(http, #{})).
 
 new_accepts_prepopulated_fields(Config) when is_list(Config) ->
     %% Pre-populating a field short-circuits the adapter callback on
@@ -127,6 +159,7 @@ new_accepts_prepopulated_fields(Config) when is_list(Config) ->
     Req = arizona_req:new(arizona_req_test_adapter, Raw, #{
         method => ~"GET",
         path => ~"/",
+        request_id => ~"r1",
         bindings => #{~"id" => ~"from_opts"},
         params => [{~"x", ~"from_opts"}]
     }),
