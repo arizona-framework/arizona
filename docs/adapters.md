@@ -43,10 +43,10 @@ error is served as plain text.
 
 `arizona_req:new/3` takes a `request_id` the adapter generates for each request:
 
-- **Server-generated**, never copied from the client (an `X-Request-Id` header): Arizona shows it
-  to the client on a crash and sends it as a WebSocket close reason.
-- **1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`**, so it fits a close reason (123 bytes) and
-  is safe anywhere unescaped; `new/3` raises `{bad_request_id, Value}` on anything else. 16
+- **Server-generated**, never copied from the client (an `X-Request-Id` header), so a client cannot
+  make its request's log lines read as another's.
+- **1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`**, a token safe unescaped in a log line, a
+  header or a page; `new/3` raises `{bad_request_id, Value}` on anything else. 16
   lowercase hex characters from `crypto:strong_rand_bytes(8)` is a good choice (roadrunner's own,
   and what the cowboy adapter mints): 64 random bits is plenty to correlate with a timestamp, and
   hex reads aloud unambiguously.

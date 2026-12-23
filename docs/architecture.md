@@ -2388,8 +2388,7 @@ adapter's behaviour callbacks on first access and cached in the returned request
 - `scheme/1` -- the connection's own scheme (`https` only on TLS); what `check_origin/2` compares
   the `Origin` against, after folding in `X-Forwarded-Proto`
 - `request_id/1` -- the ID the adapter generated for the request, in the logger metadata as
-  `request_id` and shown to the client on a crash (see "The request ID" in
-  [adapters.md](adapters.md))
+  `request_id` and in the crash log line (see "The request ID" in [adapters.md](adapters.md))
 - `adapter/1` -- the `arizona_req` adapter module backing this request
 - `raw/1` -- the native transport value the adapter wraps
 
