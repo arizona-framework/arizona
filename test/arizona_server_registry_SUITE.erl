@@ -39,8 +39,8 @@ reload_url_follows_the_running_reload_routes(Config) when is_list(Config) ->
     %% Stopping it hands the URL back to one still serving a reload route.
     ok = arizona_server_registry:listener_down(dev_b),
     ?assertEqual(~"/a", reload_url()),
-    %% Stopping the last dev listener clears it, so the production one never
-    %% serves the dev error page.
+    %% Stopping the last listener serving a reload route clears it, so the node
+    %% stops locating bad WebSocket frames.
     ok = arizona_server_registry:listener_down(dev_a),
     ?assertEqual(undefined, reload_url()).
 

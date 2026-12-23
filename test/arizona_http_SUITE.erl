@@ -15,7 +15,7 @@
 -export([render_without_embed_attrs_embeds_nothing/1]).
 -export([render_leaves_the_collector_disarmed/1]).
 -export([render_puts_the_names_in_the_body/1]).
--export([dev_render_puts_the_names_in_the_body/1]).
+-export([reload_render_puts_the_names_in_the_body/1]).
 -export([unconfigured_crash_answers_plain_text/1]).
 -export([report_answers_the_html_crash_report/1]).
 -export([report_answers_a_json_route_in_json/1]).
@@ -56,7 +56,7 @@ groups() ->
             render_without_embed_attrs_embeds_nothing,
             render_leaves_the_collector_disarmed,
             render_puts_the_names_in_the_body,
-            dev_render_puts_the_names_in_the_body
+            reload_render_puts_the_names_in_the_body
         ]},
         %% The reload route is a route option (`reload_url`), so these share no
         %% global state.
@@ -182,9 +182,9 @@ render_leaves_the_collector_disarmed(Config) when is_list(Config) ->
 render_puts_the_names_in_the_body(Config) when is_list(Config) ->
     ok = assert_names_in_body(#{}).
 
-%% Dev mode renders the page with every value checked, so the document must hold
+%% A reload listener renders the page with every value checked, so the document must hold
 %% only what the page rendered: it answers 200 with valid UTF-8.
-dev_render_puts_the_names_in_the_body(Config) when is_list(Config) ->
+reload_render_puts_the_names_in_the_body(Config) when is_list(Config) ->
     ok = assert_names_in_body(#{reload_url => ?RELOAD_URL}).
 
 assert_names_in_body(Dev) ->
@@ -360,7 +360,7 @@ listener_template_is_handed_the_crash(Config) when is_list(Config) ->
     ).
 
 %% A custom template returning another target's template is served under that
-%% target's media type, in production too.
+%% target's media type.
 listener_template_answers_in_its_own_target(Config) when is_list(Config) ->
     Opts = (crash_opts())#{error_template => {arizona_json_error_template, render}},
     {ContentType, Body, _} = render_crash(arizona_crashable, Opts),
@@ -448,14 +448,18 @@ backend_without_the_callback_answers_plain_text(Config) when is_list(Config) ->
     ).
 
 %% The reloader's features are per listener: the node-wide reload signal another
-%% listener set gives this one no checked render.
+%% listener set gives this one no checked render, and its crash report no reload
+%% script.
 reloader_is_per_listener(Config) when is_list(Config) ->
     persistent_term:put(arizona_reload_url, ?RELOAD_URL),
     try
         {ok, 200, _, Page, _} = arizona_http:render(arizona_non_utf8_view, req(~"r"), #{
             bindings => #{content => <<"caf", 16#E9>>}
         }),
-        ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Page), <<"caf", 16#E9>>))
+        ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Page), <<"caf", 16#E9>>)),
+        {_, Report, _} = render_crash(arizona_crashable, report(crash_opts())),
+        ?assertNotEqual(nomatch, binary:match(Report, ~"crash_on_mount")),
+        ?assertEqual(nomatch, binary:match(Report, ~"EventSource"))
     after
         persistent_term:erase(arizona_reload_url)
     end.

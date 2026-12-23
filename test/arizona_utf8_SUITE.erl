@@ -26,8 +26,8 @@
 -export([escape_classifies_a_value_once/1]).
 -export([prod_http_serves_bytes_unchecked/1]).
 -export([dev_http_locates_every_shape/1]).
--export([dev_http_serves_the_located_error_page/1]).
--export([dev_http_passes_valid_utf8/1]).
+-export([reload_http_serves_the_located_crash_report/1]).
+-export([reload_http_passes_valid_utf8/1]).
 -export([dev_http_mounts_once/1]).
 -export([dev_render_matches_prod_bytes/1]).
 -export([effect_command_names_non_utf8/1]).
@@ -63,8 +63,8 @@ groups() ->
             escape_classifies_a_value_once,
             prod_http_serves_bytes_unchecked,
             dev_http_locates_every_shape,
-            dev_http_serves_the_located_error_page,
-            dev_http_passes_valid_utf8,
+            reload_http_serves_the_located_crash_report,
+            reload_http_passes_valid_utf8,
             dev_http_mounts_once,
             dev_render_matches_prod_bytes,
             socket_frame_failure_is_named,
@@ -459,7 +459,7 @@ dev_render_matches_prod_bytes(Config) when is_list(Config) ->
         drain_mounts()
     ).
 
-dev_http_serves_the_located_error_page(Config) when is_list(Config) ->
+reload_http_serves_the_located_crash_report(Config) when is_list(Config) ->
     with_dev(fun() ->
         Req = arizona_req_test_adapter:new(#{}),
         {error, 500, _Type, Body, _} = arizona_http:render(?VIEW, Req, #{
@@ -472,7 +472,7 @@ dev_http_serves_the_located_error_page(Config) when is_list(Config) ->
         ?assertNotEqual(nomatch, binary:match(Bin, ~"unicode:characters_to_binary"))
     end).
 
-dev_http_passes_valid_utf8(Config) when is_list(Config) ->
+reload_http_passes_valid_utf8(Config) when is_list(Config) ->
     with_dev(fun() ->
         Req = arizona_req_test_adapter:new(#{}),
         {ok, 200, _Type, Page, _} = arizona_http:render(?VIEW, Req, #{reload_url => ?RELOAD_URL}),

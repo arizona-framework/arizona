@@ -43,9 +43,9 @@
 | `src/arizona_mcp_session.erl`             | Per-session `gen_server` -- holds the handler state, serializes a session's requests, owns the SSE channel and the resumability buffer                                                    |
 | `src/arizona_mcp_session_registry.erl`    | ETS registry mapping `Mcp-Session-Id` to a session pid; sweeps dead pids on lookup                                                                                                        |
 | `src/arizona_mcp_sup.erl`                 | `simple_one_for_one` supervisor owning the session processes (so a session outlives its connection) and the registry table                                                                |
-| `src/arizona_error.erl`                   | Error-reporting helpers -- `did_you_mean/2`, `raise_or_propagate/6` (re-tag a failure at the user's callback), and the crash formatters the dev 500s share (`format_text/3`, ...)         |
+| `src/arizona_error.erl`                   | Error-reporting helpers -- `did_you_mean/2`, `raise_or_propagate/6` (re-tag a failure at the user's callback), the crash formatters (`format_text/3`, ...) and the plain-text 500 bodies  |
 | `src/arizona_error_page.erl`              | The HTML backend's crash report (`arizona_html:error_template/1`), reached when a listener names `arizona_error_template`                                                                 |
-| `src/arizona_error_template.erl`          | Core's default error template -- dispatches a page crash to the route's backend `error_template/1`, plain text when none                                                                  |
+| `src/arizona_error_template.erl`          | Core's crash report, named as a listener's `error_template` -- dispatches a page crash to the route's backend `error_template/1`, plain text when none                                    |
 | `src/arizona_log_formatter.erl`           | A `logger` formatter printing the request ID (binary metadata as text, once on core's own crash lines)                                                                                    |
 | `src/arizona_config.erl`                  | App-env reader with env-var resolution -- `get_env/1,2` (drop-in for `application:get_env`) + `resolve/1`; expands `{env, "VAR"}` / `{env, "VAR", Default}` refs, coerced by default type |
 | `src/arizona_app.erl`                     | Application callback -- starts `arizona_sup` and, when the `server` env is set, boots its listener through the `adapter` it names                                                         |
@@ -134,14 +134,14 @@ happens at the first page render, at connect, or after an event changed a bindin
 whether it sits in a top-level value, an attribute, an `?each` item, a conditional
 branch or a `?stateless` body.
 
-An enclosing dynamic never re-wraps a tag a nested one already attached: the deepest
-location, closest to the failure, wins. The tag is the reason itself, so it reaches
-every consumer unchanged. The dev 500 (`arizona_error:format_text/3`, or the opt-in
-`arizona_error_page`) titles the report with the location and formats the inner reason;
-the socket's crash log (`Live process ~p crashed: ~p`) prints the live process's exit
-reason, tag included. A crash in a `?stateful` child's `mount/1` or `handle_update/3` is
-tagged with the line of the slot that holds the child, as at SSR. A 2-tuple dynamic (no
-`Loc`, built by hand) is evaluated without the catch.
+An enclosing dynamic never re-wraps a tag a nested one already attached: the deepest location,
+closest to the failure, wins. The tag is the reason itself, so it reaches every consumer unchanged.
+The crash report (`arizona_error:format_text/3`, or the HTML `arizona_error_page` that
+`arizona_error_template` answers with) titles the report with the location and formats the inner
+reason; the socket's crash log (`Live process ~p crashed: ~p`) prints the live process's exit
+reason, tag included. A crash in a `?stateful` child's `mount/1` or `handle_update/3` is tagged with
+the line of the slot that holds the child, as at SSR. A 2-tuple dynamic (no `Loc`, built by hand) is
+evaluated without the catch.
 
 The catch is one `try` per located dynamic on the path every slot evaluation already
 takes. It adds no reductions; only a crash pays, for the re-raise.
