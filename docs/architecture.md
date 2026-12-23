@@ -2898,7 +2898,8 @@ counted or delayed.
 A `1000` (a deliberate end) is never reconnected: a pending navigation loads the address bar's URL,
 and a navigation issued after it loads its URL. A page load an effect started since that navigation
 was issued, such as one among the effects of a `disconnect/2`, wins over it; one the app's own script
-starts (in a listener of a `dispatch_event`) does not. After `disconnect()` nothing runs.
+starts (in a listener of a `dispatch_event`) does not. A connection that could not be started at all
+(see "Connection events") is served the same way. After `disconnect()` nothing runs.
 
 A reconnect attempt that never opens tells the client nothing about the page (a proxy restarting
 answers for the app, an upgrade middleware may fail once), so the worker keeps backing off and the
@@ -3164,26 +3165,37 @@ The client announces connection changes as two `CustomEvent`s on `document`, in 
 as `arizona:fetch-error`. They are for client code the server cannot reach while the socket is
 down -- a hooked widget, an embedded component, a status badge:
 
-- **`arizona:disconnected`**, detail `{code, reloadInMs}` -- the connection was lost. Fired **once
-  per outage, and again when a page reload gets scheduled during it**: the first close of a live (or
-  not yet live) page announces the outage, and the worker's reconnect attempts that fail while the
-  server is still down report closes of their own, which announce nothing until a mount has ended
-  the outage -- unless one is a `4501` that schedules the reload, the moment a widget has to save
-  its state. Write listeners to be idempotent. `code` is the close code the browser reports: the
-  server's (`1001` drain, `4500` crash, `4501` mount failure) or, for a connection that ended
-  without a close frame -- a network drop, a failed handshake, a first connect that never opened --
-  `1006`. `reloadInMs` is the delay of the page reload this close scheduled (a `4501`), `null`
-  otherwise (including such a close while a reload is already pending). A `1000` close (a
-  deliberate end, which the client does not reconnect after), `disconnect()`, and `pagehide`
-  fire nothing: the last two terminate the worker, so no close reaches the page.
+- **`arizona:disconnected`**, detail `{code, reloadInMs, willReconnect}` -- the page is not live.
+  Fired **once per outage, and again when a page reload gets scheduled during it or `willReconnect`
+  changes**: the first close of a live (or not yet live) page announces the outage, and the
+  worker's reconnect attempts that fail while the server is still down report closes of their own,
+  which announce nothing until a mount has ended the outage -- unless one is a `4501` that
+  schedules the reload, the moment a widget has to save its state. Write listeners to be
+  idempotent. `code` is the close code the browser reports: the server's (`1001` drain, `4500`
+  crash, `4501` mount failure) or, for a connection that ended without a close frame -- a network
+  drop, a failed handshake, a first connect that never opened -- `1006`. `reloadInMs` is the delay
+  of the page reload this close scheduled (a `4501`), `null` otherwise (including such a close
+  while a reload is already pending). `willReconnect` says whether the page comes back by itself:
+  `true` while the client retries or a reload is pending, `false` once it has stopped trying, the
+  cue to offer a reload of your own. It is `false` in two cases:
+  - The connection could not be started at all: the client's worker script did not load (a `404`
+    after a deploy, a CSP that blocks it) or failed as it ran. No socket ever existed, so `code` is
+    `null`. Fired once per failed start. Links, Back/Forward and navigations then load their pages
+    over HTTP, while an event command (`az-click`) does nothing, as in any outage. A bfcache restore
+    tries again.
+  - The server deliberately ended the page (`1000`) during an outage already announced.
+
+  A `1000` close with no outage announced (a deliberate end, which the client does not reconnect
+  after), `disconnect()`, and `pagehide` fire nothing: the last two terminate the worker, so no
+  close reaches the page.
 - **`arizona:connected`**, detail `{reconnect}` -- a view mounted on a new socket, fired once the
   ops of the frame that proves it (the first frame of a first connect, the resync of a reconnect)
   have been applied -- after a view transition's deferred update when one wraps that frame, and
   not at all if the socket closes before then. `reconnect` means **this page had a mounted view
   before**: `false` for the page load's first mount (even one reached through a reconnect after a
   first connect that never opened), `true` for every later one, including a bfcache restore,
-  which has no `arizona:disconnected` before it. A navigate's `OP_REPLACE` reply on a live socket
-  is not a connection event and fires nothing.
+  which has no `arizona:disconnected` before it unless the page was already down. A navigate's
+  `OP_REPLACE` reply on a live socket is not a connection event and fires nothing.
 
 So a widget can pause while the server is unreachable and refresh what it may have missed once
 the view is back:
@@ -3207,6 +3219,20 @@ hooks.Ticker = {
     refresh() { /* refetch, resume */ },
 };
 ```
+
+A page-wide banner tells the two kinds of outage apart. Register it in page code, before or right
+after `connect()`, not in a hook: hooks mount once the first socket opens, so on a first
+load none hears a connection that never started.
+
+```javascript
+document.addEventListener('arizona:disconnected', ({ detail }) => {
+    showBanner(detail.willReconnect ? 'Reconnecting...' : 'Offline. Reload the page to go live.');
+});
+document.addEventListener('arizona:connected', hideBanner);
+```
+
+Neither event covers the main client script itself failing to load, since nothing is left to fire
+them, nor a worker script that hangs, until the browser gives up on it.
 
 The `az-connected`/`az-disconnected` classes on `<html>` remain the CSS-side view of the same
 state; they flip on the socket's open and close, before the mount the event waits for.
