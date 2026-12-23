@@ -2891,7 +2891,7 @@ the URL, tells a loop from a person. A person acting is a trusted `pointerdown`,
 key's autorepeat is no fresh act), caught on the window and on each Picture-in-Picture window ahead
 of any listener that could stop it, or a cross-page Back or Forward the Navigation API reports
 `userInitiated` (a script's `history.back()` is then no person; how far a browser reports its own UI
-so is its own: Firefox's headless automation reports Playwright's Back as not user-initiated, so it
+so is its own: Playwright's Firefox and WebKit report its Back as not user-initiated, so it
 is bounded there), and without the API every cross-page traversal counts, the limit of what popstate
 tells. Not `input` or `change`: a page's own checkbox `click()` or `execCommand` fires them trusted.
 The fragment-only popstate fast path (the page on screen, no navigation owed or pending; a script

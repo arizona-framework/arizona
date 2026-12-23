@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test';
 // what the server rendered last, never a stale copy.
 //
 // WebKit has no Document Picture-in-Picture. "Pop out" does nothing there, so each
-// test checks that the view stays in the page and goes on working from there.
+// test checks that the view stays in the page, still updating, and goes on from there.
 // ---------------------------------------------------------------------------
 
 /** @param {string} browserName */
@@ -25,14 +25,27 @@ const inPip = (page, id) =>
 const pipOpen = (page) =>
     page.evaluate(() => !!(/** @type {any} */ (window).documentPictureInPicture?.window));
 
-/** Pop view `id` out: it moves into a window, or stays in the page without the API. */
+/**
+ * Pop view `id` out: it moves into a window. Without the API it stays in the page, with
+ * nothing logged and the server's ticks still reaching it.
+ */
 async function popOut(page, id, browserName) {
     expect(await page.evaluate(() => 'documentPictureInPicture' in window)).toBe(
         hasPip(browserName),
     );
+    const errors = [];
+    page.on('console', (m) => {
+        if (m.type() === 'error' && m.text().includes('[arizona]')) errors.push(m.text());
+    });
     await page.locator(`#${id}`).getByRole('button', { name: 'Pop out', exact: true }).click();
-    if (hasPip(browserName)) await inPip(page, id);
-    await expect(page.locator(`#${id}`)).toHaveCount(hasPip(browserName) ? 0 : 1);
+    if (hasPip(browserName)) {
+        await inPip(page, id);
+        await expect(page.locator(`#${id}`)).toHaveCount(0);
+    } else {
+        const count = page.locator(`#${id} .pip-count`);
+        await expect(count).not.toHaveText(String(await count.textContent()));
+    }
+    expect(errors).toEqual([]);
 }
 
 /** Wait until view `id` shows where the popped-out view lives. */
@@ -59,10 +72,14 @@ test('a navigate of a popped-out root comes back inline as the new page', async 
     await expect(page.locator('#pip_demo')).toHaveCount(0);
 });
 
+// Below, the popped-out view is looked for in the window alone where the browser has the
+// API, so a window that closed fails the test, and in the page where it has none.
+
 const pipText = (page, selector) =>
     page.evaluate((selector) => {
-        const pip = /** @type {any} */ (window).documentPictureInPicture?.window;
-        return (pip?.document ?? document).querySelector(selector)?.textContent ?? null;
+        const { documentPictureInPicture: api } = /** @type {any} */ (window);
+        const home = api ? api.window : window;
+        return home?.document.querySelector(selector)?.textContent ?? null;
     }, selector);
 
 /** Has the popped-out child's tick moved on from `before`, in the window? */
@@ -74,19 +91,19 @@ const ticked = async (page, before) => {
 /** Type into the popped-out child's widget, in the window. */
 const typeInWidget = (page, value) =>
     page.evaluate((value) => {
-        const pip = /** @type {any} */ (window).documentPictureInPicture?.window;
-        (pip?.document ?? document).querySelector('#pip_child .widget-input').value = value;
+        const { documentPictureInPicture: api } = /** @type {any} */ (window);
+        const home = api ? api.window : window;
+        home.document.querySelector('#pip_child .widget-input').value = value;
     }, value);
 
 /** The widget input's value in the window, and the Widget hook's mount log. */
 const widgetState = (page) =>
     page.evaluate(() => {
-        const pip = /** @type {any} */ (window).documentPictureInPicture?.window;
-        const { mounts, destroys } = /** @type {any} */ (window)._widget;
+        const { documentPictureInPicture: api, _widget } = /** @type {any} */ (window);
+        const home = api ? api.window : window;
+        const { mounts, destroys } = _widget;
         return {
-            value:
-                (pip?.document ?? document).querySelector('#pip_child .widget-input')?.value ??
-                null,
+            value: home?.document.querySelector('#pip_child .widget-input')?.value ?? null,
             mounts,
             destroys,
         };
@@ -135,6 +152,7 @@ test('a parent re-render keeps a popped-out child in its window', async ({ page,
     const before = await pipText(page, '#pip_child .pip-count');
     expect(before).toMatch(/^Tick: \d+$/);
     await expect.poll(() => ticked(page, before)).toBe(true);
+    expect(await pipOpen(page)).toBe(hasPip(browserName));
 
     // Closing brings it back into the new wrapper.
     await exitPip(page, 'pip_child');
@@ -164,6 +182,7 @@ test('a reconnect keeps a popped-out child in its window', async ({ page, browse
     const before = await pipText(page, '#pip_child .pip-count');
     expect(before).toMatch(/^Tick: \d+$/);
     await expect.poll(() => ticked(page, before)).toBe(true);
+    expect(await pipOpen(page)).toBe(hasPip(browserName));
 
     // Playwright's Firefox fails to close a context that still has a PiP window.
     await exitPip(page, 'pip_child');

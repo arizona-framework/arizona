@@ -2948,9 +2948,9 @@ test.describe('reconnect to the page on screen', () => {
     // Back is a person only when the browser says it started it (the Navigation
     // API's `userInitiated`). The crash page is reached by the page's own untrusted
     // click, so only the Back can count. Chromium reports Playwright's `goBack()` as
-    // user-initiated: the load comes at once. Firefox (headless, Juggler) reports it
-    // as not user-initiated, and so does WebKit, so there it is bounded like any traversal no person
-    // started: it waits out the failsafe.
+    // user-initiated: the load comes at once. Firefox (headless, Juggler) and
+    // WebKit report it as not user-initiated, so there it is bounded like any traversal no
+    // person started: it waits out the failsafe.
     test('a Back the browser started is a person, one it did not is bounded', async ({
         page,
         browserName,
