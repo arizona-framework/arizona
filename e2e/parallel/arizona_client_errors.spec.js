@@ -13,7 +13,9 @@ test('a hook that throws is reported as an uncaught error, and the page works on
         /** @type {Array<*>} */
         const seen = [];
         const boom = new Error('hook boom');
-        window.addEventListener('error', ({ error }) => seen.push(error === boom, error.stack));
+        window.addEventListener('error', ({ error, message }) =>
+            seen.push(error === boom, message),
+        );
         // @ts-expect-error the page's own client module, by its URL
         const { hooks, mountHooks } = await import('/priv/arizona.min.js');
         hooks.Bad = {
@@ -29,7 +31,7 @@ test('a hook that throws is reported as an uncaught error, and the page works on
         await new Promise((resolve) => setTimeout(resolve, 0));
         return seen;
     });
-    // After the client was done, once, with the hook's own stack.
+    // After the client was done, once, and the hook's own error.
     expect(seen).toEqual(['mounted', true, expect.stringContaining('hook boom')]);
 
     await page.getByRole('button', { name: 'Add +1 to both' }).click();

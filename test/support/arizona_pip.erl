@@ -45,7 +45,7 @@ render(Bindings) ->
                 {button, [{az_click, arizona_js:exit_pip(Id)}], [~"Pop in"]}
             ]},
             {p, [], [
-                {small, [], [~"Document Picture-in-Picture is Chromium-only (Chrome/Edge)."]}
+                {small, [], [~"Needs a browser with Document Picture-in-Picture."]}
             ]}
         ]}
     ).

@@ -50,13 +50,15 @@ server assigns the port itself and reads it back needs nothing.
 Playwright, split into projects/directories, all served by
 `scripts/start_test_server.sh` on `$PORT` (default 4041):
 
-- `e2e/parallel/` -- `fullyParallel`. The default: a spec belongs here unless it mutates state
-  the whole server shares. Two worth knowing about because their setup is unobvious --
-  `arizona_os` drives the native-shell capability seam against the real client with a fake
-  `window.__arizona_os__` installed via `page.addInitScript` (the Electron-preload equivalent),
-  and `arizona_stream_siblings` covers a stream `?each` among static siblings, the shape whose
-  container render must patch through the slot marker rather than the enclosing element.
-- `e2e/sequential/` -- `workers: 1`, and `dependencies` on the other two projects, so it runs
+- `e2e/parallel/` -- `fullyParallel`, run in Chromium (project `parallel`) and in Firefox (project
+  `firefox`), so a spec asserts what both do and skips by `browserName` what one lacks. The
+  default: a spec belongs here unless it mutates state the whole server shares. Two worth knowing
+  about because their setup is unobvious -- `arizona_os` drives the native-shell capability seam
+  against the real client with a fake `window.__arizona_os__` installed via `page.addInitScript`
+  (the Electron-preload equivalent), and `arizona_stream_siblings` covers a stream `?each` among
+  static siblings, the shape whose container render must patch through the slot marker rather than
+  the enclosing element.
+- `e2e/sequential/` -- `workers: 1`, and `dependencies` on the other projects, so it runs
   after them and alone. A spec belongs here if it disturbs every connection on the server: the
   drain spec soft-drains the whole listener, and the reload spec (a JSON client) turns the dev
   reloader on node-wide, so every socket opened before it fires closes `1001` and remounts its
@@ -68,8 +70,8 @@ Playwright, split into projects/directories, all served by
 - `e2e/json/` -- the `?json` wire e2e. A real WebSocket client, no browser
   (`e2e/utils/json_client.js`), driving the JSON views over the live server.
 
-`make test-e2e-parallel` / `test-e2e-sequential` / `test-e2e-json` run one project
-(`test-e2e-sequential` passes `--no-deps`, so it skips the projects it waits for).
+`make test-e2e-parallel` / `test-e2e-firefox` / `test-e2e-sequential` / `test-e2e-json` run one
+project (`test-e2e-sequential` passes `--no-deps`, so it skips the projects it waits for).
 
 ## `test/support/`
 

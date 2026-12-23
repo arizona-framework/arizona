@@ -2960,9 +2960,7 @@ test.describe('reconnect to the page on screen', () => {
     test('a person acting in a Picture-in-Picture window is never delayed', async ({
         page,
         context,
-        browserName,
     }) => {
-        test.skip(browserName !== 'chromium', 'Document Picture-in-Picture is Chromium-only');
         test.setTimeout(60000);
         await page.goto('/wizard-1');
         await wsReady(page);
