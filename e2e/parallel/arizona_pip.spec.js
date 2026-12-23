@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 // ---------------------------------------------------------------------------
-// Document Picture-in-Picture in a real Chromium: a popped-out view keeps being
+// Document Picture-in-Picture in a real browser: a popped-out view keeps being
 // patched in its window, and what comes back inline when the window closes is
 // what the server rendered last, never a stale copy.
 // ---------------------------------------------------------------------------
@@ -133,4 +133,8 @@ test('a reconnect keeps a popped-out child in its window', async ({ page }) => {
     const before = await pipText(page, '#pip_child .pip-count');
     expect(before).toMatch(/^Tick: \d+$/);
     await expect.poll(() => ticked(page, before)).toBe(true);
+
+    // Playwright's Firefox fails to close a context that still has a PiP window.
+    await exitPip(page, 'pip_child');
+    await expect.poll(() => pipOpen(page)).toBe(false);
 });

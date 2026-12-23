@@ -24,6 +24,14 @@ export default defineConfig({
         {
             name: 'parallel',
             testDir: './e2e/parallel',
+            use: { browserName: 'chromium' },
+        },
+        {
+            // The same specs in Firefox, whose history, page loads, forms and socket
+            // closes differ from Chromium's.
+            name: 'firefox',
+            testDir: './e2e/parallel',
+            use: { browserName: 'firefox' },
         },
         {
             // Specs that disturb every connection on the server: the drain spec
@@ -38,7 +46,7 @@ export default defineConfig({
             testDir: './e2e/sequential',
             fullyParallel: false,
             workers: 1,
-            dependencies: ['parallel', 'json'],
+            dependencies: ['parallel', 'firefox', 'json'],
         },
         {
             // Native (JSON) wire e2e: a real WebSocket client (no browser),
