@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connect, executeJS, OP } from './arizona.js';
+import { expectErrors } from './test-errors.js';
 import { embedAttrs } from './test-proofs.js';
 
 // Op codes (must match include/arizona_effect.hrl).
@@ -640,6 +641,7 @@ describe('view transitions -- back/forward', () => {
 
 describe('containment', () => {
     it('warns once from its own catch when a wrapped command crashes', () => {
+        expectErrors(1);
         // `[1,"["]` parses but crashes the interpreter (invalid selector). With
         // az-transition the execution runs inside startViewTransition's update
         // callback -- in a real browser that is OUTSIDE runDelegated's try, so
@@ -881,9 +883,10 @@ describe('view transitions -- frame order', () => {
         expect(document.querySelector('[az="1"]').innerHTML).toBe('b');
     });
 
-    // The first error is the one reported, and a held frame that defers again
+    // The first error is rethrown, the others are reported, and a held frame that defers again
     // still holds the frames after it, even past one that threw.
-    it('a throwing held frame keeps the order behind a held frame that defers again', () => {
+    it('a throwing held frame keeps the order behind a held frame that defers again', async () => {
+        const errors = expectErrors(1);
         const runPending = deferViewTransitions();
         document.body.innerHTML = '<div id="page" az-view><p az="0">x</p><p az="1">y</p></div>';
         throwOnErrorLog('first', 'second');
@@ -898,6 +901,8 @@ describe('view transitions -- frame order', () => {
         runPending();
         expect(document.querySelector('[az="0"]').innerHTML).toBe('ab');
         expect(document.querySelector('[az="1"]').innerHTML).toBe('b');
+        await Promise.resolve(); // reported in a microtask
+        expect(errors).toEqual([expect.objectContaining({ message: 'second' })]);
     });
 
     // A new connection must not wait on, or receive, frames of a torn-down one.

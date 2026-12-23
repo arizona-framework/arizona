@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectErrors } from './test-errors.js';
 import { embedAttrs } from './test-proofs.js';
 
 // jsdom's own wrapper-to-impl map: a test cannot make a trusted event through the
@@ -1145,6 +1146,7 @@ describe('a page ended while a navigation is owed', () => {
     });
 
     it('loads the navigation after a transition that could not start', async () => {
+        expectErrors(1);
         const start = vi.fn(() => {
             throw new TypeError('refused');
         });

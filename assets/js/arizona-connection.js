@@ -43,6 +43,7 @@ import {
     pageStayed,
     pageUrl,
     reloadPage,
+    reportCaught,
     warnOnce,
 } from './arizona-util.js';
 
@@ -712,7 +713,7 @@ function applyFrame(apply, transition) {
         if (_heldFrames !== held) return;
         // Each frame on its own: once `_heldFrames` is cleared, a throw would
         // drop every frame after it with nothing left to apply them. The first
-        // error is rethrown after the rest have run.
+        // error is rethrown after the rest have run, and the others are reported.
         /** @type {unknown[]} */
         const errors = [];
         const gen = _frameGen;
@@ -730,6 +731,7 @@ function applyFrame(apply, transition) {
                 errors.push(err);
             }
         }
+        for (const err of errors.slice(1)) reportCaught(err);
         if (errors.length) throw errors[0];
     });
 }
@@ -1928,7 +1930,8 @@ function replayForm(form, formId, azChange) {
     try {
         executeJS(form, null, events);
     } catch (err) {
-        console.error('[arizona] az-change replay of form #%s failed', formId, err);
+        console.error('[arizona] az-change replay of form #%s failed', formId);
+        reportCaught(err);
     } finally {
         // Only a form that sent something awaits the acknowledgement, including
         // one whose replay threw after a send: nothing sent cannot crash the view.

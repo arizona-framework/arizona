@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectErrors } from './test-errors.js';
 
 // The delegated event surface is open: an `az-<event>` attribute binds
 // `addEventListener(<event>)` for ANY type. The types come from the server as a
@@ -485,6 +486,7 @@ describe('open event delegation', () => {
     });
 
     it('contains a value that parses but crashes the interpreter', async () => {
+        expectErrors(1);
         const mod = await fresh();
         // `[1,2,3]` is a structurally valid command list: opcode 1 (toggle) with
         // selector 2 -- querySelectorAll('2') throws. Execution must be inside the
