@@ -497,6 +497,35 @@ describe('arizona-worker', () => {
         expect(ws.latest().url).not.toContain('x=1');
     });
 
+    // A frame that throws as it is read is lost, and the page would go stale with the
+    // socket up: the worker closes it and the reconnect's resync repairs the page.
+    const UNREADABLE = [
+        ['bad JSON', '{"o":[[0,'],
+        ['an unknown fingerprint', JSON.stringify({ o: [[0, '0', { f: 'nope', d: ['x'] }]] })],
+        ['a bad nested op', JSON.stringify({ o: [[7, '0', 'k', [[0, '1', { f: 'no', d: [] }]]]] })],
+    ];
+    for (const [what, frame] of UNREADABLE) {
+        it(`a frame with ${what} closes the socket 4500 and reconnects`, () => {
+            slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
+            const socket = ws.latest();
+            socket.simulateOpen();
+            slf.posted.length = 0;
+            const close = vi.spyOn(socket, 'close');
+            // Rethrown: main's `onerror` and `window`'s `error` event get it.
+            expect(() => socket.simulateMessage(frame)).toThrow();
+            expect(close).toHaveBeenCalledExactlyOnceWith(4500);
+            // Said once, though the socket's own close follows, and no frame.
+            expect(slf.posted).toEqual([[2, 4500, true]]);
+            // What the socket still delivers belongs to a page that is gone.
+            socket.simulateMessage(JSON.stringify({ o: [] }));
+            expect(slf.posted).toHaveLength(1);
+            vi.advanceTimersByTime(1200);
+            expect(ws.instances).toHaveLength(2);
+            expect(ws.latest().url).toContain('_az_reconnect=1');
+            expect(ws.latest().url).toContain('_az_path=%2Fstart');
+        });
+    }
+
     for (const code of [1006, 4501]) {
         it(`a ${code} close with a navigation to the same path owed dials nothing`, () => {
             // The reconnect after any close resyncs the page on screen, and main
@@ -640,6 +669,26 @@ describe('arizona-worker', () => {
             mounted();
             now.mockReturnValue(1_000_000 + 9_999);
             expect(inStep(reopenDelay(4500), SECOND_STEP)).toBe(true);
+        } finally {
+            now.mockRestore();
+        }
+    });
+
+    it('an unreadable frame right after each mount keeps backing off', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        try {
+            slf.send([0, 'ws://host/ws?_az_path=%2F']);
+            const waits = [1200, 2400, 6000];
+            for (const [i, wait] of waits.entries()) {
+                ws.latest().simulateOpen();
+                mounted();
+                expect(() => ws.latest().simulateMessage('{')).toThrow();
+                // Not before the step's shortest wait, but by its longest.
+                vi.advanceTimersByTime((wait * 2) / 3 - 1);
+                expect(ws.instances).toHaveLength(i + 1);
+                vi.advanceTimersByTime(wait);
+                expect(ws.instances).toHaveLength(i + 2);
+            }
         } finally {
             now.mockRestore();
         }

@@ -78,7 +78,8 @@ const SYS_PONG = '1';
 const HEARTBEAT_MS = 30000;
 // Close codes (must match arizona_socket.erl): a crash after the mount, and a
 // failed mount. A view that crashes within CRASH_STABLE_MS of its mount does not
-// reset the reconnect backoff -- mirrors the browser worker.
+// reset the reconnect backoff -- mirrors the browser worker, except that the worker
+// also closes 4500 itself on a frame it cannot read, where this client skips it.
 const WS_CLOSE_CRASH = 4500;
 const WS_CLOSE_MOUNT_FAILED = 4501;
 const CRASH_STABLE_MS = 10000;
