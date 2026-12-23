@@ -2786,8 +2786,6 @@ failed_nav(Frame, Socket) ->
             {unexpected, Other}
     end.
 
-%% Runs Fun and returns its result, asserting it logged an error on the way: the
-%% crash close must never swallow the reason.
 %% A crash after the mount closes 4500 with the upgrade request's ID as its whole
 %% reason, the ID its log line names in text (flagged for arizona_log_formatter),
 %% and the session's process carries the ID in its logger metadata.
@@ -2846,6 +2844,8 @@ request_id_lines(Id, Events) ->
         ) =:= {0, byte_size(Id) + 12}
     ].
 
+%% Runs Fun and returns its result, asserting it logged an error on the way: the
+%% crash close must never swallow the reason.
 logged_error(Fun) ->
     case error_logs(Fun) of
         {Result, N} when N > 0 -> Result;

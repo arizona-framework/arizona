@@ -1888,7 +1888,8 @@ process of the session carries in its logger metadata; the web client hands it t
 `arizona:disconnected` as `requestId`, and the reference JSON client to its `ondisconnect`. Every
 other close's reason is empty, but a `4502`'s, which is `refused`. A crash during the upgrade
 itself (its middlewares, its flush) is the server's HTTP answer, so the browser sees a failed
-handshake (`1006`) with no ID; a raise in an adapter's own WebSocket glue closes `1011` with none;
+handshake (`1006`) with no ID; a raise in an adapter's own WebSocket glue closes with no ID either
+(`1011`, or a bare `1006`, depending on the adapter);
 and a failed navigate's full-load answer ships before its `4500`, so the page is unloading when the
 event fires. The log has the ID in each case.
 
@@ -3277,12 +3278,13 @@ down -- a hooked widget, an embedded component, a status badge:
   that bounds a loop, unless the load is held back (see [A refused
   reconnect](#a-refused-reconnect)). `willReconnect` says whether the page comes back by itself:
   `true` while the client retries or a reload is pending, `false` once it has stopped trying, the
-  cue to offer a reload of your own. It is `false` in two cases: - The connection could not be
-  started at all: the client's worker script did not load (a `404` after a deploy, a CSP that blocks
-  it) or failed as it ran. No socket ever existed, so `code` is `null`. Fired once per failed start.
-  Links, Back/Forward and navigations then load their pages over HTTP, while an event command
-  (`az-click`) does nothing, as in any outage. A bfcache restore tries again. - The server
-  deliberately ended the page (`1000`) during an outage already announced.
+  cue to offer a reload of your own. It is `false` in two cases:
+  - The connection could not be started at all: the client's worker script did not load (a `404`
+    after a deploy, a CSP that blocks it) or failed as it ran. No socket ever existed, so `code` is
+    `null`. Fired once per failed start. Links, Back/Forward and navigations then load their pages
+    over HTTP, while an event command (`az-click`) does nothing, as in any outage. A bfcache restore
+    tries again.
+  - The server deliberately ended the page (`1000`) during an outage already announced.
 
   A `1000` close with no outage announced (a deliberate end, which the client does not reconnect
   after), `disconnect()`, and `pagehide` fire nothing: the last two terminate the worker, so no

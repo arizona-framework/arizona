@@ -291,7 +291,15 @@ export class NativeClient {
             this._failReplies(new Error(`socket closed (${e.code}) before the reply`));
             if (!this._closing && typeof this.ondisconnect === 'function') {
                 const crash = e.code === 4500 || e.code === 4501;
-                this.ondisconnect({ code: e.code, requestId: crash && e.reason ? e.reason : null });
+                // A throwing callback must not skip the reconnect below.
+                try {
+                    this.ondisconnect({
+                        code: e.code,
+                        requestId: crash && e.reason ? e.reason : null,
+                    });
+                } catch (err) {
+                    console.error('ondisconnect threw', err);
+                }
             }
             if (this._closing) {
                 this._pendingNav = null;
