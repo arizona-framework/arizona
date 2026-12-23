@@ -8,6 +8,54 @@ export function warnOnce(msg, key = msg) {
     console.warn(msg);
 }
 
+/** Whether a report's listeners are running (see `reportCaught`). */
+let _reporting = false;
+
+/**
+ * Report an error a catch contained, as the browser reports an uncaught one: the
+ * console and `window`'s `error` event get `err` itself. The site logs what failed
+ * first, without the error.
+ *
+ * In a microtask, since listeners run synchronously and one that touched the DOM or
+ * disconnected would break the batch the catch protects. (A timer set in `pagehide`
+ * never runs.) A listener whose own work fails here is only logged: the browser's
+ * recursion guard does not see past the microtask, so each report would queue the
+ * next and the page would freeze.
+ * @param {unknown} err
+ */
+export function reportCaught(err) {
+    if (_reporting || typeof reportError !== 'function') {
+        console.error(err);
+        return;
+    }
+    queueMicrotask(() => {
+        _reporting = true;
+        try {
+            reportError(err);
+        } finally {
+            _reporting = false;
+        }
+    });
+}
+
+/** What `reportCaughtOnce` reported of each element. */
+/** @type {WeakMap<Element, Set<string>>} */
+const _reported = new WeakMap();
+
+/**
+ * `reportCaught` the first failure of `name` on `el` only, for an event that can fire
+ * at pointer-move rate. Per element, so one bad element hides no other's failure.
+ * @param {Element} el
+ * @param {string} name
+ * @param {unknown} err
+ */
+export function reportCaughtOnce(el, name, err) {
+    const names = _reported.get(el) ?? new Set();
+    if (names.has(name)) return;
+    _reported.set(el, names.add(name));
+    reportCaught(err);
+}
+
 /**
  * The page a navigation URL names, resolved as the browser resolves an `<a href>`,
  * `history.pushState` or `location.assign`: against the document base

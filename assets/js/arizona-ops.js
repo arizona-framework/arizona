@@ -32,6 +32,7 @@ import {
     parseFragmentIn,
     updateMarkerContent,
 } from './arizona-slots.js';
+import { reportCaught } from './arizona-util.js';
 
 /**
  * Op codes -- each op is a flat array: [opcode, "viewId:az", ...args].
@@ -512,7 +513,8 @@ export function applyOps(ops, resync = false) {
                     console.warn(`[arizona] op ${op[0]} not recognized; skipping`);
             }
         } catch (err) {
-            console.error('[arizona] op %s failed; skipping', op[0], err);
+            console.error('[arizona] op %s failed; skipping', op[0]);
+            reportCaught(err);
         }
     }
     // A popped-out (PiP) view's placeholder can go with any subtree this batch
@@ -1105,7 +1107,8 @@ function applyItemOps(item, innerOps, streams = null) {
                     console.warn(`[arizona] item op ${op[0]} not recognized; skipping`);
             }
         } catch (err) {
-            console.error('[arizona] item op %s failed; skipping', op[0], err);
+            console.error('[arizona] item op %s failed; skipping', op[0]);
+            reportCaught(err);
         }
     }
 }

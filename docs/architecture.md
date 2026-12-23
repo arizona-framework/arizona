@@ -3245,6 +3245,43 @@ them, nor a worker script that hangs, until the browser gives up on it.
 The `az-connected`/`az-disconnected` classes on `<html>` remain the CSS-side view of the same
 state; they flip on the socket's open and close, before the mount the event waits for.
 
+## Client errors
+
+One hook, op, effect or command that throws must not stop the ones after it, so the client catches
+it. It then reports the error as the browser reports an uncaught one (`reportError`): `window`'s
+`error` event fires with `event.error` being the very object thrown, so an error monitor that
+listens there needs nothing of Arizona's. The console names what failed (`[arizona] hook Chart
+mounted() threw`) in a line of its own; for an event attribute or a view transition, only the first
+time on the page. Reported are:
+
+- a hook callback, a server op, an effect a handler returned, a `fetch`'s response effects,
+  `on_error` and form reset, and a form's `az-change` replayed after a reconnect, each time they
+  throw;
+- a command of an event attribute: each time for `az-submit` and `az-drop`, else once per element
+  and attribute, since such an event can fire at every pointer move. One an event runs inside a view
+  transition is reported once per element and event type, for a submit or a drop too. A value under
+  an `az-*` name that is no command list is a warning only.
+
+```javascript
+window.addEventListener('error', ({ error, message }) => report(error ?? message));
+window.addEventListener('unhandledrejection', ({ reason }) => report(reason));
+```
+
+Listen to both: an `async mounted()` that throws, and a frame that throws as it is applied inside a
+view transition, are rejections. `event.error` is `null` for an error thrown in the client's worker,
+which the browser reports with its message alone.
+
+- The report comes in a microtask, once the running batch is done. An error the listener causes
+  while it runs is only logged. One it causes later is reported (after an `await`, in a view
+  transition, or in the server's answer to an event it pushed), so a listener that always causes one
+  loops: do not push an event to the view from it without a limit.
+- `preventDefault()` on the event keeps the error out of the console, but not the line naming it.
+- An op or hook that throws on every update is reported on every update.
+- An app that shows a crash screen on any `error` shows it for these too, though the page goes on.
+
+What is not an error is not reported: a failed request (`arizona:fetch-error`), a refused clipboard,
+Picture-in-Picture or native-shell command, and a warning such as an op whose target is gone.
+
 ## Handler callbacks
 
 Two handler kinds, each with its own header:

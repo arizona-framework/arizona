@@ -9,7 +9,14 @@ import {
 import { mountHooks } from './arizona-hooks.js';
 import { host } from './arizona-host.js';
 import { withTransitionAttr } from './arizona-transitions.js';
-import { describeEl, formControls, isForm, warnOnce } from './arizona-util.js';
+import {
+    describeEl,
+    formControls,
+    isForm,
+    reportCaught,
+    reportCaughtOnce,
+    warnOnce,
+} from './arizona-util.js';
 
 /**
  * The exported `mountHooks`: the escape hatch a host app calls after inserting
@@ -75,15 +82,18 @@ function runDelegated(e, attr, sel, capture) {
     // markup), whose value parses but crashes the interpreter. Nothing may throw
     // out of a document listener -- it is per dispatch on types that can fire at
     // pointer-move rate -- hence warnOnce, keyed by the message so one bad
-    // attribute reports once.
+    // attribute warns once. A real command that failed is also reported, once per
+    // element; app data is not an error.
+    let cmds;
     try {
-        const cmds = JSON.parse(raw);
+        cmds = JSON.parse(raw);
         executeJS(el, e, withTransitionAttr(el, cmds));
     } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         // Keyed by the attribute, not the message: a churning bad value would
         // otherwise mint a new entry per distinct error snippet.
         warnOnce(`[arizona] ${attr} did not run as a command list: ${detail}`, attr);
+        if (isCommandList(cmds)) reportCaughtOnce(el, attr, err);
     }
 }
 
@@ -552,6 +562,7 @@ export function bindDocumentEvents(target, signal, abort) {
                     `[arizona] az-submit did not run as a command list: ${detail}`,
                     'az-submit',
                 );
+                reportCaught(err);
             }
             // A fetch command resets on its own 2xx response (so a validation error
             // keeps the typed fields); everything else resets here, by what became of
@@ -616,11 +627,14 @@ export function bindDocumentEvents(target, signal, abort) {
             if (!host.ready() || !_eventTypes.has('drop')) return;
             const raw = container.getAttribute('az-drop');
             if (!raw) return;
+            let cmds;
             try {
-                executeJS(container, e, withTransitionAttr(container, JSON.parse(raw)));
+                cmds = JSON.parse(raw);
+                executeJS(container, e, withTransitionAttr(container, cmds));
             } catch (err) {
                 const detail = err instanceof Error ? err.message : String(err);
                 warnOnce(`[arizona] az-drop did not run as a command list: ${detail}`, 'az-drop');
+                if (isCommandList(cmds)) reportCaught(err);
             }
         },
         { signal },

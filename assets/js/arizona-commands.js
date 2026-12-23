@@ -11,6 +11,8 @@ import {
     isForm,
     pageUrl,
     reloadPage,
+    reportCaught,
+    reportCaughtOnce,
     resetForm,
     warnOnce,
 } from './arizona-util.js';
@@ -64,18 +66,15 @@ export function applyEffects(effects) {
         // Isolate each effect: `applyOps` already isolates per op, so this is the only
         // step that can throw out of the worker's message handler, where it would skip
         // the `restoreFormState()` queued behind it and discard the user's typed input
-        // on the very reconnect meant to preserve it. Event-attribute commands stay
-        // unisolated on purpose -- they run inside a DOM listener, where a throw is
-        // reported and costs nothing, and a bad selector or on_key regex there is a
-        // developer error that should stay loud.
+        // on the very reconnect meant to preserve it.
         try {
             executeJS(document.documentElement, null, eff);
         } catch (err) {
             console.error(
                 '[arizona] effect %s failed; skipping',
                 Array.isArray(eff?.[0]) ? eff[0][0] : eff?.[0],
-                err,
             );
+            reportCaught(err);
         }
     }
 }
@@ -886,7 +885,8 @@ function issueFetch(holder, slot, req) {
         try {
             if (opts.on_error) runCommands(el, event, opts.on_error, `${req.prefix}${req.index}e.`);
         } catch (err) {
-            console.error('[arizona] fetch on_error threw', err);
+            console.error('[arizona] fetch on_error threw');
+            reportCaught(err);
         }
         document.dispatchEvent(new CustomEvent('arizona:fetch-error', { detail }));
     };
@@ -933,7 +933,7 @@ function issueFetch(holder, slot, req) {
                 }
                 // Effect application is isolated from the trailing network
                 // .catch: a throw here is an app bug on a request that
-                // SUCCEEDED (the body parsed), so it is logged -- letting it
+                // SUCCEEDED (the body parsed), so it is reported -- letting it
                 // flow into the .catch would fire on_error/arizona:fetch-error
                 // as a phantom network failure, after effects partially applied.
                 if (effects !== null) {
@@ -951,7 +951,8 @@ function issueFetch(holder, slot, req) {
                         const from = resp.url || pageUrl(req.target).href;
                         executeJS(trigger, null, responseNavs(effects, from));
                     } catch (err) {
-                        console.error('[arizona] fetch response effect threw', err);
+                        console.error('[arizona] fetch response effect threw');
+                        reportCaught(err);
                     }
                 } else onError({ url, status: resp.status });
                 // Honor az-form-reset only on a 2xx success, so a validation
@@ -970,7 +971,8 @@ function issueFetch(holder, slot, req) {
                         // re-homed the reset onto the form that replaced it.
                         maybeResetForm(reset.form, reset.sent);
                     } catch (err) {
-                        console.error('[arizona] az-form-reset failed', err);
+                        console.error('[arizona] az-form-reset failed');
+                        reportCaught(err);
                     }
                 }
             }),
@@ -1042,7 +1044,8 @@ function drainFetch(flight, slot) {
     } catch (err) {
         if (next.reset) _resets.delete(next.reset);
         release();
-        console.error('[arizona] queued fetch threw', err);
+        console.error('[arizona] queued fetch threw');
+        reportCaught(err);
     }
 }
 
@@ -1057,7 +1060,8 @@ function sendDetached(req) {
             console.warn(`[arizona] keep_alive fetch "${req.url}" got no response`),
         );
     } catch (err) {
-        console.error('[arizona] keep_alive fetch threw', err);
+        console.error('[arizona] keep_alive fetch threw');
+        reportCaught(err);
     }
 }
 
@@ -1467,8 +1471,8 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
             } else {
                 // The update callback runs inside startViewTransition, OUTSIDE
                 // every caller's containment -- a throwing command would become
-                // one unhandled rejection per dispatch. Same warn-once contract
-                // as runDelegated.
+                // one unhandled rejection per dispatch. Same contract as
+                // runDelegated for an event; a server effect is reported each time.
                 const later = host.keepOrigin(true);
                 runTransition(opts, () =>
                     later(() => {
@@ -1480,6 +1484,9 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
                                 `[arizona] az-transition command failed: ${detail}`,
                                 'az-transition',
                             );
+                            if (!event) reportCaught(err);
+                            else if (isCommandList(inner))
+                                reportCaughtOnce(el, `az-transition ${event.type}`, err);
                         }
                     }),
                 );

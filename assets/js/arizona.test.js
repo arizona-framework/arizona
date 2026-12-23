@@ -17,6 +17,7 @@ import {
 import { applyChoosers } from './arizona-attrs.js';
 import * as commands from './arizona-commands.js';
 import { isCommandList, maybeResetForm } from './arizona-commands.js';
+import { expectErrors } from './test-errors.js';
 import { embedAttrs, TEST_ATTRS } from './test-proofs.js';
 import { shadowNamedControls } from './test-shadow.js';
 
@@ -1597,6 +1598,7 @@ describe('applyOps -- skip missing', () => {
 
 describe('applyOps -- per-op fault isolation (J5)', () => {
     it('a throwing hook does not abort the rest of the op batch', () => {
+        expectErrors(1);
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         hooks.Boom = {
             updated() {
@@ -1617,6 +1619,7 @@ describe('applyOps -- per-op fault isolation (J5)', () => {
     });
 
     it('a throwing inner item op does not abort the rest of the item patch', () => {
+        expectErrors(1);
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         hooks.Boom = {
             updated() {
@@ -1683,6 +1686,7 @@ describe('applyEffects', () => {
     });
 
     it('isolates a failing command so the rest of the batch still runs', () => {
+        expectErrors(1);
         document.title = 'before';
         const err = vi.spyOn(console, 'error').mockImplementation(() => {});
         // '###nope' is not a valid selector, so add_class throws inside querySelectorAll.
@@ -1697,16 +1701,15 @@ describe('applyEffects', () => {
 
     // The failure log reads the effect's op code; on a null effect that read must
     // not throw past the isolation itself.
-    it('isolates a null effect so the rest of the batch still runs', () => {
+    it('isolates a null effect so the rest of the batch still runs', async () => {
+        const errors = expectErrors(1);
         document.title = 'before';
         const err = vi.spyOn(console, 'error').mockImplementation(() => {});
         expect(() => applyEffects([null, [14, 'after']])).not.toThrow();
         expect(document.title).toBe('after');
-        expect(err).toHaveBeenCalledWith(
-            '[arizona] effect %s failed; skipping',
-            undefined,
-            expect.any(TypeError),
-        );
+        expect(err).toHaveBeenCalledWith('[arizona] effect %s failed; skipping', undefined);
+        await Promise.resolve(); // reported in a microtask
+        expect(errors).toEqual([expect.any(TypeError)]);
         err.mockRestore();
     });
 });
@@ -6082,6 +6085,7 @@ describe('crash and mount-failure recovery', () => {
     }
 
     it('a replay that throws after sending an event is withheld after a crash', async () => {
+        expectErrors(1);
         const view = formView('[[0,"a"],[0,"b"]]');
         await throwingReplayOn(2, async (arm) => {
             const m = await start();
@@ -6107,7 +6111,8 @@ describe('crash and mount-failure recovery', () => {
         });
     });
 
-    it('a replay that throws logs the error itself', async () => {
+    it('a replay that throws reports the error itself', async () => {
+        const errors = expectErrors(1);
         const view = formView('[0,"a"]');
         await throwingReplayOn(1, async (arm, error) => {
             const m = await start();
@@ -6123,8 +6128,11 @@ describe('crash and mount-failure recovery', () => {
             expect(error).toHaveBeenCalledWith(
                 expect.stringContaining('az-change replay of form #%s failed'),
                 'f',
-                expect.objectContaining({ message: 'replay boom', stack: expect.any(String) }),
             );
+            await Promise.resolve(); // reported in a microtask
+            expect(errors).toEqual([
+                expect.objectContaining({ message: 'replay boom', stack: expect.any(String) }),
+            ]);
         });
     });
 
@@ -6186,6 +6194,7 @@ describe('crash and mount-failure recovery', () => {
     });
 
     it('a replay that throws before sending anything is not withheld', async () => {
+        expectErrors(1);
         const view = formView('[0,"a"]');
         await throwingReplayOn(1, async (arm) => {
             const m = await start();
@@ -9108,6 +9117,7 @@ describe('form submit', () => {
     it.each([['open'], ['never']])(
         'resets an az-form-reset submit whose navigation URL does not parse (%s)',
         async (socket) => {
+            expectErrors(1);
             vi.resetModules();
             const mod = await import('./arizona.js');
             setupView(
@@ -9309,6 +9319,7 @@ describe('form submit', () => {
     // A command that throws after a navigation does not keep that load from
     // starting, once the form is reset.
     it('starts a load though a later command throws', async () => {
+        expectErrors(1);
         vi.resetModules();
         const mod = await import('./arizona.js');
         setupView(
@@ -9348,6 +9359,7 @@ describe('form submit', () => {
     // A command that throws partway through its list does not undo what ran
     // before it: the push_event went out, so the submit resets.
     it('resets an az-form-reset submit whose sent push_event is followed by a throw', async () => {
+        expectErrors(1);
         vi.resetModules();
         const mod = await import('./arizona.js');
         setupView(
@@ -10031,6 +10043,7 @@ describe('fetch in flight', () => {
     });
 
     it('runs a throwing on_error once and still reports the failure', async () => {
+        expectErrors(2);
         await page(
             `<form id="f" method="post"
                 az-submit='[22,"/save",{"on_error":[[22,"/retry",{}],[7,"[[[bad","x","y"]]}]'></form>`,
@@ -10056,6 +10069,7 @@ describe('fetch in flight', () => {
     });
 
     it('leaves nothing in flight when fetch() throws', async () => {
+        expectErrors(2);
         await page(`<form id="f" method="post" az-submit='${cmd([22, '/x', DROP])}'></form>`);
         globalThis.fetch = vi.fn(() => {
             throw new TypeError('bad init');
@@ -10600,6 +10614,7 @@ describe('fetch in flight', () => {
             );
 
             it('sends the queued one after an effect that throws', async () => {
+                expectErrors(1);
                 await page(FORM('post'));
                 const err = vi.spyOn(console, 'error').mockImplementation(() => {});
                 submit('f');
@@ -10636,6 +10651,7 @@ describe('fetch in flight', () => {
             });
 
             it('lets go of its slot and form when its own fetch() throws as it is sent', async () => {
+                const errors = expectErrors(1);
                 await page(FORM('post', '/save', {}, 'az-form-reset'));
                 const { heldNodes } = await import('./arizona-commands.js');
                 const form = document.getElementById('f');
@@ -10649,10 +10665,8 @@ describe('fetch in flight', () => {
                 pending[0].resolve(response(200, ''));
                 await flush();
                 globalThis.fetch = real;
-                expect(err).toHaveBeenCalledWith(
-                    '[arizona] queued fetch threw',
-                    expect.any(TypeError),
-                );
+                expect(err).toHaveBeenCalledWith('[arizona] queued fetch threw');
+                expect(errors).toEqual([expect.objectContaining({ message: 'bad init' })]);
                 expect(form.hasAttribute('az-busy')).toBe(false);
                 expect(heldNodes().size).toBe(0);
             });
@@ -10743,6 +10757,7 @@ describe('fetch in flight', () => {
             });
 
             it('lets go of a keep_alive one whose fetch() throws as it is sent after a failure', async () => {
+                const errors = expectErrors(1);
                 await page(FORM('post', '/save', { keep_alive: true }));
                 const { heldNodes } = await import('./arizona-commands.js');
                 const err = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -10755,12 +10770,27 @@ describe('fetch in flight', () => {
                 pending[0].reject(new TypeError('Failed to fetch'));
                 await flush();
                 globalThis.fetch = real;
-                expect(err).toHaveBeenCalledWith(
-                    '[arizona] queued fetch threw',
-                    expect.any(TypeError),
-                );
+                expect(err).toHaveBeenCalledWith('[arizona] queued fetch threw');
+                expect(errors).toEqual([expect.objectContaining({ message: 'bad init' })]);
                 expect(document.getElementById('f').hasAttribute('az-busy')).toBe(false);
                 expect(heldNodes().size).toBe(0);
+            });
+
+            it('reports a keep_alive one whose fetch() throws as the page is left', async () => {
+                const errors = expectErrors(1);
+                await page(FORM('post', '/save', { keep_alive: true }));
+                const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+                const real = globalThis.fetch;
+                submit('f');
+                submit('f');
+                globalThis.fetch = vi.fn(() => {
+                    throw new TypeError('bad init');
+                });
+                window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+                await flush();
+                globalThis.fetch = real;
+                expect(err).toHaveBeenCalledWith('[arizona] keep_alive fetch threw');
+                expect(errors).toEqual([expect.objectContaining({ message: 'bad init' })]);
             });
 
             // The retry is a new request after a failure, not a repeat of the queued
@@ -12431,6 +12461,7 @@ describe('executeJS -- fetch', () => {
         });
 
         it('puts the kept controls back when the reset throws', async () => {
+            expectErrors(1);
             document.body.innerHTML =
                 '<form az-form-reset><input id="a" name="a" /><input id="b" name="b" /></form>';
             $('#a').value = 'sent';
@@ -12469,7 +12500,8 @@ describe('executeJS -- fetch', () => {
         expect(input.value).toBe('typed');
     });
 
-    it('a throwing response effect on a 2xx is logged, not misreported as a network failure', async () => {
+    it('a throwing response effect on a 2xx is reported, not misreported as a network failure', async () => {
+        expectErrors(1);
         document.title = 'Old';
         const fetchErr = vi.fn();
         document.addEventListener('arizona:fetch-error', fetchErr);
@@ -12491,7 +12523,8 @@ describe('executeJS -- fetch', () => {
         document.removeEventListener('arizona:fetch-error', fetchErr);
     });
 
-    it('a throwing az-form-reset on a 2xx is logged, not misreported as a network failure', async () => {
+    it('a throwing az-form-reset on a 2xx is reported, not misreported as a network failure', async () => {
+        expectErrors(1);
         document.body.innerHTML = '<form az-form-reset><input name="n" /></form>';
         const form = /** @type {HTMLFormElement} */ (document.querySelector('form'));
         vi.spyOn(HTMLFormElement.prototype, 'reset').mockImplementation(() => {

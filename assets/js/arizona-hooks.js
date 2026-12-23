@@ -1,5 +1,6 @@
 import { resolveTarget } from './arizona-commands.js';
 import { host } from './arizona-host.js';
+import { reportCaught } from './arizona-util.js';
 
 // ---------------------------------------------------------------------------
 // Hook system -- element lifecycle hooks via az-hook attribute
@@ -84,8 +85,8 @@ export function mountHook(el) {
 }
 
 /**
- * Invoke a hook lifecycle callback in isolation: a throwing user hook is logged
- * and swallowed so it can't abort the op batch it runs inside (the server
+ * Invoke a hook lifecycle callback in isolation: a throwing user hook is reported
+ * (`reportCaught`), not thrown, so it can't abort the op batch it runs inside (the server
  * snapshot has already advanced, so a bubbling throw would desync the DOM).
  * @param {{__name: string} & Object<string, *>} instance
  * @param {Function} cb
@@ -96,9 +97,10 @@ function runHookCallback(instance, cb, phase) {
         cb.call(instance);
     } catch (err) {
         // Static format string: a hook name / op code goes in an ARGUMENT, never in
-        // the format position, where a `%s` in it would consume the `err` that
+        // the format position, where a `%s` in it would consume the argument that
         // follows (and `%c` would restyle the line) -- see json_client.js.
-        console.error('[arizona] hook %s %s() threw', instance.__name, phase, err);
+        console.error('[arizona] hook %s %s() threw', instance.__name, phase);
+        reportCaught(err);
     }
 }
 
