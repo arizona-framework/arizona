@@ -57,6 +57,60 @@ const checkedRadios = (page, name) =>
         name,
     );
 
+/**
+ * An IME for `input`: Chromium's own through the DevTools Protocol. The other browsers
+ * expose none, so there the page is sent the events theirs fires, in its order: WebKit
+ * ends the composition after the last `input`, Firefox before it.
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').Locator} input
+ * @param {string} browserName
+ */
+async function openIme(page, input, browserName) {
+    if (browserName === 'chromium') {
+        const cdp = await page.context().newCDPSession(page);
+        return {
+            compose: (text) =>
+                cdp.send('Input.imeSetComposition', {
+                    text,
+                    selectionStart: text.length,
+                    selectionEnd: text.length,
+                }),
+            commit: (text) => cdp.send('Input.insertText', { text }),
+        };
+    }
+    const send = (steps, text) =>
+        input.evaluate(
+            (el, { steps, text }) => {
+                for (const step of steps) {
+                    if (step.startsWith('composition')) {
+                        el.dispatchEvent(new CompositionEvent(step, { bubbles: true, data: text }));
+                        continue;
+                    }
+                    el.value = text;
+                    el.dispatchEvent(
+                        new InputEvent('input', {
+                            bubbles: true,
+                            data: text,
+                            inputType: 'insertCompositionText',
+                            isComposing: step === 'input composing',
+                        }),
+                    );
+                }
+            },
+            { steps, text },
+        );
+    return {
+        compose: (text) => send(['compositionstart', 'compositionupdate', 'input composing'], text),
+        commit: (text) =>
+            send(
+                browserName === 'webkit'
+                    ? ['input composing', 'compositionend']
+                    : ['compositionend', 'input'],
+                text,
+            ),
+    };
+}
+
 /** @param {import('@playwright/test').Locator} loc */
 const selectedValues = (loc) => loc.evaluate((s) => [...s.selectedOptions].map((o) => o.value));
 
@@ -214,7 +268,6 @@ test.describe('server-owned controls', () => {
         page,
         browserName,
     }) => {
-        test.skip(browserName !== 'chromium', 'IME is driven through the Chrome DevTools Protocol');
         const frames = await open(page);
         const upper = page.locator('#upper');
         await upper.focus();
@@ -225,18 +278,16 @@ test.describe('server-owned controls', () => {
                 log.ends++;
             });
         });
-        const cdp = await page.context().newCDPSession(page);
+        const ime = await openIme(page, upper, browserName);
 
         // Mid-composition: the input proposes "ab", the server answers "AB".
-        await handled(page, 1, () =>
-            cdp.send('Input.imeSetComposition', { text: 'ab', selectionStart: 2, selectionEnd: 2 }),
-        );
+        await handled(page, 1, () => ime.compose('ab'));
         await quiesce(page, frames);
         await expect(upper).toHaveValue('ab');
         expect(await page.evaluate(() => window._ime.ends)).toBe(0);
 
         // Committing ends the composition; then the server's value shows.
-        await cdp.send('Input.insertText', { text: 'ab' });
+        await ime.commit('ab');
         await expect(upper).toHaveValue('AB');
         expect(await page.evaluate(() => window._ime.ends)).toBe(1);
     });

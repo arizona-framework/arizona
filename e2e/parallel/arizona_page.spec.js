@@ -2184,14 +2184,7 @@ test.describe('az-form-reset with a navigation that leaves the page', () => {
     // A full navigate to a download never leaves the page, so a patch after it in
     // the same submit still runs.
     test('a patch after a full navigate to a download runs', async ({ page }) => {
-        await page.route('**/export.csv', (route) =>
-            route.fulfill({
-                status: 200,
-                contentType: 'text/csv',
-                headers: { 'content-disposition': 'attachment; filename="export.csv"' },
-                body: 'a,b\n1,2\n',
-            }),
-        );
+        // The server's own response: WebKit reports no download for one `page.route` fakes.
         await page.goto('/');
         await wsReady(page);
         await page.evaluate(() => {
@@ -2956,7 +2949,7 @@ test.describe('reconnect to the page on screen', () => {
     // API's `userInitiated`). The crash page is reached by the page's own untrusted
     // click, so only the Back can count. Chromium reports Playwright's `goBack()` as
     // user-initiated: the load comes at once. Firefox (headless, Juggler) reports it
-    // as not user-initiated, so there it is bounded like any traversal no person
+    // as not user-initiated, and so does WebKit, so there it is bounded like any traversal no person
     // started: it waits out the failsafe.
     test('a Back the browser started is a person, one it did not is bounded', async ({
         page,
@@ -3052,9 +3045,11 @@ test.describe('reconnect to the page on screen', () => {
 
     // A person's click inside a Document Picture-in-Picture window is a person too:
     // the step it raises, answered with a load, is never delayed, the record full.
+    // WebKit has no such window: the view stays in the page, and the click there counts.
     test('a person acting in a Picture-in-Picture window is never delayed', async ({
         page,
         context,
+        browserName,
     }) => {
         test.setTimeout(60000);
         await page.goto('/wizard-1');
@@ -3065,9 +3060,11 @@ test.describe('reconnect to the page on screen', () => {
                 JSON.stringify(Array(10).fill({ t: Date.now(), slow: false })),
             ),
         );
-        const opened = context.waitForEvent('page', { timeout: 10000 });
+        const hasPip = browserName !== 'webkit';
+        const opened = hasPip ? context.waitForEvent('page', { timeout: 10000 }) : page;
         await page.evaluate(() => document.getElementById('pop').click());
         const pip = await opened;
+        await expect(page.locator('#next')).toHaveCount(hasPip ? 0 : 1);
         await pip.waitForSelector('#next');
         const t0 = Date.now();
         const loaded = page.waitForEvent('load', { timeout: 15000 });

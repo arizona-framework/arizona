@@ -394,6 +394,8 @@ routes() ->
             bindings => #{other => <<"/json/bounce-a">>}
         }},
         {get, <<"/_test/reload">>, arizona_reload_admin, #{}},
+        %% A download: a navigation to it never leaves the page.
+        {get, <<"/export.csv">>, arizona_download_controller, #{}},
         %% arizona_js:fetch e2e -- a form posts to the controller (sets an HttpOnly
         %% cookie, broadcasts to the live view via pubsub, returns an effect); no reload.
         {live, <<"/fetch-account">>, arizona_fetch_account, #{

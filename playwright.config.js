@@ -34,6 +34,12 @@ export default defineConfig({
             use: { browserName: 'firefox' },
         },
         {
+            // And in WebKit, Safari's engine.
+            name: 'webkit',
+            testDir: './e2e/parallel',
+            use: { browserName: 'webkit' },
+        },
+        {
             // Specs that disturb every connection on the server: the drain spec
             // soft-drains the whole listener, and the reload spec turns the dev
             // reloader on, so every socket opened before it fires closes `1001`
@@ -46,7 +52,7 @@ export default defineConfig({
             testDir: './e2e/sequential',
             fullyParallel: false,
             workers: 1,
-            dependencies: ['parallel', 'firefox', 'json'],
+            dependencies: ['parallel', 'firefox', 'webkit', 'json'],
         },
         {
             // Native (JSON) wire e2e: a real WebSocket client (no browser),

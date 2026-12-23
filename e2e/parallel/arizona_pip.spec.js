@@ -4,7 +4,13 @@ import { expect, test } from '@playwright/test';
 // Document Picture-in-Picture in a real browser: a popped-out view keeps being
 // patched in its window, and what comes back inline when the window closes is
 // what the server rendered last, never a stale copy.
+//
+// WebKit has no Document Picture-in-Picture. "Pop out" does nothing there, so each
+// test checks that the view stays in the page and goes on working from there.
 // ---------------------------------------------------------------------------
+
+/** @param {string} browserName */
+const hasPip = (browserName) => browserName !== 'webkit';
 
 const wsReady = (page) =>
     page.waitForFunction(() => document.documentElement.classList.contains('az-connected'));
@@ -17,19 +23,37 @@ const inPip = (page, id) =>
     }, id);
 
 const pipOpen = (page) =>
-    page.evaluate(() => /** @type {any} */ (window).documentPictureInPicture.window !== null);
+    page.evaluate(() => !!(/** @type {any} */ (window).documentPictureInPicture?.window));
 
-test('a navigate of a popped-out root comes back inline as the new page', async ({ page }) => {
+/** Pop view `id` out: it moves into a window, or stays in the page without the API. */
+async function popOut(page, id, browserName) {
+    expect(await page.evaluate(() => 'documentPictureInPicture' in window)).toBe(
+        hasPip(browserName),
+    );
+    await page.locator(`#${id}`).getByRole('button', { name: 'Pop out', exact: true }).click();
+    if (hasPip(browserName)) await inPip(page, id);
+    await expect(page.locator(`#${id}`)).toHaveCount(hasPip(browserName) ? 0 : 1);
+}
+
+/** Wait until view `id` shows where the popped-out view lives. */
+async function shown(page, id, browserName) {
+    if (hasPip(browserName)) await inPip(page, id);
+    else await expect(page.locator(`#${id}`)).toBeVisible();
+}
+
+test('a navigate of a popped-out root comes back inline as the new page', async ({
+    page,
+    browserName,
+}) => {
     await page.goto('/pip');
     await wsReady(page);
-    await page.locator('#pip_demo').getByRole('button', { name: 'Pop out', exact: true }).click();
-    await inPip(page, 'pip_demo');
+    await popOut(page, 'pip_demo', browserName);
 
     // The root is resolved in the window, so the new page lands there.
     await page.getByRole('link', { name: 'About' }).click();
-    await inPip(page, 'about-page');
+    await shown(page, 'about-page', browserName);
 
-    await page.evaluate(() => /** @type {any} */ (window).documentPictureInPicture.window.close());
+    await page.evaluate(() => /** @type {any} */ (window).documentPictureInPicture?.window.close());
 
     await expect(page.locator('#about-page')).toBeVisible();
     await expect(page.locator('#pip_demo')).toHaveCount(0);
@@ -37,8 +61,8 @@ test('a navigate of a popped-out root comes back inline as the new page', async 
 
 const pipText = (page, selector) =>
     page.evaluate((selector) => {
-        const pip = /** @type {any} */ (window).documentPictureInPicture.window;
-        return pip?.document.querySelector(selector)?.textContent ?? null;
+        const pip = /** @type {any} */ (window).documentPictureInPicture?.window;
+        return (pip?.document ?? document).querySelector(selector)?.textContent ?? null;
     }, selector);
 
 /** Has the popped-out child's tick moved on from `before`, in the window? */
@@ -50,17 +74,19 @@ const ticked = async (page, before) => {
 /** Type into the popped-out child's widget, in the window. */
 const typeInWidget = (page, value) =>
     page.evaluate((value) => {
-        const pip = /** @type {any} */ (window).documentPictureInPicture.window;
-        pip.document.querySelector('#pip_child .widget-input').value = value;
+        const pip = /** @type {any} */ (window).documentPictureInPicture?.window;
+        (pip?.document ?? document).querySelector('#pip_child .widget-input').value = value;
     }, value);
 
 /** The widget input's value in the window, and the Widget hook's mount log. */
 const widgetState = (page) =>
     page.evaluate(() => {
-        const pip = /** @type {any} */ (window).documentPictureInPicture.window;
+        const pip = /** @type {any} */ (window).documentPictureInPicture?.window;
         const { mounts, destroys } = /** @type {any} */ (window)._widget;
         return {
-            value: pip?.document.querySelector('#pip_child .widget-input')?.value ?? null,
+            value:
+                (pip?.document ?? document).querySelector('#pip_child .widget-input')?.value ??
+                null,
             mounts,
             destroys,
         };
@@ -69,13 +95,15 @@ const widgetState = (page) =>
 const exitPip = (page, id) =>
     page.evaluate(async (id) => (await import('/priv/arizona.min.js')).exitPip(id), id);
 
-test('exit_pip from the page a navigate swapped into the window closes it', async ({ page }) => {
+test('exit_pip from the page a navigate swapped into the window closes it', async ({
+    page,
+    browserName,
+}) => {
     await page.goto('/pip');
     await wsReady(page);
-    await page.locator('#pip_demo').getByRole('button', { name: 'Pop out', exact: true }).click();
-    await inPip(page, 'pip_demo');
+    await popOut(page, 'pip_demo', browserName);
     await page.getByRole('link', { name: 'About' }).click();
-    await inPip(page, 'about-page');
+    await shown(page, 'about-page', browserName);
 
     await exitPip(page, 'about-page');
 
@@ -83,11 +111,10 @@ test('exit_pip from the page a navigate swapped into the window closes it', asyn
     await expect(page.locator('#about-page')).toBeVisible();
 });
 
-test('a parent re-render keeps a popped-out child in its window', async ({ page }) => {
+test('a parent re-render keeps a popped-out child in its window', async ({ page, browserName }) => {
     await page.goto('/pip-parent');
     await wsReady(page);
-    await page.locator('#pip_child').getByRole('button', { name: 'Pop out', exact: true }).click();
-    await inPip(page, 'pip_child');
+    await popOut(page, 'pip_child', browserName);
     await typeInWidget(page, 'typed');
 
     // The swap re-renders the child's slot wholesale, placeholder included: the
@@ -95,10 +122,15 @@ test('a parent re-render keeps a popped-out child in its window', async ({ page 
     await page.locator('#swap').click();
     await page.waitForFunction(() => !!document.querySelector('#pip_parent article'));
 
-    expect(await pipOpen(page)).toBe(true);
-    await expect(page.locator('#pip_child')).toHaveCount(0);
-    // Its az-nodiff widget came along, never remounted.
-    expect(await widgetState(page)).toEqual({ value: 'typed', mounts: 1, destroys: 0 });
+    expect(await pipOpen(page)).toBe(hasPip(browserName));
+    await expect(page.locator('#pip_child')).toHaveCount(hasPip(browserName) ? 0 : 1);
+    // Its az-nodiff widget came along, never remounted. In the page it goes with the old
+    // wrapper, as in any browser when the child is not popped out.
+    expect(await widgetState(page)).toEqual(
+        hasPip(browserName)
+            ? { value: 'typed', mounts: 1, destroys: 0 }
+            : { value: '', mounts: 2, destroys: 1 },
+    );
     // Still live in the window: the server's ticks keep reaching it.
     const before = await pipText(page, '#pip_child .pip-count');
     expect(before).toMatch(/^Tick: \d+$/);
@@ -109,11 +141,10 @@ test('a parent re-render keeps a popped-out child in its window', async ({ page 
     await expect(page.locator('#pip_parent article #pip_child')).toBeVisible();
 });
 
-test('a reconnect keeps a popped-out child in its window', async ({ page }) => {
+test('a reconnect keeps a popped-out child in its window', async ({ page, browserName }) => {
     await page.goto('/pip-parent');
     await wsReady(page);
-    await page.locator('#pip_child').getByRole('button', { name: 'Pop out', exact: true }).click();
-    await inPip(page, 'pip_child');
+    await popOut(page, 'pip_child', browserName);
     await typeInWidget(page, 'typed');
 
     // Mark the root the resync's OP_REPLACE will swap out, to wait for it.
@@ -126,8 +157,8 @@ test('a reconnect keeps a popped-out child in its window', async ({ page }) => {
         return root && !root._stale;
     });
 
-    expect(await pipOpen(page)).toBe(true);
-    await expect(page.locator('#pip_child')).toHaveCount(0);
+    expect(await pipOpen(page)).toBe(hasPip(browserName));
+    await expect(page.locator('#pip_child')).toHaveCount(hasPip(browserName) ? 0 : 1);
     expect(await widgetState(page)).toEqual({ value: 'typed', mounts: 1, destroys: 0 });
     // The remounted child keeps ticking in the window.
     const before = await pipText(page, '#pip_child .pip-count');
