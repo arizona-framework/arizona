@@ -1316,6 +1316,79 @@ test.describe('SPA navigation', () => {
         expect(Math.abs(y - 600)).toBeLessThanOrEqual(2);
     });
 
+    test('back restores what was scrolled while the next page was loading', async ({ page }) => {
+        await page.route('**/scroll-about', async (route) => {
+            await new Promise((r) => setTimeout(r, 900));
+            await route.continue();
+        });
+        await page.goto('/scroll-home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await page.evaluate(() => {
+            window.scrollTo(0, 300);
+            window.addEventListener('unload', () => {});
+            setTimeout(() => window.scrollTo(0, 600), 300);
+            location.href = '/scroll-about';
+        });
+        await expect(page.locator('main h1')).toHaveText('Scroll About');
+        await page.waitForSelector('#status:has-text("Connected")');
+
+        await page.goBack();
+        await expect(page.locator('main h1')).toHaveText('Scroll Home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(600);
+    });
+
+    // WebKit has moved history to the destination by the `pagehide` of a Back, so a write
+    // there would wipe what the page returned to had stored.
+    test('back from a full-document page keeps the state of the entry it lands on', async ({
+        page,
+    }) => {
+        await page.goto('/scroll-home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await page.evaluate(() => {
+            history.replaceState({ ...history.state, mine: 'kept' }, '');
+            window.addEventListener('unload', () => {});
+            location.href = '/scroll-about';
+        });
+        await expect(page.locator('main h1')).toHaveText('Scroll About');
+        await page.waitForSelector('#status:has-text("Connected")');
+
+        await page.goBack();
+        await expect(page.locator('main h1')).toHaveText('Scroll Home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        expect(await page.evaluate(() => history.state?.mine)).toBe('kept');
+    });
+
+    // No browser announces a Back to another origin to the page being left. Another port is another origin of the same site; the page
+    // there runs the client too, whose unload is the one that could wipe the entry.
+    test('back from another origin of the site keeps the scroll and state it lands on', async ({
+        page,
+        baseURL,
+    }) => {
+        const other = 'http://localhost:9999';
+        await page.route(`${other}/**`, async (route) => {
+            const url = route.request().url().replace(other, String(baseURL));
+            await route.fulfill({ response: await route.fetch({ url }) });
+        });
+        await page.goto('/scroll-home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await page.evaluate((other) => {
+            history.replaceState({ ...history.state, mine: 'kept' }, '');
+            window.scrollTo(0, 600);
+            window.addEventListener('unload', () => {});
+            location.href = `${other}/scroll-about`;
+        }, other);
+        await expect(page.locator('main h1')).toHaveText('Scroll About');
+        // The client there took over scrolling: its listeners are in place.
+        await page.waitForFunction(() => history.scrollRestoration === 'manual');
+
+        await page.goBack();
+        await expect(page.locator('main h1')).toHaveText('Scroll Home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(600);
+        expect(await page.evaluate(() => history.state?.mine)).toBe('kept');
+    });
+
     test('a navigate degraded to a full load lands at the top, not at the old scroll', async ({
         page,
     }) => {

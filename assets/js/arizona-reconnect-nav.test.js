@@ -1010,6 +1010,72 @@ describe('a navigation and a crash', () => {
         expect(history.state?._azScroll).toBeUndefined();
     });
 
+    // By the `pagehide` of a Back/Forward to another document WebKit has moved history to
+    // the destination: `history.state` reads that entry's, and a write wipes it.
+    describe('pagehide never writes over the entry a Back or Forward lands on', () => {
+        /** @type {EventTarget} */
+        let nav;
+        beforeEach(() => {
+            nav = new EventTarget();
+            vi.stubGlobal('navigation', nav);
+        });
+        afterEach(() => vi.unstubAllGlobals());
+
+        const fire = (type) => window.dispatchEvent(new Event(type));
+        /** The browser announces a navigation, as the Navigation API does. */
+        const announce = (sameDocument = false) =>
+            nav.dispatchEvent(
+                Object.assign(new Event('navigate'), { destination: { sameDocument } }),
+            );
+        const moveHistory = (state = { theirs: 1 }) => history.replaceState(state, '');
+        /** Does `pagehide` write to history? */
+        const writes = () => {
+            const spy = vi.spyOn(history, 'replaceState');
+            fire('pagehide');
+            const n = spy.mock.calls.length;
+            spy.mockRestore();
+            return n > 0;
+        };
+
+        it.each([
+            ['after `beforeunload`', () => fire('beforeunload')],
+            ['announced, with no `beforeunload`', () => announce()],
+        ])('not once history moved, %s', async (_name, leave) => {
+            await connected();
+            leave();
+            moveHistory();
+            expect(writes()).toBe(false);
+            expect(history.state).toEqual({ theirs: 1 });
+            // Each unload is judged alone: a page the bfcache restored starts over.
+            expect(writes()).toBe(true);
+        });
+
+        it('nor over an entry with a scroll of its own, equal to this one', async () => {
+            await connected();
+            fire('beforeunload');
+            moveHistory({ ...history.state });
+            expect(writes()).toBe(false);
+        });
+
+        it.each([
+            ['after `beforeunload`', () => fire('beforeunload')],
+            ['announced, with no `beforeunload`', () => announce()],
+            ['when nothing told of the unload', () => {}],
+        ])('but while the entry is still its own, %s', async (_name, leave) => {
+            await connected();
+            leave();
+            expect(writes()).toBe(true);
+        });
+
+        it('and a same-document navigation is no unload', async () => {
+            await connected();
+            announce(true);
+            moveHistory({ mine: 1 });
+            expect(writes()).toBe(true);
+            expect(history.state).toMatchObject({ mine: 1, _azScroll: {} });
+        });
+    });
+
     it('an unload after a same-page fragment jump still stamps the page on screen', async () => {
         await connected();
         history.pushState(history.state, '', `${location.pathname}${location.search}#section`);

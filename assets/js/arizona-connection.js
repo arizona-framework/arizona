@@ -707,6 +707,16 @@ let _teardown = null;
 let _unloadingToOtherPage = false;
 
 /**
+ * `history.state` as the page began to unload, `undefined` when nothing told (iOS Safari
+ * fires no `beforeunload`, an older one has no Navigation API either). By the `pagehide`
+ * of a Back/Forward to another document WebKit has already moved history there: the state
+ * read is the destination entry's, and a write would wipe it. The same object still there
+ * means the entry is this page's own.
+ * @type {*}
+ */
+let _leavingState;
+
+/**
  * Save the current scroll position onto the current (outgoing) history entry so
  * back/popstate can restore it. When leaving via a patch, also tag the outgoing
  * entry `_azNav: 'patch'` so a later back-navigation to it replays as a patch
@@ -2191,6 +2201,7 @@ export function connect(endpoint, params = {}) {
             'navigate',
             (/** @type {any} */ e) => {
                 _traverseByUser = e.navigationType === 'traverse' && e.userInitiated === true;
+                if (!e.destination?.sameDocument) _leavingState = history.state;
             },
             { signal },
         );
@@ -2205,7 +2216,7 @@ export function connect(endpoint, params = {}) {
 
     // 'manual' also switches off the browser's own restore for a full-document
     // load of an existing entry (a reload, a Back with no bfcache), so restore
-    // the position `pagehide` stamped onto this entry. A new entry carries no
+    // the position its unload stamped onto this entry. A new entry carries no
     // stamp and falls through to the hash (or stays at the top).
     const savedScroll = history.state?._azScroll;
     if (savedScroll) {
@@ -2745,7 +2756,8 @@ export function connect(endpoint, params = {}) {
     // per scroll. Both events: Chromium snapshots a reloading entry's state
     // before `pagehide` runs, so only a `beforeunload` write survives a reload,
     // while `pagehide` is the one that fires on every unload (iOS Safari skips
-    // `beforeunload`). Neither listener kept a page out of Chromium's bfcache
+    // `beforeunload`) and sees the last scroll, but may not always write (see
+    // _leavingState). Neither listener kept a page out of Chromium's bfcache
     // (checked with its own eligibility report); other engines unverified. A
     // throw (Safari's history-write rate limit) only loses the restore, so it
     // is swallowed rather than allowed to abort the `pagehide` teardown.
@@ -2764,7 +2776,14 @@ export function connect(endpoint, params = {}) {
             );
         } catch {}
     };
-    window.addEventListener('beforeunload', stampUnloadScroll, { signal });
+    window.addEventListener(
+        'beforeunload',
+        () => {
+            stampUnloadScroll();
+            _leavingState = history.state;
+        },
+        { signal },
+    );
     window.addEventListener('beforeunload', pageLeft, { signal });
 
     // Back/forward cache: a live WebSocket makes the page ineligible for the
@@ -2776,7 +2795,8 @@ export function connect(endpoint, params = {}) {
     window.addEventListener(
         'pagehide',
         () => {
-            stampUnloadScroll();
+            if (_leavingState === undefined || _leavingState === history.state) stampUnloadScroll();
+            _leavingState = undefined;
             _unloadingToOtherPage = false;
             forgetRefusal();
             pageStayed();
