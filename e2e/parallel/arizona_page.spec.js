@@ -1359,8 +1359,7 @@ test.describe('SPA navigation', () => {
         expect(await page.evaluate(() => history.state?.mine)).toBe('kept');
     });
 
-    // No browser announces a Back to another origin, so the page being left cannot tell
-    // it from a typed URL. Another port is another origin of the same site; the page
+    // No browser announces a Back to another origin to the page being left. Another port is another origin of the same site; the page
     // there runs the client too, whose unload is the one that could wipe the entry.
     test('back from another origin of the site keeps the scroll and state it lands on', async ({
         page,

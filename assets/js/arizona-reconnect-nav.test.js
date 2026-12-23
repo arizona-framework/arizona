@@ -1010,28 +1010,24 @@ describe('a navigation and a crash', () => {
         expect(history.state?._azScroll).toBeUndefined();
     });
 
+    // By the `pagehide` of a Back/Forward to another document WebKit has moved history to
+    // the destination: `history.state` reads that entry's, and a write wipes it.
     describe('pagehide never writes over the entry a Back or Forward lands on', () => {
         /** @type {EventTarget} */
         let nav;
         beforeEach(() => {
             nav = new EventTarget();
             vi.stubGlobal('navigation', nav);
-            vi.useFakeTimers({ toFake: ['performance'] });
         });
-        afterEach(() => {
-            vi.useRealTimers();
-            vi.unstubAllGlobals();
-        });
+        afterEach(() => vi.unstubAllGlobals());
 
-        /** The browser announces a navigation, as the Navigation API does. */
-        const announce = (navigationType, sameDocument = false) =>
-            nav.dispatchEvent(
-                Object.assign(new Event('navigate'), {
-                    navigationType,
-                    destination: { sameDocument },
-                }),
-            );
         const fire = (type) => window.dispatchEvent(new Event(type));
+        /** The browser announces a navigation, as the Navigation API does. */
+        const announce = (sameDocument = false) =>
+            nav.dispatchEvent(
+                Object.assign(new Event('navigate'), { destination: { sameDocument } }),
+            );
+        const moveHistory = (state = { theirs: 1 }) => history.replaceState(state, '');
         /** Does `pagehide` write to history? */
         const writes = () => {
             const spy = vi.spyOn(history, 'replaceState');
@@ -1041,61 +1037,42 @@ describe('a navigation and a crash', () => {
             return n > 0;
         };
 
-        // The orders real browsers fire: a same-origin traversal is announced after
-        // `beforeunload`, a load before it (WebKit's link click after), and a typed URL
-        // or a Back to another origin never.
-        const leave = (events) => {
-            for (const e of events) {
-                if (e === 'beforeunload') fire(e);
-                else if (e === 'a while') vi.advanceTimersByTime(1000);
-                else announce(e);
-            }
-        };
-
         it.each([
-            ['a Back', ['beforeunload', 'traverse']],
-            ['a Back with no `beforeunload`', ['traverse']],
-            ['a Back to another origin, or a typed URL', ['beforeunload']],
-            [
-                'one after a load that left the page',
-                ['push', 'beforeunload', 'a while', 'beforeunload'],
-            ],
-            ['one after a load with no `beforeunload`', ['push', 'a while', 'beforeunload']],
-            ['one after an abandoned Back', ['traverse', 'beforeunload']],
-        ])('not on %s', async (_name, events) => {
+            ['after `beforeunload`', () => fire('beforeunload')],
+            ['announced, with no `beforeunload`', () => announce()],
+        ])('not once history moved, %s', async (_name, leave) => {
             await connected();
-            leave(events);
+            leave();
+            moveHistory();
             expect(writes()).toBe(false);
+            expect(history.state).toEqual({ theirs: 1 });
             // Each unload is judged alone: a page the bfcache restored starts over.
             expect(writes()).toBe(true);
         });
 
-        it.each([
-            ['a load announced before `beforeunload`', ['push', 'beforeunload']],
-            ['one announced after it', ['beforeunload', 'push']],
-            ['a load after an abandoned Back', ['traverse', 'push', 'beforeunload']],
-            ['an unload with no `beforeunload`', []],
-        ])('but on %s', async (_name, events) => {
-            await connected();
-            leave(events);
-            expect(writes()).toBe(true);
-        });
-
-        it('without the Navigation API, only when no `beforeunload` did', async () => {
-            vi.stubGlobal('navigation', undefined);
+        it('nor over an entry with a scroll of its own, equal to this one', async () => {
             await connected();
             fire('beforeunload');
+            moveHistory({ ...history.state });
             expect(writes()).toBe(false);
+        });
+
+        it.each([
+            ['after `beforeunload`', () => fire('beforeunload')],
+            ['announced, with no `beforeunload`', () => announce()],
+            ['when nothing told of the unload', () => {}],
+        ])('but while the entry is still its own, %s', async (_name, leave) => {
+            await connected();
+            leave();
             expect(writes()).toBe(true);
         });
 
-        it('and a same-document navigation decides nothing', async () => {
+        it('and a same-document navigation is no unload', async () => {
             await connected();
-            announce('traverse', true);
+            announce(true);
+            moveHistory({ mine: 1 });
             expect(writes()).toBe(true);
-            announce('traverse');
-            announce('replace', true);
-            expect(writes()).toBe(false);
+            expect(history.state).toMatchObject({ mine: 1, _azScroll: {} });
         });
     });
 

@@ -707,22 +707,14 @@ let _teardown = null;
 let _unloadingToOtherPage = false;
 
 /**
- * Whether `pagehide` may stamp the scroll, which it does for what was scrolled while the
- * next page was slow to answer. Not on a Back/Forward to another document: there WebKit
- * has already moved history to the destination, and a write wipes that entry's state.
- * Only a load the Navigation API announced is known not to be one: a Back to another
- * origin looks like a typed URL, so after a `beforeunload` (which stamped) neither
- * writes. Without a `beforeunload` (iOS Safari) only an announced Back/Forward is held.
+ * `history.state` as the page began to unload, `undefined` when nothing told (iOS Safari
+ * fires no `beforeunload`, an older one has no Navigation API either). By the `pagehide`
+ * of a Back/Forward to another document WebKit has already moved history there: the state
+ * read is the destination entry's, and a write would wipe it. The same object still there
+ * means the entry is this page's own.
+ * @type {*}
  */
-let _pagehideStamps = true;
-
-/**
- * When a load, not a Back/Forward, was last announced (`performance.now()`). It is
- * announced right before its `beforeunload` (WebKit's link click, right after), so an
- * older one was another load's: a download, a 204, one the app cancelled.
- */
-let _loadAnnouncedAt = -Infinity;
-const LOAD_ANNOUNCED_MS = 500;
+let _leavingState;
 
 /**
  * Save the current scroll position onto the current (outgoing) history entry so
@@ -2209,9 +2201,7 @@ export function connect(endpoint, params = {}) {
             'navigate',
             (/** @type {any} */ e) => {
                 _traverseByUser = e.navigationType === 'traverse' && e.userInitiated === true;
-                if (e.destination?.sameDocument) return;
-                _pagehideStamps = e.navigationType !== 'traverse';
-                _loadAnnouncedAt = _pagehideStamps ? performance.now() : -Infinity;
+                if (!e.destination?.sameDocument) _leavingState = history.state;
             },
             { signal },
         );
@@ -2767,7 +2757,7 @@ export function connect(endpoint, params = {}) {
     // before `pagehide` runs, so only a `beforeunload` write survives a reload,
     // while `pagehide` is the one that fires on every unload (iOS Safari skips
     // `beforeunload`) and sees the last scroll, but may not always write (see
-    // _pagehideStamps). Neither listener kept a page out of Chromium's bfcache
+    // _leavingState). Neither listener kept a page out of Chromium's bfcache
     // (checked with its own eligibility report); other engines unverified. A
     // throw (Safari's history-write rate limit) only loses the restore, so it
     // is swallowed rather than allowed to abort the `pagehide` teardown.
@@ -2790,7 +2780,7 @@ export function connect(endpoint, params = {}) {
         'beforeunload',
         () => {
             stampUnloadScroll();
-            _pagehideStamps = performance.now() - _loadAnnouncedAt < LOAD_ANNOUNCED_MS;
+            _leavingState = history.state;
         },
         { signal },
     );
@@ -2805,8 +2795,8 @@ export function connect(endpoint, params = {}) {
     window.addEventListener(
         'pagehide',
         () => {
-            if (_pagehideStamps) stampUnloadScroll();
-            _pagehideStamps = true;
+            if (_leavingState === undefined || _leavingState === history.state) stampUnloadScroll();
+            _leavingState = undefined;
             _unloadingToOtherPage = false;
             forgetRefusal();
             pageStayed();
