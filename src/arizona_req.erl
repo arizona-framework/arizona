@@ -426,9 +426,9 @@ client_scheme(http, Headers) -> forwarded_scheme(Headers).
 Returns the request's ID, which its adapter generated for this request (e.g.
 roadrunner's 16-char hex correlation token).
 
-Arizona puts it in the logger metadata of the process handling the request (as
-`request_id`) and in the text of its crash log line, so every log line of a
-request can be found by it.
+Arizona puts it in the logger metadata of every process serving the request (as
+`request_id`, which a formatter can print) and in the text of the line logging a
+page crash.
 """.
 -spec request_id(request()) -> binary().
 request_id(#{request_id := Id}) -> Id.

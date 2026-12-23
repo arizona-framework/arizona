@@ -119,7 +119,7 @@ new_stores_adapter_method_and_path(Config) when is_list(Config) ->
     ?assertEqual(~"POST", arizona_req:method(Req)),
     ?assertEqual(~"/items", arizona_req:path(Req)).
 
-%% The ID is shown to the client and sent as a WebSocket close reason, so an
+%% The ID must be a token safe unescaped in a log line, a header or a page, so an
 %% adapter's ID outside 1..64 bytes of [A-Za-z0-9_-] fails at once, in its own
 %% tests.
 new_refuses_a_bad_request_id(Config) when is_list(Config) ->
