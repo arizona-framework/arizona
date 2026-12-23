@@ -294,7 +294,8 @@ render_view(Handler, Opts) ->
 -doc """
 `render_view/2` with the page's template passed through `TmplFun` between its
 `render/1` and the walk: the one mount sequence for both. `render_view/2` passes
-`none` (the template as it is); `arizona_utf8:render_view/2` (dev mode) passes a wrap that checks
+`none` (the template as it is); `arizona_utf8:render_view/2` (a listener serving a reload
+route) passes a wrap that checks
 every value the walk evaluates, so the page still mounts once.
 """.
 -spec render_view(Handler, Opts, TmplFun) -> {Backend, iolist()} when
@@ -545,7 +546,7 @@ Formats the render errors: a `?stateful` in a layout, a child or a layout
 of another render target.
 
 Picked up by `erl_error:format_exception/3` via the `error_info`
-annotation, so the dev error page (and crash log) reads a sentence
+annotation, so the crash report (and crash log) reads a sentence
 naming the offending layout and the way out.
 """.
 %% The macro that spells a backend's target, asked of the backend rather than

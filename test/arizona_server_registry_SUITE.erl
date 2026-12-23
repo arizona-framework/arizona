@@ -29,19 +29,19 @@ end_per_testcase(_Case, _Config) ->
     clear().
 
 reload_url_follows_the_running_reload_routes(Config) when is_list(Config) ->
-    ok = arizona_server_registry:listener_up(arizona_fake_server, prod, [{live, ~"/", page, #{}}]),
+    ok = arizona_server_registry:listener_up(arizona_fake_server, plain, [{live, ~"/", page, #{}}]),
     ?assertEqual(undefined, reload_url()),
-    ok = arizona_server_registry:listener_up(arizona_fake_server, dev_a, [{reload, ~"/a", #{}}]),
+    ok = arizona_server_registry:listener_up(arizona_fake_server, reload_a, [{reload, ~"/a", #{}}]),
     ?assertEqual(~"/a", reload_url()),
     %% The listener started last takes the URL.
-    ok = arizona_server_registry:listener_up(arizona_fake_server, dev_b, [{reload, ~"/b", #{}}]),
+    ok = arizona_server_registry:listener_up(arizona_fake_server, reload_b, [{reload, ~"/b", #{}}]),
     ?assertEqual(~"/b", reload_url()),
     %% Stopping it hands the URL back to one still serving a reload route.
-    ok = arizona_server_registry:listener_down(dev_b),
+    ok = arizona_server_registry:listener_down(reload_b),
     ?assertEqual(~"/a", reload_url()),
-    %% Stopping the last dev listener clears it, so the production one never
-    %% serves the dev error page.
-    ok = arizona_server_registry:listener_down(dev_a),
+    %% Stopping the last listener serving a reload route clears it, so the node
+    %% stops locating bad WebSocket frames.
+    ok = arizona_server_registry:listener_down(reload_a),
     ?assertEqual(undefined, reload_url()).
 
 dev_mcp_flag_follows_the_running_dev_mcp_route(Config) when is_list(Config) ->
@@ -53,7 +53,7 @@ dev_mcp_flag_follows_the_running_dev_mcp_route(Config) when is_list(Config) ->
     ?assertEqual(undefined, persistent_term:get(arizona_dev_mcp_route, undefined)).
 
 stopping_an_unknown_listener_changes_nothing(Config) when is_list(Config) ->
-    ok = arizona_server_registry:listener_up(arizona_fake_server, dev_a, [{reload, ~"/a", #{}}]),
+    ok = arizona_server_registry:listener_up(arizona_fake_server, reload_a, [{reload, ~"/a", #{}}]),
     ok = arizona_server_registry:listener_down(never_started),
     ?assertEqual(~"/a", reload_url()).
 
@@ -63,6 +63,6 @@ reload_url() ->
 clear() ->
     [
         ok = arizona_server_registry:listener_down(Name)
-     || Name <- [prod, dev_a, dev_b, mcp_listener, never_started]
+     || Name <- [plain, reload_a, reload_b, mcp_listener, never_started]
     ],
     ok.

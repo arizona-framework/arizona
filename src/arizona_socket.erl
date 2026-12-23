@@ -725,8 +725,9 @@ crash_close(Class, Reason, Stacktrace, Socket) ->
     end.
 
 %% A frame refused for bytes that are not UTF-8 (encode/1) names the value but
-%% not the template line: the frame has left the values behind. In dev mode
-%% arizona_utf8:locate_live/3 renders the live views again to find it; either way
+%% not the template line: the frame has left the values behind. With the reloader
+%% on (a reload route served) arizona_utf8:locate_live/3 renders the live views
+%% again to find it; either way
 %% the log carries the formatted reason, which names the fix.
 log_crash(error, {non_utf8_render, _, _} = Reason0, Stacktrace0, #socket{pid = Pid} = Socket) ->
     {Reason, Stacktrace} = arizona_utf8:locate_live(Reason0, Stacktrace0, Pid),

@@ -206,7 +206,7 @@ get_missing_binding_raises_named_reason(Config) when is_list(Config) ->
     ).
 
 format_error_missing_binding_renders_message(Config) when is_list(Config) ->
-    %% format_error/2 returns the human sentence the dev page surfaces
+    %% format_error/2 returns the human sentence the crash report surfaces
     %% via erl_error:format_exception/3.
     Bindings = #{id => <<"p">>, title => <<"hi">>},
     Stack =

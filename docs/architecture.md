@@ -9,7 +9,7 @@
 | `src/arizona_template.erl`                | Pure helpers -- binding access (`get/2,3`), dep tracking (`track/1`), descriptor constructors (`stateful/2`, `stateless/2,3`), `each/2`, `to_bin/1`, snapshot utilities                   |
 | `src/arizona_eval.erl`                    | Template evaluation -- dynamics to snapshots, stateful/stateless child eval, stream/each eval                                                                                             |
 | `src/arizona_render.erl`                  | Render orchestration (target-aware) -- `render/1,2`, SSR (`render_to_iolist/1,2`, `render_view_to_iolist/2`), `zip/2`, `fingerprint_payload/1`                                            |
-| `src/arizona_utf8.erl`                    | UTF-8 output contract -- `refuse/3` (names an encoder failure `non_utf8_render`), dev-mode `render_view/2` / `locate_live/3`, `format_error/2`                                            |
+| `src/arizona_utf8.erl`                    | UTF-8 output contract -- `refuse/3` (names an encoder failure `non_utf8_render`), the reloader's checked `render_view/2` / `locate_live/3`, `format_error/2`                              |
 | `src/arizona_renderer.erl`                | Render-target backend behaviour -- byte emission + `attr_command/2`; HTML and JSON backends below                                                                                         |
 | `src/arizona_html.erl`                    | HTML render backend -- emits HTML statics/attrs (the `?html` target)                                                                                                                      |
 | `src/arizona_json.erl`                    | JSON render backend -- emits a JSON widget tree (the `?json` target); see docs/json.md                                                                                                    |
@@ -43,9 +43,9 @@
 | `src/arizona_mcp_session.erl`             | Per-session `gen_server` -- holds the handler state, serializes a session's requests, owns the SSE channel and the resumability buffer                                                    |
 | `src/arizona_mcp_session_registry.erl`    | ETS registry mapping `Mcp-Session-Id` to a session pid; sweeps dead pids on lookup                                                                                                        |
 | `src/arizona_mcp_sup.erl`                 | `simple_one_for_one` supervisor owning the session processes (so a session outlives its connection) and the registry table                                                                |
-| `src/arizona_error.erl`                   | Error-reporting helpers -- `did_you_mean/2`, `raise_or_propagate/6` (re-tag a failure at the user's callback), and the crash formatters the dev 500s share (`format_text/3`, ...)         |
-| `src/arizona_error_page.erl`              | The HTML backend's error template (`arizona_html:error_template/1`) -- the crash report in dev, a plain page naming the request ID otherwise                                              |
-| `src/arizona_error_template.erl`          | Core's default error template -- dispatches a page crash to the route's backend `error_template/1`, plain text when none                                                                  |
+| `src/arizona_error.erl`                   | Error-reporting helpers -- `did_you_mean/2`, `raise_or_propagate/6` (re-tag a failure at the user's callback), the crash formatters (`format_text/3`, ...) and the plain-text 500 bodies  |
+| `src/arizona_error_page.erl`              | The HTML backend's crash report (`arizona_html:error_template/1`), reached when a listener names `arizona_error_template`                                                                 |
+| `src/arizona_error_template.erl`          | Core's crash report, named as a listener's `error_template` -- dispatches a page crash to the route's backend `error_template/1`, plain text when none                                    |
 | `src/arizona_log_formatter.erl`           | A `logger` formatter printing the request ID (binary metadata as text, once on core's own crash lines)                                                                                    |
 | `src/arizona_config.erl`                  | App-env reader with env-var resolution -- `get_env/1,2` (drop-in for `application:get_env`) + `resolve/1`; expands `{env, "VAR"}` / `{env, "VAR", Default}` refs, coerced by default type |
 | `src/arizona_app.erl`                     | Application callback -- starts `arizona_sup` and, when the `server` env is set, boots its listener through the `adapter` it names                                                         |
@@ -115,7 +115,7 @@ HTML output and rendering.
   a backendless layout inherits the page's
 - `render_view/3` -- `render_view/2` with the page's template passed through a fun
   between its `render/1` and the walk: the one mount sequence, which
-  `arizona_utf8:render_view/2` (dev mode) uses to check every value
+  `arizona_utf8:render_view/2` (a listener serving a reload route) uses to check every value
 - `resolve_id/1` -- resolves a binary id (passthrough) or a `#{s, d}` template (renders to binary)
 - `zip/2` -- interleave statics and evaluated dynamics into iolist
 - `fingerprint_payload/1` -- convert a snapshot to fingerprint wire format
@@ -134,14 +134,14 @@ happens at the first page render, at connect, or after an event changed a bindin
 whether it sits in a top-level value, an attribute, an `?each` item, a conditional
 branch or a `?stateless` body.
 
-An enclosing dynamic never re-wraps a tag a nested one already attached: the deepest
-location, closest to the failure, wins. The tag is the reason itself, so it reaches
-every consumer unchanged. The dev 500 (`arizona_error:format_text/3`, or the opt-in
-`arizona_error_page`) titles the report with the location and formats the inner reason;
-the socket's crash log (`Live process ~p crashed: ~p`) prints the live process's exit
-reason, tag included. A crash in a `?stateful` child's `mount/1` or `handle_update/3` is
-tagged with the line of the slot that holds the child, as at SSR. A 2-tuple dynamic (no
-`Loc`, built by hand) is evaluated without the catch.
+An enclosing dynamic never re-wraps a tag a nested one already attached: the deepest location,
+closest to the failure, wins. The tag is the reason itself, so it reaches every consumer unchanged.
+The crash report (`arizona_error:format_text/3`, or the HTML `arizona_error_page` that
+`arizona_error_template` answers with) titles the report with the location and formats the inner
+reason; the socket's crash log (`Live process ~p crashed: ~p`) prints the live process's exit
+reason, tag included. A crash in a `?stateful` child's `mount/1` or `handle_update/3` is tagged with
+the line of the slot that holds the child, as at SSR. A 2-tuple dynamic (no `Loc`, built by hand) is
+evaluated without the catch.
 
 The catch is one `try` per located dynamic on the path every slot evaluation already
 takes. It adds no reductions; only a crash pays, for the re-raise.
@@ -200,37 +200,36 @@ The contract is enforced where it costs nothing:
   carries the template line; a socket frame failure is logged with the formatted
   reason and closes 4500 (4501 for the frame delivering the page on screen's own mount; a
   navigate's is answered with the load of its page first).
-- **Dev mode** (on a listener serving a `{reload, Path, _}` route, which
-  `arizona_route:build_opts/2` marks on its live routes as `reload_url`; the same per-listener
-  signal decides a crash's detail). `arizona_http` renders each page through
-  `arizona_utf8:render_view/2` instead of `arizona_render:render_view/2`: the same mount, the same
-  output bytes, but every dynamic is wrapped so its value is checked inside the slot's located `try`
-  -- in the page, nested templates, `?each` items, `?stateless` children, and `?stateful` children,
-  whose handler a stand-in (`arizona_utf8:mount/1`, `render/1`) wraps so the SSR walk still mounts
-  each one once and marks it a view boundary. A bad value raises `{arizona_loc, {Module, Line},
-  {non_utf8_render, Byte, Offset}}`, which reaches the dev error page; the finished document is then
-  checked once (one BIF pass) for what no slot produced, a layout's values. Nothing is rendered
-  twice, so `mount/1` side effects run once, as in production. A refused WebSocket frame is located
-  from the live process's current views (`arizona_utf8:locate_live/3`, via
-  `arizona_live:view_state/1`): each view renders again from the bindings it holds, children skipped
-  and checked from their own, so nothing is mounted, and with the live process's connection state
-  (`?connected`, `?capabilities`/`?capability`, `?reconnected`) copied in for the render, so it
-  takes the branches that produced the frame. That frame locating is node-wide (the
-  `arizona_reload_url` persistent term, set while any listener serves a reload route) and affects
-  only the log. Production pays a map match on the route's options per render and nothing per
-  frame.
+- **The reloader's check** (on a listener serving a `{reload, Path, _}` route, which
+  `arizona_route:build_opts/2` marks on its live routes as `reload_url`). `arizona_http` renders
+  each page through `arizona_utf8:render_view/2` instead of `arizona_render:render_view/2`: the same
+  mount, the same output bytes, but every dynamic is wrapped so its value is checked inside the
+  slot's located `try` -- in the page, nested templates, `?each` items, `?stateless` children, and
+  `?stateful` children, whose handler a stand-in (`arizona_utf8:mount/1`, `render/1`) wraps so the
+  SSR walk still mounts each one once and marks it a view boundary. A bad value raises
+  `{arizona_loc, {Module, Line}, {non_utf8_render, Byte, Offset}}`, which reaches the error
+  template; the finished document is then checked once (one BIF pass) for what no slot produced, a
+  layout's values. Nothing is rendered twice, so `mount/1` side effects run once, as in an unchecked
+  render. A refused WebSocket frame is located from the live process's current views
+  (`arizona_utf8:locate_live/3`, via `arizona_live:view_state/1`): each view renders again from the
+  bindings it holds, children skipped and checked from their own, so nothing is mounted, and with
+  the live process's connection state (`?connected`, `?capabilities`/`?capability`, `?reconnected`)
+  copied in for the render, so it takes the branches that produced the frame. That frame locating is
+  node-wide (the `arizona_reload_url` persistent term, set while any listener serves a reload route)
+  and affects only the log. A listener with no reload route pays a map match on the route's options
+  per render and nothing per frame.
 
 `format_error/2` (`arizona_utf8`) names the byte, its offset, the value's bytes (as
 integers -- `~p` would print a Latin-1 binary as the very text it fails to be) and the
 fix. What `Offset` counts depends on where the bytes were refused:
 
 - **A binary** -- a JSON encoder's refusal (`?json`, an effect command, a socket
-  frame; `arizona_utf8:refuse/3`) and the dev-mode per-value check: the offset into
+  frame; `arizona_utf8:refuse/3`) and the reloader's per-value check: the offset into
   that binary, which the preview shows.
 - **A list** -- `arizona_template:to_bin/1` decoding chardata: the offset into the
   decoded output, i.e. how many UTF-8 bytes the elements before the bad one produced.
   The raising call's argument is the list, so there is no preview.
-- **The finished document** -- the dev-mode check after a page renders (bytes no slot
+- **The finished document** -- the reloader's check after a page renders (bytes no slot
   produced, such as a layout's): the offset into the document; the preview is the 32
   bytes around it.
 
@@ -2618,14 +2617,16 @@ strict CSP that blocks the injected markup's own scripts, the allowed client the
     the document's media type, answered by its render backend's `content_type/0` (HTML for an
     `?html` view, `application/json` for a `?json` one)
   - `{error, 500, ContentType, iodata(), Request}` -- a crash in a middleware or the render, or
-    (on a dev listener) a stashed hot-reload error, logged with `request_id=<Id>` in its text, the
-    request carrying `cache-control: no-store` (replacing a stashed one). The body is the
-    listener's `error_template` (handed the route bindings, `request_id` and the whole crash as
-    `error_info`, in every mode), else `arizona_error_template`, which asks the crashed route's
-    render backend (`-arizona_targets` on its handler) for its `error_template/1` default -- the
-    crash only on a dev listener -- and answers plain text when that backend cannot be told. A
-    template that crashes or returns neither a template nor `{ContentType, Body}` is logged and
-    plain text served (`arizona_error:error_text/2`). `reply/3` turns a crash in its flush (which
+    (on a listener serving a reload route) a stashed hot-reload error, logged with
+    `request_id=<Id>` in its text, the request carrying `cache-control: no-store` (replacing a
+    stashed one). With no listener `error_template` the body is plain text naming the ID
+    (`arizona_error:error_text/1`), never the crash. A named template is handed the route
+    bindings, `request_id` and the whole crash as `error_info`; core's
+    `arizona_error_template` asks the crashed route's render backend (`-arizona_targets` on its
+    handler) for its `error_template/1` report, and answers the plain-text crash report
+    (`arizona_error:crash_text/2`) when that backend cannot be told. A template that crashes or
+    returns neither a template nor `{ContentType, Body}` is logged and the ID-only plain text
+    served. `reply/3` turns a crash in its flush (which
     commits the session) into a 500 with no stashed cookie or header
 
 `arizona_roadrunner_http` consumes this helper and maps the three result shapes into roadrunner's

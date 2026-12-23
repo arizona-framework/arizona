@@ -545,7 +545,7 @@ Returns all items in display order as a list.
 Crashes with `{stream_order_stale_key, K, Order, ItemKeys}` carrying
 `error_info` when the items <-> order invariant is broken (a key in
 `order` is not in `items`). The named reason routes through
-`format_error/2`, so the dev error page renders a sentence instead
+`format_error/2`, so the crash report renders a sentence instead
 of the raw `{badkey, _}`.
 """.
 -spec to_list(Stream) -> [item()] when

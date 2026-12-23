@@ -21,7 +21,7 @@
 -export([cors_plain_options_allow_follows_pattern_overlaps/1]).
 -export([cors_beside_default_origin_check/1]).
 -export([asset_route_answers_get_and_head_only/1]).
--export([stopped_dev_listener_leaves_no_dev_error_page/1]).
+-export([stopped_reload_listener_clears_the_reload_url/1]).
 -export([loop_disconnect_reaches_the_controller_as_arizona_disconnect/1]).
 
 all() ->
@@ -41,7 +41,7 @@ all() ->
         cors_plain_options_allow_follows_pattern_overlaps,
         cors_beside_default_origin_check,
         asset_route_answers_get_and_head_only,
-        stopped_dev_listener_leaves_no_dev_error_page,
+        stopped_reload_listener_clears_the_reload_url,
         loop_disconnect_reaches_the_controller_as_arizona_disconnect
     ].
 
@@ -314,8 +314,8 @@ transforms_apply_over_the_wire(Config) when is_list(Config) ->
     ]).
 
 %% A `?json` route answers GET and HEAD with its JSON document under
-%% `application/json`, an HTML route with `text/html`, and a render crash's
-%% production 500 is plain text.
+%% `application/json`, an HTML route with `text/html`, and a render crash with
+%% no error template configured is plain text.
 page_carries_its_targets_content_type(Config) when is_list(Config) ->
     Port = ?config(port, Config),
     {200, NativeHeaders, NativeBody} = raw_get(Port, ~"/json_page", []),
@@ -328,7 +328,7 @@ page_carries_its_targets_content_type(Config) when is_list(Config) ->
     Req = manual_body_req(~"", arizona_crashable, #{crash_on_mount => true}),
     {{500, CrashHeaders, _}, _} = arizona_roadrunner_http:handle(Req),
     ?assertEqual(
-        {~"content-type", ~"text/html; charset=utf-8"},
+        {~"content-type", ~"text/plain; charset=utf-8"},
         lists:keyfind(~"content-type", 1, CrashHeaders)
     ).
 
@@ -483,24 +483,24 @@ asset_route_answers_get_and_head_only(Config) when is_list(Config) ->
     ).
 
 %% --------------------------------------------------------------------
-%% Dev state
+%% Reloader state
 %% --------------------------------------------------------------------
 
-%% The reload URL is the node's dev signal: while set, a render crash serves the
-%% rich error page (class, reason, stack). A dev listener stopped in the same
-%% node must take it along, or this production listener keeps leaking internals.
-stopped_dev_listener_leaves_no_dev_error_page(Config) when is_list(Config) ->
+%% A listener serving a reload route stopped in the same node takes the node's
+%% reload URL along.
+stopped_reload_listener_clears_the_reload_url(Config) when is_list(Config) ->
     undefined = persistent_term:get(arizona_reload_url, undefined),
-    Dev = arizona_dev_listener_test,
-    {ok, _} = arizona_roadrunner_server:start(Dev, #{
-        routes => [{reload, ~"/dev-reload", #{}}],
+    Listener = arizona_reload_listener_test,
+    {ok, _} = arizona_roadrunner_server:start(Listener, #{
+        routes => [{reload, ~"/listener-reload", #{}}],
         transport_opts => [{port, arizona_test_port:pick()}]
     }),
-    ok = arizona_roadrunner_server:stop(Dev),
-    ?assertEqual(undefined, persistent_term:get(arizona_reload_url, undefined)),
-    {Status, _Headers, Body} = raw_get(?config(port, Config), ~"/crash_page", []),
-    ?assertEqual(500, Status),
-    ?assertEqual(nomatch, binary:match(Body, ~"crash_on_mount")).
+    try
+        ?assertEqual(~"/listener-reload", persistent_term:get(arizona_reload_url, undefined))
+    after
+        ok = arizona_roadrunner_server:stop(Listener)
+    end,
+    ?assertEqual(undefined, persistent_term:get(arizona_reload_url, undefined)).
 
 %% A controller only ever sees the server-neutral disconnect, so it ends a loop
 %% the same way on every adapter.

@@ -457,7 +457,7 @@ mixed_files_only_compile_erl(Config) ->
 
 %% The watcher treats a delete as a relevant event, so the manual-compile
 %% fallback can receive a path that no longer exists. Compiling it would stash
-%% a spurious {epp, enoent} on the dev error page until an unrelated successful
+%% a spurious {epp, enoent} on the crash report until an unrelated successful
 %% wave clears it -- a vanished path is skipped instead.
 deleted_file_skips_compile(Config) ->
     Dir = proplists:get_value(tmp_dir, Config),
@@ -508,7 +508,7 @@ load_failure_stashes_error(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => ErrorInfo#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )

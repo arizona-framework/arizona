@@ -2352,7 +2352,7 @@ error_page_typical_crash(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2374,7 +2374,7 @@ error_page_empty_stacktrace(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2393,7 +2393,7 @@ error_page_undef(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2411,7 +2411,7 @@ error_page_escapes_unsafe_chars(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2434,7 +2434,7 @@ error_page_arizona_loc(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2573,7 +2573,7 @@ error_page_format_reason_unwraps_loc(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2581,7 +2581,7 @@ error_page_format_reason_unwraps_loc(Config) when is_list(Config) ->
     ?assertMatch({match, _}, re:run(Result, <<"bad argument">>)),
     ?assertMatch({match, _}, re:run(Result, <<"handler_mod:10">>)).
 
-%% --- format_error/2 sentence surfaces in the dev page ---
+%% --- format_error/2 sentence surfaces in the crash report ---
 
 error_page_title_is_user_frame_location(Config) when is_list(Config) ->
     %% Title surfaces the user's nearest call site -- the first stack
@@ -2608,7 +2608,7 @@ error_page_title_is_user_frame_location(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2629,7 +2629,7 @@ error_page_format_error_sentence_in_body(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2657,7 +2657,7 @@ error_page_title_falls_back_to_arizona_loc(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => Bindings#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )
@@ -2700,7 +2700,7 @@ error_page_error_summaries(Config) when is_list(Config) ->
                 arizona_error_page:render(#{
                     request_id => ~"r1",
                     error_info => EI#{
-                        dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                        handler => h, backend => arizona_html, reload_url => ~"/r"
                     }
                 })
             )
@@ -2735,7 +2735,7 @@ error_page_compile_error_locations(Config) when is_list(Config) ->
             arizona_error_page:render(#{
                 request_id => ~"r1",
                 error_info => EI#{
-                    dev => true, handler => h, backend => arizona_html, reload_url => ~"/r"
+                    handler => h, backend => arizona_html, reload_url => ~"/r"
                 }
             })
         )

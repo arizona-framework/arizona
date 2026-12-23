@@ -157,7 +157,8 @@ key on any other, and `live/2` a value that is no list of hooks.
 %% `compress` (default `true`) turns the default compression of pages and assets
 %% on or off, `error_template` (unset by default) names the template a live route
 %% renders on a crash, and `reload_url` (set only on a listener serving a
-%% `{reload, Path, _}` route) marks the listener's live routes as dev.
+%% `{reload, Path, _}` route) gives the listener's live routes the reloader's
+%% features.
 -nominal build_opts() :: #{
     compress => boolean(),
     error_template => {module(), atom()},
@@ -277,10 +278,11 @@ transforms(Route, BuildOpts) ->
 -doc """
 What a `live` route renders with: its handler, `bindings`, `on_mount`,
 `on_event`, `layouts`, the pipeline `steps/1`, and from the listener's
-`build_opts/2` its `error_template` when set and its `reload_url` when it is a dev
-listener. An adapter's `c:arizona_req:resolve_route/3` returns these, minus `handler`, as
-the route options. Raises `{bad_on_event, OnEvent}` for an `on_event` that is not
-a list of hooks, each a 2-arity fun or a `{Module, Function}` pair.
+`build_opts/2` its `error_template` when set and its `reload_url` when the
+listener serves a reload route. An adapter's `c:arizona_req:resolve_route/3`
+returns these, minus `handler`, as the route options. Raises `{bad_on_event,
+OnEvent}` for an `on_event` that is not a list of hooks, each a 2-arity fun or a
+`{Module, Function}` pair.
 """.
 -spec live(Route, BuildOpts) -> Live when
     Route :: route(),
@@ -311,9 +313,9 @@ The `build_opts()` a listener compiles its routes with, from its `Routes` and it
 own options: `compress` (default `true`), `error_template` when the options set
 it, and `reload_url` when `Routes` holds a `{reload, Path, _}` route (the last one,
 as the server registry picks it). Every adapter builds them here, so the
-listener option set lives in one place and dev is decided per listener: a
-listener without a reload route renders as production whatever else the node
-runs.
+listener option set lives in one place and the reloader's features are decided
+per listener: a listener without a reload route gets none of them, whatever else
+the node runs.
 """.
 -spec build_opts(Routes, ListenerOpts) -> build_opts() when
     Routes :: [route()],

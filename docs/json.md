@@ -157,11 +157,12 @@ browser, so statics are sent once and never re-sent:
   `mount_and_render` output wrapped as `OP_REPLACE` over the WebSocket. An HTTP
   GET of a `?json` route is still served: the JSON document below, as
   `application/json` (each render backend names its document's media type via
-  `content_type/0`; a render crash's 500 is, with no listener `error_template`, the
-  JSON backend's default: one `Text` node naming the request ID (plus the crash
-  on a dev listener), as `application/json`; a listener `error_template` is
-  listener-wide, so an HTML one answers a `?json` route's crash too unless it
-  branches on `error_info`'s `backend`). The request-free render
+  `content_type/0`; a render crash's 500 is, with no listener `error_template`,
+  plain text naming the request ID; with `arizona_error_template` named, the JSON
+  backend's report, one `Text` node holding the crash and the ID, as
+  `application/json`; any other listener `error_template` is listener-wide, so an
+  HTML one answers a `?json` route's crash too unless it branches on
+  `error_info`'s `backend`). The request-free render
   (`arizona_render:render_to_iolist/1`, `render_view_to_iolist/2`, so
   `arizona_static` and the dev tools) zips the same JSON a client builds from that
   frame: each scalar a JSON string (a whole-value boolean prop a JSON boolean, an

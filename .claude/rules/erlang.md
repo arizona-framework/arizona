@@ -373,9 +373,9 @@ and is converted (and validated) by `to_bin/1`. The usual non-UTF-8 source is a 
 convert external Latin-1 data with `unicode:characters_to_binary(Bin, latin1)`.
 Path bindings and query params are the octets their percent-escapes encode, not
 necessarily UTF-8, so validate a value before rendering it: a non-UTF-8 one fails a
-dev-mode render and any `?json` render (`500`), and any live frame that renders it: a
+render on a listener serving a reload route and any `?json` render (`500`), and any live frame that renders it: a
 reconnect resync (socket closed `4501`), a navigate or patch to its page (answered with the
-load of that page, then socket closed `4500`), or a later diff (socket closed `4500`). Only the HTTP render of a production `?html` page carries
+load of that page, then socket closed `4500`), or a later diff (socket closed `4500`). Only the HTTP render of an `?html` page on any other listener carries
 its raw bytes, so such a page loads and then dies on its first reconnect.
 `unicode:characters_to_binary/1` returns a binary unchanged only when it is UTF-8; apply
 it to each binary, since a `*name` binding is a list of segments (the call would join
@@ -390,9 +390,9 @@ malformed escape (`%G1`) is kept as written.
   is no suppression option: spell intended bytes as integer segments
   (`<<16#89, "PNG">>`) or a sized string (`<<"\351":8>>`), which do not warn.
 - At runtime a refused frame or `?json` value raises/logs `{non_utf8_render, Byte,
-  Offset}` (the JSON encoder already refused it; only the name is new). In dev mode an
-  HTTP page renders with every value checked (same mount, same bytes), so the failure
-  is located at its template line.
+  Offset}` (the JSON encoder already refused it; only the name is new). On a listener
+  serving a reload route an HTTP page renders with every value checked (same mount,
+  same bytes), so the failure is located at its template line.
 
 See "Output is UTF-8" in [docs/architecture.md](../../docs/architecture.md).
 

@@ -16,10 +16,11 @@ one of them on the render path was measured too expensive (see
 - **Failure paths** -- a JSON encoder that refuses a frame or a `?json` value
   already proved the bytes bad; `refuse/3` renames its `{invalid_byte, _}` /
   `unexpected_end` to `{non_utf8_render, Byte, Offset}`, naming the value.
-- **Dev mode** -- when the dev reloader is wired, `arizona_http` renders each
-  page with every value checked (`render_view/2`), so a bad one raises at its
-  template line, and checks the finished document once; `arizona_socket` locates
-  a refused frame (`locate_live/3`) by rendering the live views again from the
+- **The reloader's checks** -- on a listener serving a reload route,
+  `arizona_http` renders each page with every value checked (`render_view/2`),
+  so a bad one raises at its template line, and checks the finished document
+  once; with a reload route served on the node, `arizona_socket` locates a
+  refused frame (`locate_live/3`) by rendering the live views again from the
   bindings they hold. Both check through an internal `wrap/2`.
 """.
 
@@ -84,13 +85,14 @@ refuse_found(none, Reason, ST) ->
     erlang:raise(error, Reason, ST).
 
 -doc """
-The dev-mode render of an HTTP page: `arizona_render:render_view/2` with every
-value checked as it renders, inside its slot's located evaluation, so a value that
-is not UTF-8 raises `{arizona_loc, {Module, Line}, {non_utf8_render, Byte, Offset}}`
-at the template line that produced it -- in the page, a nested template, an `?each`
-item or a `?stateless` or `?stateful` child alike. The page and its children mount
-once, as they do in production. The finished document is then checked once for
-what no slot produced (a layout's values), raising `{non_utf8_render, Byte,
+The checked render of an HTTP page on a listener serving a reload route:
+`arizona_render:render_view/2` with every value checked as it renders, inside
+its slot's located evaluation, so a value that is not UTF-8 raises
+`{arizona_loc, {Module, Line}, {non_utf8_render, Byte, Offset}}` at the template
+line that produced it -- in the page, a nested template, an `?each` item or a
+`?stateless` or `?stateful` child alike. The page and its children mount once,
+as they do in an unchecked render. The finished document is then checked once
+for what no slot produced (a layout's values), raising `{non_utf8_render, Byte,
 Offset}` with the offset in the document. The output is the same bytes
 `render_view/2` returns.
 """.
@@ -106,7 +108,7 @@ render_view(Handler, Opts) ->
     {Backend, Doc}.
 
 -doc """
-Stands in for a `?stateful` child's handler in a dev-mode page (see
+Stands in for a `?stateful` child's handler in a checked page (see
 `render_view/2`): runs the child's own `mount/1` -- once -- and keeps its handler
 in the bindings for `render/1`.
 """.
@@ -119,7 +121,7 @@ mount(#{?CHILD := Handler} = Props0) ->
     {Bindings, Resets} = arizona_stateful:call_mount(Handler, Props),
     %% The SSR walk checks the restricted keys against the handler it called, this
     %% stand-in; checked here against the real one, the error names the child
-    %% exactly as production does, and the walk's own check then passes.
+    %% exactly as an unchecked render does, and the walk's own check then passes.
     ok = arizona_eval:check_restricted_keys(Bindings, Props, Handler),
     {Bindings#{?CHILD => Handler}, Resets}.
 
@@ -135,10 +137,10 @@ render(#{?CHILD := Handler} = Bindings) ->
 -doc """
 Locates a `non_utf8_render` raised for a WebSocket frame. The frame left the
 live process's values behind, so it names the bytes but not the template line.
-In dev mode the views `Pid` holds are rendered again from their current bindings
-with every value checked; the first one that holds the bytes returns
-`{{arizona_loc, {Module, Line}, Reason}, Stacktrace}`. Outside dev mode, or when
-nothing is found, the input pair comes back unchanged.
+With a reload route served on the node, the views `Pid` holds are rendered again
+from their current bindings with every value checked; the first one that holds the
+bytes returns `{{arizona_loc, {Module, Line}, Reason}, Stacktrace}`. With none, or
+when nothing is found, the input pair comes back unchanged.
 """.
 -spec locate_live(Reason, Stacktrace, Pid) -> {Reason1, Stacktrace1} when
     Reason :: term(),
@@ -149,21 +151,21 @@ nothing is found, the input pair comes back unchanged.
 locate_live(Reason, ST, Pid) when is_pid(Pid) ->
     case persistent_term:get(arizona_reload_url, undefined) of
         undefined -> {Reason, ST};
-        _Dev -> with_connection(Pid, fun() -> locate_views(view_state(Pid), Reason, ST) end)
+        _ReloadUrl -> with_connection(Pid, fun() -> locate_views(view_state(Pid), Reason, ST) end)
     end;
 locate_live(Reason, ST, undefined) ->
     {Reason, ST}.
 
 -doc """
 Formats `non_utf8_render`, bare or wrapped in `arizona_loc`. Picked up by
-`erl_error:format_exception/3` through the `error_info` annotation, so the dev
-error page and the crash log name the byte and the fix.
+`erl_error:format_exception/3` through the `error_info` annotation, so the crash
+report and the crash log name the byte and the fix.
 
 `Offset` counts from the start of what was refused: the offending binary (an
-encoder refusal, the dev-mode per-value check -- the preview shows that binary),
+encoder refusal, the reloader's per-value check -- the preview shows that binary),
 the decoded output of a chardata list (`arizona_template:to_bin/1` -- the raising
 call's argument is the list, so there is no preview), or the finished document
-(the dev-mode document check -- the preview is the 32 bytes around it).
+(the reloader's document check -- the preview is the 32 bytes around it).
 """.
 -spec format_error(Reason, Stacktrace) -> ErrorInfo when
     Reason :: term(),

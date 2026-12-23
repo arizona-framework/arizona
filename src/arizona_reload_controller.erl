@@ -5,12 +5,12 @@ so every `arizona_server` adapter that can send a `loop` reply serves it.
 
 The browser connects with `EventSource` and gets a `reload` or `reload_css`
 Server-Sent Event whenever `arizona_reloader` broadcasts one. Pages subscribe
-from their own markup: the HTML backend's error page (`arizona_error_page`,
-which `arizona_error_template` answers an `?html` crash with on a dev listener)
-injects the script that reloads on the first event after a successful recompile
-(the plain-text error served without one cannot). The action joins the
-reloader's pubsub topic and holds the response open as a loop; `handle_info/3`
-writes each broadcast as an event.
+from their own markup: the HTML backend's crash report (`arizona_error_page`,
+which `arizona_error_template` answers an `?html` crash with, when a listener
+names it as its `error_template`) injects the script that reloads on the first
+event after a successful recompile (the plain-text error served without one
+cannot). The action joins the reloader's pubsub topic and holds the response
+open as a loop; `handle_info/3` writes each broadcast as an event.
 """.
 
 %% --------------------------------------------------------------------

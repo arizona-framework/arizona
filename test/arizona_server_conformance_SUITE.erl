@@ -1676,21 +1676,21 @@ linked_crash({linked_crash, Stacktrace}) when is_list(Stacktrace) -> ok.
 mount_crash_is_500(Config) ->
     ?assertMatch({500, _, _}, req(Config, ~"GET", ~"/crash_on_mount", [])).
 
-%% With no error template configured a crash is answered in the route's own
-%% render backend, naming only the request's ID, and is never cached.
+%% With no error template configured a crash, in any target, is plain text
+%% naming only the request's ID, and is never cached.
 crash_names_the_request_id_and_is_not_cached(Config) ->
-    {500, Headers, Body} = req(Config, ~"GET", ~"/crash_on_mount", []),
-    ?assertEqual(~"text/html; charset=utf-8", header(~"content-type", Headers)),
-    ?assertEqual(~"no-store", header(~"cache-control", Headers)),
-    ?assertMatch({match, _}, re:run(Body, ~"Request ID: (<!--[^>]*-->)?[A-Za-z0-9_-]{1,64}")),
-    ?assertEqual(nomatch, binary:match(Body, ~"crash_on_mount")),
-    {500, JsonHeaders, JsonBody} = req(Config, ~"GET", ~"/json_crash", []),
-    ?assertEqual(~"application/json", header(~"content-type", JsonHeaders)),
-    ?assertEqual(~"no-store", header(~"cache-control", JsonHeaders)),
-    #{~"type" := ~"Text", ~"children" := [Text]} = json:decode(JsonBody),
-    ?assertMatch(
-        {match, _}, re:run(Text, ~"^Internal Server Error\nRequest ID: [A-Za-z0-9_-]{1,64}\n$")
-    ).
+    [
+        begin
+            {500, Headers, Body} = req(Config, ~"GET", Path, []),
+            ?assertEqual(~"text/plain; charset=utf-8", header(~"content-type", Headers)),
+            ?assertEqual(~"no-store", header(~"cache-control", Headers)),
+            ?assertMatch(
+                {match, _},
+                re:run(Body, ~"^Internal Server Error\nRequest ID: [A-Za-z0-9_-]{1,64}\n$")
+            )
+        end
+     || Path <- [~"/crash_on_mount", ~"/json_crash"]
+    ].
 
 %% A crash still passes through the route's response transforms, and the
 %% adapter frames the body it was handed.

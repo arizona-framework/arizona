@@ -182,7 +182,7 @@ content_type() -> ~"application/json".
 %% One `Text` node in the wire's own shape, built as JSON directly: a backend is
 %% compiled first and never transformed, so it cannot use `?json` itself.
 error_template(#{request_id := Id, error_info := ErrorInfo}) ->
-    Node = #{~"type" => ~"Text", ~"children" => [arizona_error:error_text(Id, ErrorInfo)]},
+    Node = #{~"type" => ~"Text", ~"children" => [arizona_error:crash_text(Id, ErrorInfo)]},
     {content_type(), json:encode(Node)}.
 
 supports_local() -> false.

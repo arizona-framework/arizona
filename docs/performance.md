@@ -492,7 +492,8 @@ A non-ASCII value stops the ASCII-narrowed scan at its first multibyte character
 pays the BIF from there, so any page in a language other than English pays it on most
 values. Rejected for a check that costs nothing: a compile-time warning for the usual
 source (a bare non-ASCII `<<"...">>` outside a template static), the encoder's own
-refusal renamed after it fails, and in dev mode only, a page render with every value
+refusal renamed after it fails, and only on a listener serving a reload route, a page
+render with every value
 checked plus one pass over the finished document (see "Output is UTF-8" in
 docs/architecture.md).
 
@@ -521,16 +522,15 @@ entirely. Paired `bench-ab`, folded vs SWAR gate: all SSR labels within +-2% exc
 +11% to +24% -- a C call on every value, which the fold pays only for a non-ASCII or
 escaped one.
 
-Checking the whole response once instead of each value, in production: one C pass over
-the finished page or frame, no per-value work, and no template line. `unicode:characters_to_binary/1`
-on the page iodata copies it into a fresh binary: paired against the folded check it
-cost `render_view_small` +151%, `render_view_page` +118%, `render_each_100` +123%,
-`render_view_many_dyn_50` +26%, `http_get_e2e` +18%. Cheaper shapes, measured against
-each fixture's own render: a BIF per binary leaf of the iolist +46% / +42% / +90% / +16%
-(small, page, each_100, many_dyn_50), `iolist_to_binary` then the BIF +77% / +35% / +58%
-/ +9%. That is why the response pass, like the per-value check, runs only in dev
-mode. On the WebSocket the boundary check is free (`json:encode` already validates);
-only the name was missing.
+Checking the whole response once instead of each value, on the unchecked render: one C pass over the
+finished page or frame, no per-value work, and no template line. `unicode:characters_to_binary/1` on
+the page iodata copies it into a fresh binary: paired against the folded check it cost
+`render_view_small` +151%, `render_view_page` +118%, `render_each_100` +123%,
+`render_view_many_dyn_50` +26%, `http_get_e2e` +18%. Cheaper shapes, measured against each fixture's
+own render: a BIF per binary leaf of the iolist +46% / +42% / +90% / +16% (small, page, each_100,
+many_dyn_50), `iolist_to_binary` then the BIF +77% / +35% / +58% / +9%. That is why the response
+pass, like the per-value check, runs only on a listener serving a reload route. On the WebSocket the
+boundary check is free (`json:encode` already validates); only the name was missing.
 
 **A map comprehension over `lists:enumerate/1` for a position map.** Measured
 against the per-key puts it was meant to replace and against a hand-written pair list
