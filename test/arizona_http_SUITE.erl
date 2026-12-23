@@ -545,14 +545,14 @@ render_crash_commits_the_middleware_session(Config) when is_list(Config) ->
     end.
 
 %% The crash line names the request ID in its text (a default formatter prints
-%% no metadata), and the process carries it.
+%% no metadata), flagged so for `arizona_log_formatter`, and the process carries it.
 crash_log_carries_the_request_id(Config) when is_list(Config) ->
     {Events, _} = with_events(fun() -> render_crash(arizona_crashable, crash_opts()) end),
     [#{msg := {Format, Args}, meta := Meta}] = [
         E
      || #{msg := {_, A}} = E <- Events, is_list(A), lists:member(crash_on_mount, A)
     ],
-    ?assertMatch(#{request_id := ~"abc123"}, Meta),
+    ?assertMatch(#{request_id := ~"abc123", request_id_in_text := true}, Meta),
     Text = unicode:characters_to_binary(io_lib:format(Format, Args)),
     ?assertMatch({match, _}, re:run(Text, ~"^request_id=abc123 ")).
 

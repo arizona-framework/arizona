@@ -253,11 +253,12 @@ compile_errors(Opts) ->
 %% arizona catches the crash here, before the adapter's own crash logger would
 %% ever see it, so without this the exception is swallowed and the operator gets
 %% no record of the 500. The ID is in the line's text too, since a default
-%% `logger_formatter` prints no metadata. The 500 is never cached: a cache would
-%% keep serving the crash after the fix, under an ID no log line is about. Its
-%% `cache-control` replaces one a middleware stashed for the page that never
-%% rendered, and rides on the request, so an adapter framing its own reply from
-%% render/3 sends it too.
+%% `logger_formatter` prints no metadata, and the event says so
+%% (`request_id_in_text`) so `arizona_log_formatter` prints it once. The 500 is
+%% never cached: a cache would keep serving the crash after the fix, under an ID
+%% no log line is about. Its `cache-control` replaces one a middleware stashed for
+%% the page that never rendered, and rides on the request, so an adapter framing
+%% its own reply from render/3 sends it too.
 crashed(Class, Reason, Stacktrace, {Handler, Bindings, ArzReq}, Opts) ->
     ok = log_crash(ArzReq, Class, Reason, Stacktrace),
     {ErrorType, ErrorBody} = error_body(
@@ -292,7 +293,8 @@ flushed(Reply, {Handler, ArzReq}, Opts) ->
 log_crash(ArzReq, Class, Reason, Stacktrace) ->
     logger:error(
         "request_id=~ts ~s: ~p~n~p",
-        [arizona_req:request_id(ArzReq), Class, Reason, Stacktrace]
+        [arizona_req:request_id(ArzReq), Class, Reason, Stacktrace],
+        #{request_id_in_text => true}
     ).
 
 %% The page carries the `az-*` names proven for it (`arizona_event_attrs:embed/2`):
@@ -401,5 +403,6 @@ bad_return(Template, Value) ->
 log_template_crash(Id, {Mod, Fun}, Class, Reason, Stacktrace) ->
     logger:error(
         "request_id=~ts the error template ~ts:~ts/1 crashed; serving plain text~n~ts",
-        [Id, Mod, Fun, erl_error:format_exception(Class, Reason, Stacktrace)]
+        [Id, Mod, Fun, erl_error:format_exception(Class, Reason, Stacktrace)],
+        #{request_id_in_text => true}
     ).

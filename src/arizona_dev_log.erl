@@ -96,6 +96,11 @@ usually what you want, since that is where a crash surfaces.
 %% Macros
 %% --------------------------------------------------------------------
 
+-define(FORMAT, #{
+    template => [
+        time, " ", level, ": ", {request_id, ["request_id=", request_id, " "], []}, msg, "\n"
+    ]
+}).
 -define(TABLE, ?MODULE).
 %% Bounded is the point: the cost of capture has to be a constant, not a
 %% function of uptime.
@@ -223,12 +228,14 @@ log(#{level := Level} = LogEvent, _Config) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
-%% `logger_formatter` fills its own defaults from a bare config, and renders
-%% both string and report events -- the latter being the crash reports this
-%% buffer exists to capture. Left multi-line on purpose: a flattened stacktrace
-%% is the part an agent most needs to read.
+%% `logger_formatter` (through `arizona_log_formatter`) renders both string and report
+%% events -- the latter being the crash reports this buffer exists to capture. The
+%% template names `request_id`, so a crash report core does not write (a live
+%% process's, an adapter's) shows the ID the user was shown; `arizona_log_formatter` prints
+%% it as text, and once on core's own lines. Left multi-line on purpose: a
+%% flattened stacktrace is the part an agent most needs to read.
 format(LogEvent) ->
-    case unicode:characters_to_binary(logger_formatter:format(LogEvent, #{})) of
+    case unicode:characters_to_binary(arizona_log_formatter:format(LogEvent, ?FORMAT)) of
         Bin when is_binary(Bin) ->
             Bin;
         %% Degrade rather than raise. A handler that crashes is removed by
