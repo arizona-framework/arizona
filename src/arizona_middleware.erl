@@ -420,6 +420,12 @@ A request header the browser does not safelist is allowed only when listed in
 sends `az-fetch-seq`, so a cross-origin endpoint it reaches lists
 `~"az-fetch-seq"` there; otherwise every preflight fails and the request runs
 its `on_error`.
+
+A response header the browser does not safelist is readable by a cross-origin
+script only when listed in `expose` (default `[]`), sent as
+`Access-Control-Expose-Headers` on the actual response (never the preflight):
+`expose => [~"x-request-id"]` lets a cross-origin `fetch` read the request ID every
+Arizona response carries.
 """.
 -spec cors(Config) -> http_transform() when
     Config :: map().
