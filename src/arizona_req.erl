@@ -46,8 +46,9 @@ Method = arizona_req:method(Req).          %% eager, no thread
 %% This module is the HTTP request API surface: one lazy accessor per request
 %% field plus the response stash (headers, cookies, status, flash). That is a
 %% cohesive set of small accessors, so it legitimately exceeds the god-module
-%% function count.
+%% function count, and `request()`, one key per field, the map key count.
 -elvis([{elvis_style, no_god_modules, disable}]).
+-elvis([{elvis_style, max_map_type_keys, disable}]).
 
 %% --------------------------------------------------------------------
 %% API function exports
@@ -185,6 +186,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
     raw := raw(),
     method := method(),
     path := path(),
+    qs => qs(),
     request_id := binary(),
     bindings => bindings(),
     params => params(),
@@ -269,7 +271,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
     same_site => strict | lax | none
 }.
 
-%% Query string passed to `resolve_route/3` for SPA navigate.
+%% A raw query string, without its `?`; empty when the URL has none.
 -nominal qs() :: binary().
 
 %% --------------------------------------------------------------------
@@ -342,7 +344,8 @@ another's. It is 1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`, a token safe
 unescaped in a log line, a header or a page; any other value raises
 `{bad_request_id, Value}`. Any of
 `bindings | params | cookies | headers | body` may be pre-populated to
-skip their adapter callbacks on first access.
+skip their adapter callbacks on first access. An adapter also gives `qs`, the raw
+query string without its `?`.
 """.
 -spec new(Adapter, Raw, Opts) -> request() when
     Adapter :: adapter(),
@@ -350,6 +353,7 @@ skip their adapter callbacks on first access.
     Opts :: #{
         method := method(),
         path := path(),
+        qs => qs(),
         request_id := binary(),
         bindings => bindings(),
         params => params(),
