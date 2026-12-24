@@ -40,7 +40,7 @@ every adapter's router compiles from them rather than restating them:
 Only a `live` route has events, so only it takes `on_event`: `kind/1` refuses the
 key on any other, and `live/2` a value that is no list of hooks. Only `live` and
 `controller` routes run a pipeline, so `kind/1` refuses a step among the
-`middlewares` of any other.
+`middlewares` of any other, and on a `ws` route a response transform too.
 """.
 
 %% --------------------------------------------------------------------
@@ -183,16 +183,18 @@ route: a route list is plain data a `sys.config` can spell by hand, so a typo
 lands here rather than at a constructor.
 
 Raises `{on_event_not_live, Kind, Path}` for an `on_event` option on a route that
-is not `live`: nothing would run those hooks. Raises `{steps_not_run, Kind, Path,
-Steps}` for steps among the `middlewares` of a route that is neither `live` nor
-`controller`, for the same reason: an access check there would never happen.
+is not `live`: nothing would run those hooks. Raises `{middlewares_not_run, Kind,
+Path, Entries}` for `middlewares` entries the route would never run, for the same
+reason (an access check there would never happen): any entry on a `ws` route, and a
+step on an `asset`, `mcp` or `reload` one. Raises `{bad_middlewares, Path, Value}` for
+`middlewares` that is no list.
 """.
 -spec kind(Route) -> kind() when
     Route :: term().
 kind(Route) ->
     Kind = shape(Route),
     ok = check_on_event_kind(Kind, Route),
-    ok = check_steps_kind(Kind, Route),
+    ok = check_middlewares(Kind, Route),
     Kind.
 
 shape({live, Path, _Handler, _Opts}) when is_binary(Path) ->
@@ -441,12 +443,19 @@ format_error({unknown_http_transform, Unknown}, _ST) ->
             [Unknown]
         )
     };
-format_error({steps_not_run, Kind, Path, Steps}, _ST) ->
+format_error({middlewares_not_run, Kind, Path, Entries}, _ST) ->
     #{
         general => io_lib:format(
-            "the ~s route ~ts runs no middleware steps, so these `middlewares` "
-            "entries would never run: ~0tp. ~s",
-            [Kind, Path, Steps, steps_advice(Kind)]
+            "the ~s route ~ts would never run these `middlewares` entries: ~0tp. ~s",
+            [Kind, Path, Entries, not_run_advice(Kind)]
+        )
+    };
+format_error({bad_middlewares, Path, Middlewares}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the `middlewares` of the route ~ts must be a list, not ~0tp. A single "
+            "middleware goes in a list too.",
+            [Path, Middlewares]
         )
     };
 format_error({bad_on_event, OnEvent}, _ST) ->
@@ -514,34 +523,45 @@ on_event_advice(controller) ->
 on_event_advice(_Kind) ->
     "This route has no events: drop the option.".
 
-%% Only a page and a controller run steps; anywhere else a login gate would be
-%% accepted and never called.
-check_steps_kind(Kind, _Route) when Kind =:= live; Kind =:= controller ->
-    ok;
-check_steps_kind(Kind, Route) ->
+%% A page and a controller run everything their `middlewares` hold, a `ws` route
+%% nothing, the rest only response transforms. An entry that would never run is
+%% refused: a login gate there would be accepted and never called.
+check_middlewares(Kind, Route) ->
     case element(tuple_size(Route), Route) of
         #{middlewares := Middlewares} ->
-            case [M || M <- Middlewares, not is_transform(M)] of
-                [] ->
-                    ok;
-                Steps ->
-                    erlang:error({steps_not_run, Kind, route_path(Kind, Route), Steps}, none, [
-                        {error_info, #{module => ?MODULE}}
-                    ])
+            Path = route_path(Kind, Route),
+            is_proper_list(Middlewares) orelse
+                raise({bad_middlewares, Path, Middlewares}),
+            case not_run(Kind, Middlewares) of
+                [] -> ok;
+                Entries -> raise({middlewares_not_run, Kind, Path, Entries})
             end;
         _Opts ->
             ok
     end.
 
-steps_advice(ws) ->
-    "The WebSocket runs the steps of the live routes it serves: set them there.";
-steps_advice(asset) ->
+not_run(Kind, _Middlewares) when Kind =:= live; Kind =:= controller -> [];
+not_run(ws, Middlewares) -> Middlewares;
+not_run(_Kind, Middlewares) -> [M || M <- Middlewares, not is_transform(M)].
+
+is_proper_list([]) -> true;
+is_proper_list([_ | Rest]) -> is_proper_list(Rest);
+is_proper_list(_Other) -> false.
+
+-spec raise(term()) -> no_return().
+raise(Reason) ->
+    erlang:error(Reason, none, [{error_info, #{module => ?MODULE}}]).
+
+not_run_advice(ws) ->
+    "A ws route runs none; its socket runs the steps of the live routes it serves: "
+    "set them there. To let a page of another origin connect, use csrf_origins.";
+not_run_advice(asset) ->
     "It takes HTTP response transforms ({http_transform, _}) only: serve files that "
     "need a check from a controller route.";
-steps_advice(mcp) ->
+not_run_advice(mcp) ->
     "It takes HTTP response transforms ({http_transform, _}) only: check its requests "
     "with the route's auth option.";
-steps_advice(reload) ->
+not_run_advice(reload) ->
     "It takes HTTP response transforms ({http_transform, _}) only: drop the entries.".
 
 trailing_slash(Path) ->

@@ -2608,7 +2608,7 @@ Admin = #{middlewares => [{my_auth, require_admin}]},
 ```
 
 Only `live` and controller routes run steps; the listener refuses to start with one on any other
-route (`steps_not_run`). Serve files that need a check from a controller, gate the live routes
+route (`middlewares_not_run`). Serve files that need a check from a controller, gate the live routes
 rather than the `ws` route they connect through, and give an `mcp` route its `auth` option (see
 [mcp.md](mcp.md)). A page already open when access is taken away is a separate case: see
 [Ending live pages](#ending-live-pages) and
