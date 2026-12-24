@@ -16,6 +16,7 @@
 -export([transforms_refuse_a_bad_cors_policy/1]).
 -export([live_and_controller_name_what_they_run/1]).
 -export([build_opts_derive_from_the_listener/1]).
+-export([live_names_the_declared_ending/1]).
 -export([malformed_on_event_is_refused/1]).
 -export([on_event_is_refused_on_a_route_that_is_not_live/1]).
 
@@ -34,6 +35,7 @@ all() ->
         transforms_refuse_a_bad_cors_policy,
         live_and_controller_name_what_they_run,
         build_opts_derive_from_the_listener,
+        live_names_the_declared_ending,
         malformed_on_event_is_refused,
         on_event_is_refused_on_a_route_that_is_not_live
     ].
@@ -268,6 +270,7 @@ live_and_controller_name_what_they_run(Config) when is_list(Config) ->
             on_mount => [],
             on_event => [{my_auth, check_event}],
             middlewares => [{arizona_middleware, check_origin}],
+            trailing_slash => never,
             error_template => {my_err, render}
         },
         arizona_route:live(
@@ -287,7 +290,8 @@ live_and_controller_name_what_they_run(Config) when is_list(Config) ->
             bindings => #{},
             on_mount => [],
             on_event => [],
-            middlewares => [{arizona_middleware, check_origin}]
+            middlewares => [{arizona_middleware, check_origin}],
+            trailing_slash => never
         },
         arizona_route:live({live, ~"/", page, #{}}, #{compress => true})
     ),
@@ -301,6 +305,27 @@ live_and_controller_name_what_they_run(Config) when is_list(Config) ->
         arizona_route:controller({post, ~"/c", ctrl, #{action => create, state => #{k => v}}})
     ),
     ?assertEqual("priv", arizona_route:asset_dir({asset, ~"/a", {dir, "priv"}})).
+
+%% Only the path decides: not a key of that name among the route's own options.
+live_names_the_declared_ending(Config) when is_list(Config) ->
+    [
+        ?assertMatch(
+            {Path, #{trailing_slash := Ending}},
+            {Path, arizona_route:live({live, Path, page, #{trailing_slash => ignored}}, #{})}
+        )
+     || {Path, Ending} <:- [
+            {~"/", never},
+            {~"//", never},
+            {~"/docs", never},
+            {~"//docs", never},
+            {~"/docs/", always},
+            {~"/items/:id", never},
+            {~"/items/:id/", always},
+            {~"/w/*rest", as_sent},
+            {~"/w/*rest/", as_sent},
+            {~"/*rest", as_sent}
+        ]
+    ].
 
 malformed_on_event_is_refused(Config) when is_list(Config) ->
     Route = fun(OnEvent) -> {live, ~"/", page, #{on_event => OnEvent}} end,

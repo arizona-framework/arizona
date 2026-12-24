@@ -44,7 +44,8 @@ internal state.
 -export([query_params_keep_a_malformed_escape_raw/1]).
 -export([wildcard_captures_are_percent_decoded/1]).
 -export([empty_segments_and_trailing_slash_are_ignored/1]).
--export([page_load_is_redirected_to_the_standard_path/1]).
+-export([page_load_is_redirected_to_the_declared_path/1]).
+-export([only_a_page_load_is_redirected/1]).
 -export([first_declared_route_wins/1]).
 -export([wildcard_matches_zero_and_many_segments/1]).
 -export([fully_shadowed_route_fails_to_start/1]).
@@ -216,7 +217,8 @@ groups() ->
                 query_params_keep_a_malformed_escape_raw,
                 wildcard_captures_are_percent_decoded,
                 empty_segments_and_trailing_slash_are_ignored,
-                page_load_is_redirected_to_the_standard_path,
+                page_load_is_redirected_to_the_declared_path,
+                only_a_page_load_is_redirected,
                 first_declared_route_wins,
                 wildcard_matches_zero_and_many_segments,
                 fully_shadowed_route_fails_to_start,
@@ -450,6 +452,11 @@ main_routes(AssetDir) ->
         {live, ~"/items/:item_id", arizona_crashable, Extract},
         %% A capture the page does not render: what it holds cannot fail a frame.
         {live, ~"/octets/:raw", arizona_crashable, #{}},
+        {live, ~"/slash/:item_id/", arizona_crashable, Extract},
+        {live, ~"/slash_secured/", arizona_crashable, #{
+            middlewares => [arizona_middleware:security_headers()]
+        }},
+        {live, ~"/tail/*rest", arizona_crashable, #{}},
         {get, ~"/first/me", arizona_state_echo_controller, Echo(~"FIRST_LITERAL")},
         {get, ~"/first/:id", arizona_state_echo_controller, Echo(~"FIRST_PARAM")},
         {get, ~"/wc/*rest", arizona_state_echo_controller, Echo(~"WILDCARD")},
@@ -835,26 +842,49 @@ empty_segments_and_trailing_slash_are_ignored(Config) ->
     ok = arizona_wire_client:ws_close(Sock).
 
 %% The query string goes along byte for byte, which needs the adapter to pass it as
-%% the client sent it (`qs` of `arizona_req:new/3`).
-page_load_is_redirected_to_the_standard_path(Config) ->
+%% the client sent it (`qs` of `arizona_req:new/3`). Each target is followed: it is
+%% the page, with the same bindings.
+page_load_is_redirected_to_the_declared_path(Config) ->
     [
         begin
             {308, Headers, <<>>} = req(Config, Method, Path, []),
-            ?assertEqual({Method, Path, Location}, {Method, Path, header(~"location", Headers)})
+            ?assertEqual({Method, Path, Location}, {Method, Path, header(~"location", Headers)}),
+            ?assertEqual(~"no-cache", header(~"cache-control", Headers)),
+            ?assertMatch({200, _, _}, req(Config, Method, Location, []))
         end
      || Method <- [~"GET", ~"HEAD"],
         {Path, Location} <:- [
-            {~"//items//x/", ~"/items/x"},
+            {~"/items/x/", ~"/items/x"},
+            {~"//items//x", ~"/items/x"},
             {~"/items/x/?b=%2F&a=+&c", ~"/items/x?b=%2F&a=+&c"},
-            {~"//items/%FF", ~"/items/%FF"}
+            {~"/octets/%FF/", ~"/octets/%FF"},
+            {~"/slash/x", ~"/slash/x/"},
+            {~"//slash//x//", ~"/slash/x/"},
+            {~"/slash/x?b=%2F&a=+&c", ~"/slash/x/?b=%2F&a=+&c"},
+            {~"//tail", ~"/tail"},
+            {~"/tail//a/", ~"/tail/a/"}
         ]
     ],
-    {200, _, Body} = req(Config, ~"GET", ~"/items/x", []),
-    ?assertEqual(~"x", rendered(~"Item", Body)),
+    [
+        ?assertMatch({Path, {200, _, _}}, {Path, req(Config, ~"GET", Path, [])})
+     || Path <- [~"/", ~"/items/x", ~"/slash/x/", ~"/tail", ~"/tail/", ~"/tail/a", ~"/tail/a/"]
+    ],
+    {308, ToItem, _} = req(Config, ~"GET", ~"//slash/a%2Fb", []),
+    {200, _, Item} = req(Config, ~"GET", header(~"location", ToItem), []),
+    ?assertEqual(~"a/b", rendered(~"Item", Item)),
     %% A gate does not run for the spelling, only for the page.
     {308, Gated, _} = req(Config, ~"GET", ~"/halt_redirect/", []),
     ?assertEqual(~"/halt_redirect", header(~"location", Gated)),
-    ?assertEqual([], cookies(~"gate", Gated)).
+    ?assertEqual([], cookies(~"gate", Gated)),
+    %% The route's response transforms do apply.
+    {308, Secured, _} = req(Config, ~"GET", ~"/slash_secured", []),
+    ?assertEqual(~"nosniff", header(~"x-content-type-options", Secured)).
+
+%% Another spelling of any other route's path is answered by the route itself.
+only_a_page_load_is_redirected(Config) ->
+    ?assertMatch({200, _, ~"ECHO_GET"}, req(Config, ~"GET", ~"//echo/", [])),
+    ?assertMatch({405, _, _}, req(Config, ~"POST", ~"/items/x/", [])),
+    ?assertMatch({200, _, ~"asset-bytes"}, req(Config, ~"GET", ~"//files//app.txt", [])).
 
 %% `/first/me` is declared before `/first/:id`; both match `/first/me`.
 first_declared_route_wins(Config) ->

@@ -184,11 +184,13 @@ A server whose router already expresses the rules (roadrunner) may compile to it
 
 ### Live pages
 
-A page load on a path with an empty segment or a trailing slash is answered with a `308` to the path
-without them, the query string kept, so a page has one URL. `arizona_http:reply/3` does it from
-`path` and `qs`: match such a path as usual and send what it returns. Only page loads are
-redirected; a navigate, a patch and an upgrade's `_az_path` are served as they are, and so is every
-other route kind.
+A page load on another spelling of its route's path (a repeated slash, or a trailing slash the
+route was not declared with, or the reverse) is answered with a `308` to the declared form, the
+query string kept. `arizona_http:reply/3` does it from `path`, `qs` and the `trailing_slash` of
+`arizona_route:live/2`, which its options must hold: match such a path as usual and send what it
+returns. Only page loads are redirected; a navigate, a patch and an upgrade's `_az_path` are served
+as they are, and so is every other route kind. See "One URL per page" in
+[architecture.md](architecture.md).
 
 `arizona_http:reply(Handler, ArzReq, RouteOpts)` runs the pipeline and the render (or the halt)
 and returns `{Status, Headers, Body, ArzReq1}`. Send the headers as listed, add your framing (a

@@ -2592,7 +2592,7 @@ middleware of the server itself) cannot guard a live page:
   `/admin/settings`. The rule sees a request for `/ws`, or no request at all.
 - **One route answers several paths.** Empty segments and a trailing slash are ignored, so
   `//admin/settings`, `/admin//settings` and `/admin/settings/` are all `/admin/settings`. A page
-  load is redirected to that one, but a navigate frame is not.
+  load is redirected to the declared form, but a navigate frame is not.
 
 The second point holds for controller and asset routes too, which redirect nothing, and for a step
 that compares `arizona_req:path/1`, which is the path as the client sent it. Attach the gate to the
@@ -2650,11 +2650,46 @@ with scripting on), which swallows the real one, so the forged set is the last m
 strict CSP that blocks the injected markup's own scripts, the allowed client then runs its
 `az-*` data as commands. A `?json` page has nowhere to embed and waits for the connect frame.
 
-A page has one URL. The router ignores empty segments and a trailing slash, so `/docs/` and `//docs`
-match the route `/docs`; `reply/3` answers a page load on such a path with a `308` to `/docs`, the
-query string kept as sent, before the route's middlewares run. Relative links on the page therefore
-always resolve against the path without the slash. A proxy in front that adds a trailing slash with
-a redirect of its own would loop with this one: turn it off there.
+**One URL per page.** The router ignores repeated slashes and a trailing slash, so `/docs`,
+`/docs/` and `//docs` all match one route. The form the route is declared with is the page's URL,
+and `reply/3` answers a page load on another one with a `308` to it, the query string kept as sent,
+before the route's middlewares run:
+
+| Declared | `/docs` | `/docs/` | `//docs` |
+| -------- | ------- | -------- | -------- |
+| `/docs` | served | to `/docs` | to `/docs` |
+| `/docs/` | to `/docs/` | served | to `/docs/` |
+| `/docs/*rest` | served | served | to `/docs` |
+
+A `*name` stands for any path, so such a route declares no ending: its pages answer with the slash
+and without, and only repeated slashes redirect. For one URL there, name it in a `<link
+rel="canonical">`.
+
+Only a page load is redirected. Controllers, assets, `mcp` and `reload` routes, navigates and
+patches answer on every spelling, and `render/3` never redirects. The redirect carries
+`cache-control: no-cache`, since a browser that reused it unchecked would loop once the route is
+declared the other way. A path holding a dot segment, a backslash or a control character, which no
+browser sends, is served where it is, because a client would read it differently as a location.
+
+What to watch for:
+
+- **A proxy that wants the other ending loops.** nginx with `location /docs/ { proxy_pass
+  http://app; }` redirects `/docs` to `/docs/`: declare the route `/docs/`. The same goes for a
+  proxy that rewrites the path to add a slash and for a middleware that redirects to add one.
+- **A proxy that doubles the first slash loops on every page.** `proxy_pass
+  http://app/$request_uri;` sends `//docs` for `/docs`. No route can fix it: write
+  `http://app$request_uri`.
+- **A proxy that strips a prefix** (`location /app/ { proxy_pass http://app/; }`) sends the page
+  without it, so a redirect leaves the prefix. A live page does not connect there either: the
+  socket asks for the browser's path, which names no route.
+- **A site that used to redirect to the slash** may have left that `301` in a visitor's browser,
+  which then loops with a route declared without one. Declare it with the slash.
+- **Relative links** resolve against the URL on screen: `intro` is `/docs/intro` on `/docs/` and
+  `/intro` on `/docs`. Write in-app links in the declared form: a navigate serves any spelling and
+  leaves it in the address bar. Reloading such an entry goes through the redirect, which drops its
+  history state.
+- **While a deploy that changes a route's ending rolls out**, a visitor can bounce between old and
+  new nodes until it ends.
 
 - `render/3(Handler, Req, Opts)` -- returns one of (each threads the request back so the
   transport can flush any middleware-stashed response headers/cookies):
@@ -2934,20 +2969,21 @@ navigation's reply effects, the app's own included (a patch's `handle_update/3` 
 path and query the frame carried, compared as the frame carried them rather than as URL text (a link
 to `/x?` asks for `qs: ''`, and the server answers with `/x`), and no fragment of its own (the frame
 carries none). The entry keeps its history state, its URL as the link wrote it and its fragment,
-which the reloaded page scrolls to, and Back and Forward stay right. A load the reply runs inside a
-`transition`, in the transition's update callback after the reply has been applied, still answers
-the navigation: it reloads the entry the same way and is bounded as the reply's own load. A recovery
-load of the address bar's own URL with a fragment (a pending navigation's fallback, the resync of a
-view the page does not hold) cannot go by URL, which would only scroll: an entry the client stamped
-(`_azIdx`/`_azScroll` in its state) reloads with its fragment, an unstamped one loads without it,
-since it may be a form POST's. Any other load (a URL that differs, a fragment of the page on screen
-included, an app's `full` navigate outside a navigation's reply, a `fetch` response's load, which is
-also unbounded) goes by URL, as the browser takes it. Cancelled in a `beforeunload` prompt, the
-navigation is settled: the `4500` reconnects the page on screen, which stays live under the address
-of the page asked for, as after any cancelled full load, and nothing asks again. A navigate queued
-behind a crashing event did not run, so it goes out again once the page on screen is live: two pages
-that crash and navigate to each other on connect loop over the socket under the worker's backoff,
-loading nothing.
+which the reloaded page scrolls to, and Back and Forward stay right; one whose path is not in the form
+its route declares is redirected as it reloads, which drops its state. A load the reply runs inside
+a `transition`, in the transition's update callback after the reply has been applied, still answers
+the navigation: it reloads the entry the same way and is bounded as the reply's own load. A
+recovery load of the address bar's own URL with a fragment (a pending navigation's fallback, the
+resync of a view the page does not hold) cannot go by URL, which would only scroll: an entry the
+client stamped (`_azIdx`/`_azScroll` in its state) reloads with its fragment, an unstamped one
+loads without it, since it may be a form POST's. Any other load (a URL that differs, a fragment of
+the page on screen included, an app's `full` navigate outside a navigation's reply, a `fetch`
+response's load, which is also unbounded) goes by URL, as the browser takes it. Cancelled in a
+`beforeunload` prompt, the navigation is settled: the `4500` reconnects the page on screen, which
+stays live under the address of the page asked for, as after any cancelled full load, and nothing
+asks again. A navigate queued behind a crashing event did not run, so it goes out again once the
+page on screen is live: two pages that crash and navigate to each other on connect loop over the
+socket under the worker's backoff, loading nothing.
 
 Newer wins: the reply to a navigation older than the last one issued runs no navigation it carries
 (a halt redirect, the full load the server answered it with), since replies keep frame order and it

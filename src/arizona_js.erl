@@ -409,7 +409,8 @@ Triggers a SPA navigation to `Path` with options.
   navigate/patch whose path does not resolve to a live view. A full load among a
   navigation's reply effects (the framework's or the app's own) that names the very
   page the navigation asked for, while the address bar still names it, reloads the
-  history entry it pushed instead, keeping its state; any other load goes by URL, a
+  history entry it pushed instead, keeping its state (lost when the path is not in the
+  form its route declares, since the reload is redirected); any other load goes by URL, a
   `fetch/2` response's included (unbounded).
   An `http`/`https` `Path` on another origin is always loaded this way, since
   `pushState` refuses it.

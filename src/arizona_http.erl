@@ -13,6 +13,9 @@ transport's native reply shape.
 
 ## Flow
 
+`reply/3` first redirects a path spelled another way than its route was declared.
+`render/3` never does; it is the rest:
+
 1. Run `arizona_middleware:apply_middlewares/3` with the route's `bindings`.
 2. On `{halt, HaltReq}` -- return `{halt, HaltReq}` unchanged; the
    caller decodes the stashed redirect (`arizona_req:halted_redirect/1`)
@@ -155,20 +158,25 @@ gets `arizona_req:flush/1`'s lines then its `content-type`. Either way the
 session is committed and the header lines are in send order, so the adapter
 only adds its own framing (a `content-length`) and replies.
 
-A page has one URL: a request whose path holds an empty segment or a trailing slash
-(`//docs/`), which the router matches all the same, is answered with a `308` to the
-path without them, its query string kept, before any middleware runs.
+A request whose path has repeated slashes, or ends in a slash when the route was
+declared without one or the reverse, is answered with a `308` to the form without
+them, its query string kept, before any middleware runs. `Opts` must hold the
+`trailing_slash` of `arizona_route:live/2`; a route ending in a `*name` declares no
+ending, so there only repeated slashes redirect.
 """.
 -spec reply(Handler, ArzReq, Opts) -> reply() when
     Handler :: module(),
     ArzReq :: arizona_req:request(),
     Opts :: arizona_live:route_opts().
 reply(Handler, ArzReq, Opts) ->
-    case standard_location(ArzReq) of
+    case standard_location(ArzReq, Opts) of
         standard ->
             serve(Handler, ArzReq, Opts);
         {redirect, Location} ->
-            halted(Handler, arizona_req:redirect(ArzReq, 308, Location), Opts)
+            %% Not reused unchecked: a browser that kept it would loop once the route is
+            %% declared the other way.
+            Fresh = arizona_req:put_resp_header(ArzReq, ~"cache-control", ~"no-cache"),
+            halted(Handler, arizona_req:redirect(Fresh, 308, Location), Opts)
     end.
 
 -doc """
@@ -195,25 +203,55 @@ format_error({error_template_bad_return, {Mod, Fun}, Value}, _Stacktrace) ->
 %% --------------------------------------------------------------------
 
 %% The segments are the router's (`arizona_route_table`), so the target matches the
-%% same route. One a browser would read as another host (`/\host`, a tab before the
-%% second slash) is no redirect: that page is served where it is.
-standard_location(ArzReq) ->
+%% same route.
+standard_location(ArzReq, #{trailing_slash := Ending}) ->
     Path = arizona_req:path(ArzReq),
-    case is_standard(Path) of
+    case is_standard(Path, Ending) of
         true ->
             standard;
         false ->
             Segments = binary:split(Path, ~"/", [global, trim_all]),
-            Location = iolist_to_binary([$/, lists:join($/, Segments)]),
-            case arizona_req:location_kind(Location) of
-                local -> {redirect, with_qs(Location, arizona_req:qs(ArzReq))};
-                _Elsewhere -> standard
+            case is_read_as_sent(Path, Segments) of
+                true ->
+                    {redirect, with_qs(location(Path, Segments, Ending), arizona_req:qs(ArzReq))};
+                false ->
+                    standard
             end
     end.
 
-is_standard(~"/") -> true;
-is_standard(<<>>) -> true;
-is_standard(Path) -> binary:last(Path) =/= $/ andalso binary:match(Path, ~"//") =:= nomatch.
+is_standard(~"/", _Ending) -> true;
+is_standard(<<>>, _Ending) -> true;
+is_standard(Path, Ending) -> ends_as(Path, Ending) andalso binary:match(Path, ~"//") =:= nomatch.
+
+ends_as(_Path, as_sent) -> true;
+ends_as(Path, always) -> binary:last(Path) =:= $/;
+ends_as(Path, never) -> binary:last(Path) =/= $/.
+
+location(_Path, [], _Ending) ->
+    ~"/";
+location(Path, Segments, Ending) ->
+    Slash =
+        case Ending of
+            always -> ~"/";
+            never -> <<>>;
+            as_sent -> [$/ || binary:last(Path) =:= $/]
+        end,
+    iolist_to_binary([[[$/, Segment] || Segment <- Segments], Slash]).
+
+%% Whether a client given these segments as a location asks for them. It resolves a
+%% dot segment, reads a backslash as a slash (`/\host` is another host) and drops tabs
+%% and newlines, so such a path, which no browser sends, is served where it is.
+is_read_as_sent(Path, Segments) ->
+    not lists:any(fun is_dot_segment/1, Segments) andalso
+        <<<<C>> || <<C>> <= Path, C =< 32 orelse C =:= $\\>> =:= <<>>.
+
+%% Bytes, not characters: a path need not be UTF-8.
+is_dot_segment(Segment) -> dots(Segment, 0).
+
+dots(<<>>, Count) -> Count =< 2;
+dots(<<$., Rest/binary>>, Count) -> dots(Rest, Count + 1);
+dots(<<"%2", E, Rest/binary>>, Count) when E =:= $e; E =:= $E -> dots(Rest, Count + 1);
+dots(_Segment, _Count) -> false.
 
 with_qs(Location, <<>>) -> Location;
 with_qs(Location, Qs) -> <<Location/binary, "?", Qs/binary>>.

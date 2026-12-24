@@ -246,6 +246,8 @@ fingerprints already shipped in the initial HTML.
     middlewares => [arizona_middleware:middleware()],
     %% CSRF Origin check is on by default; set false to opt this route out.
     check_origin => boolean(),
+    %% Set by `arizona_route:live/2` from the path; ignored in a route's own options.
+    trailing_slash => arizona_route:trailing_slash(),
     _ => term()
 }.
 
