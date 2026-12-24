@@ -175,6 +175,9 @@ steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
      || {Kind, Route} <:- Routes([Etag, Step])
     ],
     [?assertEqual(Kind, arizona_route:kind(Route)) || {Kind, Route} <:- Routes([Etag])],
+    %% A ws route accepts a transform but never applies it, so its message names none.
+    #{general := WsMsg} = arizona_route:format_error({steps_not_run, ws, ~"/x", [Step]}, []),
+    ?assertEqual(nomatch, binary:match(unicode:characters_to_binary(WsMsg), ~"http_transform")),
     Opts = #{middlewares => [Step]},
     ?assertEqual(live, arizona_route:kind({live, ~"/x", page, Opts})),
     ?assertEqual(controller, arizona_route:kind({get, ~"/x", ctrl, Opts})).
