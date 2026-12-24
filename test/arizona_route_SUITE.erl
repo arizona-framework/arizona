@@ -157,16 +157,20 @@ transforms_refuse_a_bad_cors_policy(Config) when is_list(Config) ->
     ?assertError({invalid_cors_opt, origins, undefined}, arizona_route:transforms(Route(#{}), #{})),
     %% Only a literal sys.config term can be no map at all.
     ?assertError({invalid_cors_opt, config, nope}, arizona_route:transforms(Route(nope), #{})),
+    ?assertNotEqual(nomatch, binary:match(format_raise(Route(nope)), ~"policy is nope, not a map")),
     %% The message names the key, its value and the valid shapes.
-    Message =
-        try arizona_route:transforms(Route(#{origins => 1}), #{}) of
-            Unexpected -> error({no_raise, Unexpected})
-        catch
-            error:Reason:ST ->
-                unicode:characters_to_binary(erl_error:format_exception(error, Reason, ST))
-        end,
+    Message = format_raise(Route(#{origins => 1})),
     ?assertNotEqual(nomatch, binary:match(Message, ~"the cors transform's origins is 1")),
     ?assertNotEqual(nomatch, binary:match(Message, ~"`reflect`")).
+
+%% The formatted message of the error compiling `Route`'s transforms raises.
+format_raise(Route) ->
+    try arizona_route:transforms(Route, #{}) of
+        Unexpected -> error({no_raise, Unexpected})
+    catch
+        error:Reason:ST ->
+            unicode:characters_to_binary(erl_error:format_exception(error, Reason, ST))
+    end.
 
 transforms_put_compression_outermost(Config) when is_list(Config) ->
     Etag = arizona_middleware:etag(),

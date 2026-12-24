@@ -1191,17 +1191,18 @@ cors_405_lists_options(Config) ->
     {405, Headers, _} = req(Config, ~"PUT", ~"/cors_api", []),
     ?assertEqual(~"OPTIONS, POST", header(~"allow", Headers)).
 
-%% `expose` lists the response headers a cross-origin script may read, on the
-%% actual response to an allowed origin only: not to another origin, and not on
-%% the preflight.
-%% An `access-control-expose-headers` the action set is the action's: the transform
-%% does not send its own beside it.
+%% An `access-control-expose-headers` the action set is the action's: the transform,
+%% which did run (the origin is granted), does not send its own beside it.
 cors_keeps_an_action_expose_header(Config) ->
     {200, Headers, ~"own"} = req(Config, ~"POST", ~"/cors_own", [{~"origin", ?TRUSTED}]),
+    ?assertEqual(?TRUSTED, header(~"access-control-allow-origin", Headers)),
     ?assertEqual(
         [~"x-mine"], arizona_wire_client:headers(~"access-control-expose-headers", Headers)
     ).
 
+%% `expose` lists the response headers a cross-origin script may read, on the
+%% actual response to an allowed origin only: not to another origin, and not on
+%% the preflight.
 cors_response_exposes_its_listed_headers(Config) ->
     Exposed = fun(Headers) -> header(~"access-control-expose-headers", Headers) end,
     {_, Allowed, _} = req(Config, ~"POST", ~"/cors_api", [{~"origin", ?TRUSTED}]),

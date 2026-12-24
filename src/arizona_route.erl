@@ -403,6 +403,15 @@ format_error({unknown_route, Route}, [{_M, _F, _Args, _Info} | _]) ->
             [Route]
         )
     };
+format_error({invalid_cors_opt, config, Value}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the cors transform's policy is ~0tp, not a map. A cors policy is a map with "
+            "`origins` (`any`, a list of binaries, or a 1-arity fun) and optionally the "
+            "other keys `arizona_middleware:cors/1` documents.",
+            [Value]
+        )
+    };
 format_error({invalid_cors_opt, Key, Value}, _ST) ->
     #{
         general => io_lib:format(
