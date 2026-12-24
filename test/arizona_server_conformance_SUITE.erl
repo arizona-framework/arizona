@@ -1757,15 +1757,16 @@ every_response_names_its_request_id(Config) ->
     ?assertEqual([Named], Ids(CrashHeaders)).
 
 %% The headers a page's pipeline reads (the Origin check's `X-Forwarded-Proto`, the
-%% etag's `If-None-Match`) are the client's bytes, UTF-8 or not: a value that is not
-%% is no match, never a 500.
+%% etag's `If-None-Match`, compression's `Accept-Encoding`) are the client's bytes,
+%% UTF-8 or not: a value that is not is no match, never a 500, and the tokens beside
+%% it still count.
 non_utf8_request_headers_fail_nothing(Config) ->
-    ?assertMatch(
-        {200, _, _},
-        req(Config, ~"GET", ~"/etag_page", [
-            {~"x-forwarded-proto", <<255>>}, {~"if-none-match", <<255>>}
-        ])
-    ).
+    {200, Headers, _} = req(Config, ~"GET", ~"/etag_page", [
+        {~"x-forwarded-proto", <<255>>},
+        {~"if-none-match", <<255>>},
+        {~"accept-encoding", <<255, ", gzip">>}
+    ]),
+    ?assertEqual(~"gzip", header(~"content-encoding", Headers)).
 
 json_page_is_json(Config) ->
     {200, Headers, Body} = req(Config, ~"GET", ~"/json_page", []),
