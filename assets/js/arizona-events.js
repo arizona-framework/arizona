@@ -338,20 +338,30 @@ export function noteAzAttr(name, cmds = true) {
 const ATTRS_ID = 'arizona-attrs';
 
 /**
- * The names a page embeds for its client before the socket can deliver them
- * (`<script type="application/json" id="arizona-attrs">`, the render target's
- * `embed_attrs/2`, the body's last child, even when empty), or none.
- * @returns {string[]}
+ * The element a page embeds what its client needs before any socket can deliver it
+ * in (`<script type="application/json" id="arizona-attrs">`, the render target's
+ * `embed_attrs/2`, the body's last child, even when empty), if it has one.
+ * @param {Document} doc
+ * @returns {HTMLElement|undefined}
  */
-function embeddedAttrs() {
+export function embedOf(doc) {
     // Not `getElementById`: an id can come from user input, and any earlier element
     // carrying this one would win. Escaped content cannot create a script element,
     // and the server writes its embed last in the document (before the `</body>`
     // ending it, else after it), so the last match is it --
     // unless untrusted markup spliced through `?raw` (trusted markup) forges one
     // and swallows this one in an unclosed comment or raw-text/RCDATA element.
-    const els = document.querySelectorAll(`script[type="application/json"]#${ATTRS_ID}`);
-    const el = els[els.length - 1];
+    const els = doc.querySelectorAll(`script[type="application/json"]#${ATTRS_ID}`);
+    return /** @type {HTMLElement|undefined} */ (els[els.length - 1]);
+}
+
+/**
+ * The `az-*` names `doc` embeds, or none.
+ * @param {Document} doc
+ * @returns {string[]}
+ */
+export function embeddedAttrs(doc) {
+    const el = embedOf(doc);
     if (!el) return [];
     try {
         const names = JSON.parse(el.textContent || '[]');
@@ -381,7 +391,7 @@ export function whenParsed(fn, signal) {
  * @param {AbortSignal} signal
  */
 export function noteEmbeddedAttrs(signal) {
-    whenParsed(() => noteAzAttrs(embeddedAttrs()), signal);
+    whenParsed(() => noteAzAttrs(embeddedAttrs(document)), signal);
 }
 
 /**

@@ -8,8 +8,8 @@
  * view transitions, Picture-in-Picture, `copy_to_clipboard`, `focus`,
  * `dispatch_event`, `on_key`, an HTTP `fetch` -- and `az-hook`s mount. There is no
  * Worker and no WebSocket: a `push_event` has nobody to reach, so it warns and is
- * dropped, and a `navigate`/`patch` loads its URL as a page, as a static site's
- * links do.
+ * dropped, and a `navigate`/`patch` fetches the page's file and swaps its view in,
+ * or loads the page (`arizona-static-nav.js`).
  *
  * Which `az-*` attributes are events is never guessed from the markup (a data
  * value such as `az-select="[1,2,3]"` would otherwise run as a command):
@@ -28,6 +28,7 @@ import {
 } from './arizona-events.js';
 import { destroyAllHooks, mountHooks } from './arizona-hooks.js';
 import { setHost } from './arizona-host.js';
+import { bindNavigation, canSwap, navigate } from './arizona-static-nav.js';
 import { loadPage, warnOnce } from './arizona-util.js';
 
 export { executeJS } from './arizona-commands.js';
@@ -36,18 +37,21 @@ export { mountHooksPublic as mountHooks } from './arizona-events.js';
 export { hooks } from './arizona-hooks.js';
 export { get, set, setAll } from './arizona-locals.js';
 
+let _epoch = 0;
+
 setHost({
     // Nothing to wait for: commands run whenever an event fires.
     ready: () => true,
-    epoch: () => 0,
+    epoch: () => _epoch,
+    // Until the next page's file is here, the one on screen stays.
     swapping: () => false,
     // Never sent, so no reply comes.
     sendEvent: (name) => {
         warnOnce(`[arizona] push_event "${name}" dropped: this page has no server`, name);
         return false;
     },
-    // A navigate/patch loads a page, so no frame answers it.
-    awaitsReply: () => false,
+    // A swap runs under the transition its command is given; a load runs inside it.
+    awaitsReply: canSwap,
     armTransition: () => {},
     // No server writes a control here.
     carry: () => null,
@@ -56,10 +60,11 @@ setHost({
     holds: () => false,
     ctlEvent: () => {},
     keepOrigin: () => (fn) => fn(),
-    navigate: (url, opts) => loadPage(url, opts?.replace),
+    navigate,
     leavePage: loadPage,
-    // No frame puts a page on screen.
-    newPage: () => {},
+    newPage: () => {
+        _epoch++;
+    },
 });
 
 /** @type {(() => void) | null} */
@@ -82,11 +87,13 @@ function start(opts = {}) {
     }
     const controller = new AbortController();
     bindDocumentEvents(document, controller.signal);
-    // A queued keep_alive fetch goes out as the page is left (a navigate here
-    // loads a page), not after a settle that never runs.
+    // A queued keep_alive fetch goes out as the page is left, not after a settle
+    // that never runs.
     window.addEventListener('pagehide', flushKeepAlive, { signal: controller.signal });
     if (opts.attrs) noteAzAttrs(opts.attrs);
     else noteEmbeddedAttrs(controller.signal);
+    // Before the hooks: one may add a style to the head, which no other page has.
+    bindNavigation(controller.signal);
     mountHooks(document);
     applyChoosers(document);
     let stopped = false;
