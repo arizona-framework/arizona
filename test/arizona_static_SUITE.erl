@@ -2,6 +2,7 @@
 -include_lib("stdlib/include/assert.hrl").
 %% Feeds generate/2 a spec whose Opts violates opts() on purpose.
 -dialyzer({nowarn_function, collects_non_map_spec_opts/1}).
+-dialyzer({nowarn_function, collection_collects_non_map_opts/1}).
 %% Hands embed_attrs/2 an improper iolist on purpose, a shape iodata allows.
 -dialyzer({nowarn_function, html_embed_reads_the_end_of_any_iolist/1}).
 
@@ -40,6 +41,19 @@
 -export([document_not_ending_in_body_gets_names_after/1]).
 -export([page_rendering_its_own_body/1]).
 -export([raw_attr_quote_stays_in_the_value/1]).
+-export([collection_writes_a_page_per_file/1]).
+-export([collection_hands_pages_to_every_page/1]).
+-export([collection_bindings_precedence/1]).
+-export([collection_match_selects_files/1]).
+-export([collection_takes_a_module_function_loader/1]).
+-export([collection_collects_load_failures/1]).
+-export([collection_refuses_files_naming_one_page/1]).
+-export([collection_reports_an_unreadable_dir/1]).
+-export([collection_collects_non_map_opts/1]).
+-export([collection_quotes_the_url_path/1]).
+
+%% The `{Module, Function}` loader of a collection.
+-export([load_term/1]).
 
 all() ->
     [{group, generate}].
@@ -78,7 +92,17 @@ groups() ->
             body_from_a_helper_a_component_or_nodiff,
             document_not_ending_in_body_gets_names_after,
             page_rendering_its_own_body,
-            raw_attr_quote_stays_in_the_value
+            raw_attr_quote_stays_in_the_value,
+            collection_writes_a_page_per_file,
+            collection_hands_pages_to_every_page,
+            collection_bindings_precedence,
+            collection_match_selects_files,
+            collection_takes_a_module_function_loader,
+            collection_collects_load_failures,
+            collection_refuses_files_naming_one_page,
+            collection_reports_an_unreadable_dir,
+            collection_collects_non_map_opts,
+            collection_quotes_the_url_path
         ]}
     ].
 
@@ -482,6 +506,176 @@ layout_dropping_or_repeating_the_page(Config) when is_list(Config) ->
         {arizona_doc_tail_layout, ignore}
     ]),
     ?assertEqual(<<"<p>x</p>", Script/binary>>, Ignore).
+
+%% Each file is one page, at the directory its path names; an `index` file is its
+%% directory's own page.
+collection_writes_a_page_per_file(Config) when is_list(Config) ->
+    Src = collection_src(Config, "per_file", [
+        {"index.term", ~"Home"}, {"docs/index.term", ~"Docs"}, {"docs/forms.term", ~"Forms"}
+    ]),
+    Out = subdir(Config, "per_file_out"),
+    {Written, []} = arizona_static:generate(Out, [collection(Src)]),
+    ?assertEqual(
+        [
+            filename:join(Out, ~"docs/forms/index.html"),
+            filename:join(Out, ~"docs/index.html"),
+            filename:join(Out, ~"index.html")
+        ],
+        Written
+    ),
+    ?assertEqual(
+        [{~"/docs/forms/", ~"Forms"}, {~"/docs/", ~"Docs"}, {~"/", ~"Home"}],
+        [{page_path(File), page_title(File)} || File <- Written]
+    ).
+
+%% Every page lists the whole collection, itself included, in file path order.
+collection_hands_pages_to_every_page(Config) when is_list(Config) ->
+    Src = collection_src(Config, "pages", [
+        {"b.term", ~"B"}, {"a.term", ~"A"}, {"c/d.term", ~"D"}
+    ]),
+    {[_, _, _] = Written, []} = arizona_static:generate(subdir(Config, "pages_out"), [
+        collection(Src)
+    ]),
+    Links = [[~"/a/", ~"A"], [~"/b/", ~"B"], [~"/c/d/", ~"D"]],
+    [?assertEqual(Links, page_links(File)) || File <- Written].
+
+%% The spec's bindings reach every page, a file's own override them, and `path`
+%% and `pages` override both.
+collection_bindings_precedence(Config) when is_list(Config) ->
+    Src = collection_src(Config, "precedence", [{"a.term", ~"FromFile"}]),
+    Load = fun(File) -> (load_term(File))#{path => ~"loader", pages => loader} end,
+    {[Out], []} = arizona_static:generate(
+        subdir(Config, "precedence_out"),
+        [
+            {arizona_static_collection_page, #{dir => Src, load => Load}, #{
+                bindings => #{title => ~"FromSpec", site => ~"Shared", path => ~"spec"}
+            }}
+        ],
+        #{layouts => [{arizona_layout, render}]}
+    ),
+    Content = read(Out),
+    ?assertEqual(~"FromFile", page_title(Out)),
+    ?assertEqual(~"/a/", page_path(Out)),
+    ?assertEqual([[~"/a/", ~"FromFile"]], page_links(Out)),
+    ?assertMatch({_, _}, binary:match(Content, ~"data-site=\"Shared\"")),
+    %% `DefaultOpts` reaches a collection's pages too.
+    ?assertMatch({_, _}, binary:match(Content, ~"<!DOCTYPE html>")).
+
+%% `match` selects below `dir`, and the page keeps its path below `dir`.
+collection_match_selects_files(Config) when is_list(Config) ->
+    Src = collection_src(Config, "match", [
+        {"docs/a.term", ~"A"}, {"docs/a.txt", ~"Text"}, {"blog/b.term", ~"B"}
+    ]),
+    Out = subdir(Config, "match_out"),
+    {Handler, Collection} = collection(Src),
+    ?assertEqual(
+        {[filename:join(Out, ~"docs/a/index.html")], []},
+        arizona_static:generate(Out, [{Handler, Collection#{match => "docs/**/*.term"}}])
+    ),
+    ?assertEqual(
+        {[], []},
+        arizona_static:generate(Out, [{Handler, Collection#{match => "*.none"}}])
+    ).
+
+collection_takes_a_module_function_loader(Config) when is_list(Config) ->
+    Src = collection_src(Config, "mf", [{"a.term", ~"A"}]),
+    {[Out], []} = arizona_static:generate(subdir(Config, "mf_out"), [
+        {arizona_static_collection_page, #{
+            dir => unicode:characters_to_binary(Src), load => {?MODULE, load_term}
+        }}
+    ]),
+    ?assertEqual(~"A", page_title(Out)).
+
+%% A file that does not load is one failed page: the others are written, without it
+%% in their `pages`, and the entry names the page and keeps the exception.
+collection_collects_load_failures(Config) when is_list(Config) ->
+    Src = collection_src(Config, "load_failure", [{"good.term", ~"Good"}]),
+    ok = file:write_file(filename:join(Src, "bad.term"), ~"not a term"),
+    Opts = #{bindings => #{site => ~"S"}},
+    {Handler, Collection} = collection(Src),
+    {[Good, Last], [{BadSpec, Failure}]} = arizona_static:generate(
+        subdir(Config, "load_failure_out"),
+        [{Handler, Collection, Opts}, {arizona_static_page, ~"last.html"}]
+    ),
+    ?assertEqual([[~"/good/", ~"Good"]], page_links(Good)),
+    ?assert(filelib:is_regular(Last)),
+    ?assertEqual({Handler, ~"bad/index.html", Opts}, BadSpec),
+    ?assertMatch({error, {badmatch, {error, _}}, [{?MODULE, load_term, 1, _} | _]}, Failure).
+
+%% Neither file wins: which one would depend on the order they are read in.
+collection_refuses_files_naming_one_page(Config) when is_list(Config) ->
+    Src = collection_src(Config, "duplicate", [
+        {"a.term", ~"A"}, {"a/index.term", ~"AIndex"}, {"b.term", ~"B"}
+    ]),
+    Out = subdir(Config, "duplicate_out"),
+    {[B], Failed} = arizona_static:generate(Out, [collection(Src)]),
+    ?assertEqual([[~"/b/", ~"B"]], page_links(B)),
+    ?assertEqual(
+        [
+            {
+                {arizona_static_collection_page, ~"a/index.html", #{}},
+                {error, {duplicate_outfile, ["a.term", "a/index.term"]}}
+            }
+        ],
+        Failed
+    ),
+    ?assertNot(filelib:is_regular(filename:join(Out, "a/index.html"))).
+
+%% A mistyped `dir` would otherwise build a site with the pages silently missing.
+collection_reports_an_unreadable_dir(Config) when is_list(Config) ->
+    Spec = collection(subdir(Config, "no_such_dir")),
+    ?assertEqual(
+        {[], [{Spec, {error, enoent}}]},
+        arizona_static:generate(subdir(Config, "no_dir_out"), [Spec])
+    ).
+
+collection_collects_non_map_opts(Config) when is_list(Config) ->
+    Src = collection_src(Config, "bad_opts", [{"a.term", ~"A"}]),
+    {Handler, Collection} = collection(Src),
+    ?assertMatch(
+        {[], [{{Handler, ~"a/index.html", not_a_map}, {error, {badmap, not_a_map}, [_ | _]}}]},
+        arizona_static:generate(subdir(Config, "bad_opts_out"), [{Handler, Collection, not_a_map}])
+    ).
+
+%% The file keeps its name on disk; only the URL is encoded, segment by segment.
+collection_quotes_the_url_path(Config) when is_list(Config) ->
+    Src = collection_src(Config, "quoted", [{"my docs/c# v1.2.term", ~"C"}]),
+    Out = subdir(Config, "quoted_out"),
+    {[File], []} = arizona_static:generate(Out, [collection(Src)]),
+    ?assertEqual(filename:join(Out, ~"my docs/c# v1.2/index.html"), File),
+    ?assertEqual(~"/my%20docs/c%23%20v1.2/", page_path(File)).
+
+collection(Src) ->
+    {arizona_static_collection_page, #{dir => Src, load => fun load_term/1}}.
+
+load_term(File) ->
+    {ok, [Bindings]} = file:consult(File),
+    Bindings.
+
+collection_src(Config, Name, Files) ->
+    Src = subdir(Config, Name ++ "_src"),
+    [ok = write_term(filename:join(Src, File), Title) || {File, Title} <:- Files],
+    Src.
+
+write_term(File, Title) ->
+    ok = filelib:ensure_dir(File),
+    file:write_file(File, io_lib:format("~p.~n", [#{title => Title}])).
+
+page_path(File) ->
+    capture_one(File, ~"data-path=\"([^\"]*)\"").
+
+page_title(File) ->
+    capture_one(File, ~"<h1>([^<]*)</h1>").
+
+capture_one(File, Regex) ->
+    {match, [Value]} = re:run(read(File), Regex, [{capture, all_but_first, binary}]),
+    Value.
+
+page_links(File) ->
+    {match, Links} = re:run(
+        read(File), ~"<a href=\"([^\"]*)\">([^<]*)</a>", [global, {capture, all_but_first, binary}]
+    ),
+    Links.
 
 generate_in(Config, Name, Handler, Layouts) ->
     Dir = subdir(Config, Name),

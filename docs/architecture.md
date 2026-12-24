@@ -2754,7 +2754,11 @@ process, or WebSocket (built on `arizona_render:render_view_to_iolist/2`).
   failed -- a `mount`/`render` crash, a non-map `Opts`, or a write error; one failure does not
   stop the batch). A spec is `{Handler, Outfile}` or `{Handler, Outfile, Opts}`; `Outfile` is
   joined onto `OutDir` (an absolute `Outfile` bypasses it and `..` segments are honoured: it is the
-  caller's own path, not untrusted input).
+  caller's own path, not untrusted input). In place of `Outfile`, a collection
+  (`#{dir, match, load}`) renders one page per file: `load` turns a file into the page's
+  bindings, `docs/forms.md` is written to `docs/forms/index.html`, and each page also gets
+  its URL `path` and the `pages` of the whole collection. Core reads no file format; that is
+  the loader's.
   `Opts` (and the optional `DefaultOpts`, which each spec's `Opts` override) is the offline subset
   of `t:arizona_live:route_opts/0` (`bindings`/`on_mount`/`layouts`; no `middlewares`, and
   `on_event` is ignored: a generated page sends no event). The client
