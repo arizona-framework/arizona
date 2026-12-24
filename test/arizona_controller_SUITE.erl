@@ -192,7 +192,11 @@ reply_redirect_refuses_unsafe_scheme(Config) when is_list(Config) ->
 dispatch_sends_flushed_lines_ahead_of_the_reply(Config) when is_list(Config) ->
     {{200, Headers, _Body}, _Req} = dispatch(arizona_fetch_push_controller, handle, #{}, []),
     ?assertMatch(
-        [{~"set-cookie", <<"pushed=1; ", _/binary>>}, {~"content-type", ~"application/json"}],
+        [
+            {~"set-cookie", <<"pushed=1; ", _/binary>>},
+            {~"x-request-id", ~"test-request"},
+            {~"content-type", ~"application/json"}
+        ],
         Headers
     ).
 
@@ -210,7 +214,7 @@ dispatch_hands_the_action_state_and_bindings(Config) when is_list(Config) ->
 dispatch_halt_skips_the_action(Config) when is_list(Config) ->
     Gate = fun(R, _B) -> {halt, arizona_req:redirect(R, 303, ~"/login")} end,
     ?assertMatch(
-        {{303, [{~"location", ~"/login"}], <<>>}, _},
+        {{303, [{~"x-request-id", ~"test-request"}, {~"location", ~"/login"}], <<>>}, _},
         dispatch(arizona_fetch_push_controller, handle, #{}, [Gate])
     ).
 
@@ -237,7 +241,9 @@ dispatch_flushes_the_returned_request(Config) when is_list(Config) ->
     Req = arizona_req_test_adapter:new(#{cookies => [{~"az_session", Session}]}),
     Route = route(arizona_logout_controller, handle_dropped, #{}, []),
     {{200, Dropped, _}, _} = arizona_controller:dispatch(Route, Req, arizona_roadrunner_server),
-    ?assertEqual([{~"content-type", ~"application/json"}], Dropped).
+    ?assertEqual(
+        [{~"x-request-id", ~"test-request"}, {~"content-type", ~"application/json"}], Dropped
+    ).
 
 %% A reply no adapter could send is refused before the flush commits anything.
 dispatch_refuses_a_bad_reply_before_committing(Config) when is_list(Config) ->

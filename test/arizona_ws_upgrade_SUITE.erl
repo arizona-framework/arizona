@@ -47,7 +47,8 @@ halt_is_its_halt_reply(Config) when is_list(Config) ->
         {halt, arizona_req:redirect(R1, 303, ~"/login")}
     end,
     ?assertMatch(
-        {reply, 303, [{~"set-cookie", ~"gate=seen"}, {~"location", ~"/login"}], #{}},
+        {reply, 303,
+            [{~"set-cookie", ~"gate=seen"}, {~"x-request-id", _}, {~"location", ~"/login"}], #{}},
         arizona_ws:upgrade(
             [{~"_az_path", ~"/"}], arizona_req_test_adapter, raw(#{middlewares => [Gate]})
         )
@@ -56,7 +57,9 @@ halt_is_its_halt_reply(Config) when is_list(Config) ->
 upgrade_carries_the_flushed_lines(Config) when is_list(Config) ->
     Stash = fun(R, B) -> {cont, arizona_req:put_resp_cookie(R, ~"probe", ~"ws", #{}), B} end,
     ?assertMatch(
-        {upgrade, [{~"set-cookie", ~"probe=ws"}], #{handler := arizona_root_counter}},
+        {upgrade, [{~"set-cookie", ~"probe=ws"}, {~"x-request-id", _}], #{
+            handler := arizona_root_counter
+        }},
         arizona_ws:upgrade(
             [{~"_az_path", ~"/"}], arizona_req_test_adapter, raw(#{middlewares => [Stash]})
         )
@@ -110,7 +113,7 @@ refusal_asked_for_closes_with_its_code(Config) when is_list(Config) ->
     {upgrade, Lines, State} = arizona_ws:upgrade(
         [{~"_az_path", ~"/"} | QS], arizona_req_test_adapter, Raw
     ),
-    ?assertEqual([{~"set-cookie", ~"gate=seen"}], Lines),
+    ?assertMatch([{~"set-cookie", ~"gate=seen"}, {~"x-request-id", _}], Lines),
     ?assertMatch({close, 4502, _, _}, arizona_ws:init(State)),
     {close, _, _, Socket} = arizona_ws:init(State),
     ?assertEqual(undefined, arizona_socket:live_pid(Socket)),

@@ -870,7 +870,11 @@ Ends the request: commits a written session (`commit_session/1`) and returns
 the header lines to add to the response, **in the order they must be sent**:
 one `set-cookie` line per `resp_cookies/1` entry (serialized by
 `arizona_cookie:serialize/3`), then the stashed headers (`put_resp_header/3`),
-each oldest first. Values are binaries.
+each oldest first, then `x-request-id` naming `request_id/1`. Values are binaries.
+
+`x-request-id` is the framework's: it replaces one a middleware or action stashed,
+any case of the name, since the log lines carry this ID and a different value would
+point nowhere.
 
 The order is part of the contract: the stash is newest first, and a browser
 keeps the **last** `Set-Cookie` for a name, so a cookie written twice must
@@ -914,12 +918,14 @@ check_request_id(Id) ->
 bad_request_id(Id) ->
     erlang:error({bad_request_id, Id}, none, [{error_info, #{module => ?MODULE}}]).
 
-flush_lines(Req) ->
+flush_lines(Req0) ->
+    Req = delete_resp_header(Req0, ~"x-request-id"),
     [
         {~"set-cookie", arizona_cookie:serialize(Name, Value, Opts)}
      || {Name, Value, Opts} <- lists:reverse(resp_cookies(Req))
     ] ++
-        [{Name, iolist_to_binary(Value)} || {Name, Value} <- lists:reverse(resp_headers(Req))].
+        [{Name, iolist_to_binary(Value)} || {Name, Value} <- lists:reverse(resp_headers(Req))] ++
+        [{~"x-request-id", request_id(Req)}].
 
 -doc """
 The response to a middleware `{halt, Request}`: its status, and its header

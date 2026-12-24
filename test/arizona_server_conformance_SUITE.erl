@@ -133,6 +133,7 @@ internal state.
 -export([crash_names_the_request_id_and_is_not_cached/1]).
 -export([crash_keeps_security_headers_and_framing/1]).
 -export([request_id_is_server_generated_per_request/1]).
+-export([every_response_names_its_request_id/1]).
 -export([json_page_is_json/1]).
 %% Drain
 -export([drain_runs_handle_drain_then_closes_1001/1]).
@@ -318,6 +319,7 @@ groups() ->
                 crash_names_the_request_id_and_is_not_cached,
                 crash_keeps_security_headers_and_framing,
                 request_id_is_server_generated_per_request,
+                every_response_names_its_request_id,
                 json_page_is_json
             ]},
             %% Its own listener: a drain stops it.
@@ -1736,6 +1738,20 @@ request_id_is_server_generated_per_request(Config) ->
     ?assertEqual(3, length(lists:usort(Ids))),
     [?assertMatch({match, _}, re:run(Id, ~"^[A-Za-z0-9_-]{1,64}$")) || Id <- Ids],
     ?assertNot(lists:member(~"client", Ids)).
+
+%% A page, a controller reply and a crash each carry exactly one `x-request-id`,
+%% the ID the request was served under (the one the page renders, the one the
+%% crash body names), never the client's own.
+every_response_names_its_request_id(Config) ->
+    Ids = fun(Headers) -> arizona_wire_client:headers(~"x-request-id", Headers) end,
+    {200, PageHeaders, PageBody} =
+        req(Config, ~"GET", ~"/request_id", [{~"x-request-id", ~"client"}]),
+    ?assertEqual([rendered(~"Status", PageBody)], Ids(PageHeaders)),
+    {200, EchoHeaders, _} = req(Config, ~"GET", ~"/echo", []),
+    ?assertMatch([<<_/binary>>], Ids(EchoHeaders)),
+    {500, CrashHeaders, CrashBody} = req(Config, ~"GET", ~"/crash_on_mount", []),
+    {match, [Named]} = re:run(CrashBody, ~"Request ID: ([A-Za-z0-9_-]+)", [{capture, [1], binary}]),
+    ?assertEqual([Named], Ids(CrashHeaders)).
 
 json_page_is_json(Config) ->
     {200, Headers, Body} = req(Config, ~"GET", ~"/json_page", []),

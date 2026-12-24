@@ -23,7 +23,10 @@ Outbound text frames are JSON maps with keys `~"o"` (ops), `~"e"`
 (effects), and/or `~"a"` (newly proven `az-*` attribute names -- the connect
 frame carries the compile-time walk of the route's handler and layouts, any
 later frame only the per-socket delta; see `arizona_event_attrs`). `~"o"` and
-`~"e"` are arrays produced by `arizona_diff` and `arizona_js` respectively.
+`~"e"` are arrays produced by `arizona_diff` and `arizona_js` respectively. The
+connect frame, the first one every socket gets, also carries `~"i"`: the upgrade
+request's ID (`arizona_req:request_id/1`), which every log line of the session
+names, so the page can name it on any close.
 
 A frame that changes nothing gets no reply. A client that must know when one
 was handled appends an integer reply ref, 0 to 2^53-1 (what a JavaScript number
@@ -140,6 +143,8 @@ shows.
 %% walk on the connect frame, per-socket deltas after (see arizona_event_attrs).
 -define(AZ_ATTRS, ~"a").
 -define(EFFECTS, ~"e").
+%% The upgrade request's ID, on the connect frame only (`~"r"` is the reply ref).
+-define(REQUEST_ID, ~"i").
 %% The largest reply ref: the largest integer a JavaScript number holds exactly
 %% (`Number.MAX_SAFE_INTEGER`), so a ref round-trips through any client unchanged.
 -define(MAX_REF, 16#1FFFFFFFFFFFFF).
@@ -341,7 +346,7 @@ Ends a connection whose page the route refused: closes `4502`, starting nothing.
 -spec refuse(Req) -> result() when
     Req :: az:request().
 refuse(Req) ->
-    {close, ?CLOSE_REFUSED, ~"refused", #socket{req = Req}}.
+    {close, ?CLOSE_REFUSED, arizona_req:request_id(Req), #socket{req = Req}}.
 
 %% The three connect shapes, by reconnect and the client's fingerprint-follow
 %% promise.
@@ -360,22 +365,24 @@ refuse(Req) ->
 init_view(true, true, Handler, Pid, #socket{layouts = Layouts} = Socket0) ->
     TRef = erlang:send_after(?RESYNC_TIMEOUT_MS, self(), arizona_resync_timeout),
     {Attrs, Socket} = az_connect(az_roots(Handler, Layouts), {[], []}, Socket0),
-    {reply, encode(#{?AZ_ATTRS => Attrs}), Socket#socket{
+    {reply, encode(#{?AZ_ATTRS => Attrs, ?REQUEST_ID => request_id(Socket)}), Socket#socket{
         pid = Pid, pending_resync = TRef
     }};
 init_view(true, false, Handler, Pid, #socket{layouts = Layouts} = Socket0) ->
     {ok, ViewId, PageHTML, Observed} = arizona_live:mount_and_render(Pid),
     Ops = replace_ops(ViewId, PageHTML),
     {Attrs, Socket} = az_connect(az_roots(Handler, Layouts), Observed, Socket0),
-    {reply, encode(#{?OPS => Ops, ?AZ_ATTRS => Attrs}), Socket#socket{
-        pid = Pid, view_id = ViewId
-    }};
+    {reply, encode(#{?OPS => Ops, ?AZ_ATTRS => Attrs, ?REQUEST_ID => request_id(Socket)}),
+        Socket#socket{pid = Pid, view_id = ViewId}};
 init_view(false, _FpsFollow, Handler, Pid, #socket{layouts = Layouts} = Socket0) ->
     {ok, ViewId, Observed} = arizona_live:mount(Pid),
     {Attrs, Socket} = az_connect(az_roots(Handler, Layouts), Observed, Socket0),
-    {reply, encode(#{?AZ_ATTRS => Attrs}), Socket#socket{
+    {reply, encode(#{?AZ_ATTRS => Attrs, ?REQUEST_ID => request_id(Socket)}), Socket#socket{
         pid = Pid, view_id = ViewId
     }}.
+
+request_id(#socket{req = Req}) ->
+    arizona_req:request_id(Req).
 
 -doc """
 Handles an inbound text frame.
@@ -1494,7 +1501,25 @@ encode(Frame) ->
 %% Clause order carries a trap: map patterns are SUBSET matches, so the
 %% widest key set must match first -- an `o`+`e`+`a` frame reaching the
 %% `o`+`a` clause would re-encode without `e`, silently dropping the
-%% effects on exactly the frames that carry a delta.
+%% effects on exactly the frames that carry a delta. The two connect shapes
+%% (`i` with `a`, with or without `o`) come first for the same reason: they
+%% would match the `o`+`a` / `a` clauses and lose the ID.
+encode_frame(#{?OPS := Ops, ?AZ_ATTRS := Attrs, ?REQUEST_ID := Id} = Frame) when
+    map_size(Frame) =:= 3
+->
+    [
+        <<"{\"o\":">>,
+        encode_ops(Ops),
+        <<",\"a\":">>,
+        json:encode(Attrs),
+        <<",\"i\":">>,
+        json:encode(Id),
+        $}
+    ];
+encode_frame(#{?AZ_ATTRS := Attrs, ?REQUEST_ID := Id} = Frame) when map_size(Frame) =:= 2 ->
+    [<<"{\"a\":">>, json:encode(Attrs), <<",\"i\":">>, json:encode(Id), $}];
+encode_frame(#{?REQUEST_ID := _} = Frame) ->
+    json:encode(Frame);
 encode_frame(#{?OPS := Ops, ?EFFECTS := Effects, ?AZ_ATTRS := Attrs}) ->
     [
         <<"{\"o\":">>,

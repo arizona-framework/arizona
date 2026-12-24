@@ -135,9 +135,12 @@ export class NativeClient {
         this.views = new Map();
         this.root = null; // raw root node
         // `ondisconnect({code, requestId})`, if set: the socket closed (not by
-        // `close()`); `requestId` is a server crash's (4500/4501 close reason), the
-        // ID its log line names, else null -- the web client's `arizona:disconnected`.
+        // `close()`); `requestId` is the closed socket's upgrade request ID -- a
+        // crash's (4500/4501) or a refusal's (4502) close reason, else the ID its
+        // connect frame named (`i`), null when none arrived -- the ID every log line
+        // of the session names, as the web client's `arizona:disconnected` gives it.
         this.ondisconnect = null;
+        this._requestId = null;
         this.viewId = null;
         this._waiters = [];
         this._closing = false;
@@ -207,6 +210,7 @@ export class NativeClient {
         this._dials++;
         this._dialCapped = this._nextCapped;
         this.ws = new WebSocket(this.wsUrl);
+        this._requestId = null;
         this.ws.onopen = () => {
             this._live = true;
             this._mountProof = true;
@@ -231,6 +235,7 @@ export class NativeClient {
                 console.warn('[arizona] unparseable frame; skipping', err);
                 return;
             }
+            if (typeof msg.i === 'string' && msg.i !== '') this._requestId = msg.i;
             // An OP_REPLACE is a mount: the reconnect's first render, or a
             // navigate's new view.
             const mounted = msg.o?.some((op) => op[0] === OP_REPLACE) ?? false;
@@ -290,12 +295,12 @@ export class NativeClient {
             if (last) this._pendingNav = { ...last, dials: this._dials, lost: true };
             this._failReplies(new Error(`socket closed (${e.code}) before the reply`));
             if (!this._closing && typeof this.ondisconnect === 'function') {
-                const crash = e.code === 4500 || e.code === 4501;
+                const named = e.code === 4500 || e.code === 4501 || e.code === 4502;
                 // A throwing callback must not skip the reconnect below.
                 try {
                     this.ondisconnect({
                         code: e.code,
-                        requestId: crash && e.reason ? e.reason : null,
+                        requestId: named && e.reason ? e.reason : this._requestId,
                     });
                 } catch (err) {
                     console.error('ondisconnect threw', err);

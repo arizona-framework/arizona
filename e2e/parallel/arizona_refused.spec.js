@@ -129,10 +129,24 @@ test('a page whose login ended while its socket was down shows the login page', 
     expect(await page.evaluate(() => history.length)).toBe(entries);
     // What the page was told, in time to save its state.
     const heard = await page.evaluate(() => sessionStorage.heard.trim().split('\n'));
-    expect(heard.map((d) => JSON.parse(d))).toEqual([
-        { code: 1006, reloadInMs: null, willReconnect: true, requestId: null },
-        { code: 4502, reloadInMs: 0, willReconnect: true, requestId: null },
+    // Each names its own request: the dropped socket's from its connect frame, the
+    // refused upgrade's from its close reason.
+    const told = heard.map((d) => JSON.parse(d));
+    expect(told).toEqual([
+        {
+            code: 1006,
+            reloadInMs: null,
+            willReconnect: true,
+            requestId: expect.stringMatching(/^[0-9a-f]{16}$/),
+        },
+        {
+            code: 4502,
+            reloadInMs: 0,
+            willReconnect: true,
+            requestId: expect.stringMatching(/^[0-9a-f]{16}$/),
+        },
     ]);
+    expect(told[0].requestId).not.toBe(told[1].requestId);
 });
 
 test('a save in flight, and the one queued behind it, reach the server before the page leaves', async ({

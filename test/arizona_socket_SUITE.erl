@@ -11,6 +11,8 @@
 
 -export([event_crash_closes_with_the_request_id/1]).
 -export([mount_failure_closes_with_the_request_id/1]).
+-export([connect_frames_carry_the_request_id/1]).
+-export([refusal_closes_with_the_request_id/1]).
 -export([all/0]).
 -export([push_racing_navigate_ships_first/1]).
 -export([push_racing_same_id_navigate_ships_first/1]).
@@ -124,6 +126,8 @@ all() ->
     [
         event_crash_closes_with_the_request_id,
         mount_failure_closes_with_the_request_id,
+        connect_frames_carry_the_request_id,
+        refusal_closes_with_the_request_id,
         push_racing_navigate_ships_first,
         push_racing_same_id_navigate_ships_first,
         push_racing_navigate_drops_old_effects,
@@ -2789,6 +2793,28 @@ failed_nav(Frame, Socket) ->
 %% A crash after the mount closes 4500 with the upgrade request's ID as its whole
 %% reason, the ID its log line names in text (flagged for arizona_log_formatter),
 %% and the session's process carries the ID in its logger metadata.
+%% Every connect frame -- a first connect, a reconnect, a deferred resync -- carries
+%% the upgrade request's ID (`i`) beside what it already held, so the page can name
+%% the socket on any close.
+connect_frames_carry_the_request_id(Config) when is_list(Config) ->
+    Req = arizona_req_test_adapter:new(#{request_id => ~"rid-1"}),
+    Frames = [
+        Frame
+     || Opts <- [#{}, #{reconnect => true}, #{reconnect => true, fps_follow => true}],
+        {reply, Frame, _Socket} <- [arizona_socket:init(arizona_root_counter, #{}, Req, Opts)]
+    ],
+    [First, Reconnect, Deferred] = [decode(F) || F <- Frames],
+    ?assertMatch(#{~"a" := [], ~"i" := ~"rid-1"}, First),
+    ?assertNot(is_map_key(~"o", First)),
+    ?assertMatch(#{~"o" := [_ | _], ~"a" := [], ~"i" := ~"rid-1"}, Reconnect),
+    ?assertMatch(#{~"a" := [], ~"i" := ~"rid-1"}, Deferred),
+    ?assertNot(is_map_key(~"o", Deferred)).
+
+%% A refused upgrade sends no frame, so its close reason names the request.
+refusal_closes_with_the_request_id(Config) when is_list(Config) ->
+    Req = arizona_req_test_adapter:new(#{request_id => ~"rid-2"}),
+    ?assertMatch({close, 4502, ~"rid-2", _}, arizona_socket:refuse(Req)).
+
 event_crash_closes_with_the_request_id(Config) when is_list(Config) ->
     Req = arizona_req_test_adapter:new(#{request_id => ~"abc123"}),
     {Events, {_Frames, Close}} = with_error_events(fun() ->
