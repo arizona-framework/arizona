@@ -152,7 +152,19 @@ transforms_refuse_a_bad_cors_policy(Config) when is_list(Config) ->
             {max_age, #{max_age => -1}}
         ]
     ],
-    ?assertError({invalid_cors_opt, origins, undefined}, arizona_route:transforms(Route(#{}), #{})).
+    ?assertError({invalid_cors_opt, origins, undefined}, arizona_route:transforms(Route(#{}), #{})),
+    %% Only a literal sys.config term can be no map at all.
+    ?assertError({invalid_cors_opt, config, nope}, arizona_route:transforms(Route(nope), #{})),
+    %% The message names the key, its value and the valid shapes.
+    Message =
+        try arizona_route:transforms(Route(#{origins => 1}), #{}) of
+            Unexpected -> error({no_raise, Unexpected})
+        catch
+            error:Reason:ST ->
+                unicode:characters_to_binary(erl_error:format_exception(error, Reason, ST))
+        end,
+    ?assertNotEqual(nomatch, binary:match(Message, ~"the cors transform's origins is 1")),
+    ?assertNotEqual(nomatch, binary:match(Message, ~"`reflect`")).
 
 transforms_put_compression_outermost(Config) when is_list(Config) ->
     Etag = arizona_middleware:etag(),
