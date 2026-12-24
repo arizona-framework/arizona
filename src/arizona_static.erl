@@ -252,7 +252,7 @@ and parent directories are created as needed. A `t:collection/0` in place of
     Written :: [file:filename_all()],
     Failed :: [{spec(), failure()}].
 generate(OutDir, Specs, DefaultOpts) when is_list(Specs), is_map(DefaultOpts) ->
-    {Written, Failed} = lists:foldl(
+    {Written, Failed, _Places} = lists:foldl(
         fun(Spec, Acc) ->
             lists:foldl(
                 fun(Page, PageAcc) -> generate_page(OutDir, Page, PageAcc) end,
@@ -260,7 +260,7 @@ generate(OutDir, Specs, DefaultOpts) when is_list(Specs), is_map(DefaultOpts) ->
                 spec_pages(DefaultOpts, Spec)
             )
         end,
-        {[], []},
+        {[], [], #{}},
         Specs
     ),
     {lists:reverse(Written), lists:reverse(Failed)}.
@@ -299,7 +299,7 @@ collection_pages(DefaultOpts, Spec, Handler, Collection, Opts) ->
 %% The files' paths relative to the directory, sorted: a wildcard's own order is per
 %% directory level.
 collection_files(Source, Match0) ->
-    Match = unicode:characters_to_list(Match0),
+    Match = native_list(Match0),
     maybe
         ok ?= check_match(Match),
         {ok, Dir} ?= collection_dir(Source),
@@ -387,31 +387,44 @@ url_path(File) ->
 %% write error's `{error, Reason}`, which the bare-reason shape could not. The
 %% opts merge (`OptsFun`) runs inside the `try` too: a non-map `Opts` is one bad page,
 %% and raised outside it would abort the batch and lose the paths already written.
-generate_page(_OutDir, {failed, Spec, Failure}, {Written, Failed}) ->
-    {Written, [{Spec, Failure} | Failed]};
-generate_page(OutDir, {page, Spec, OptsFun}, {Written, Failed}) ->
+generate_page(_OutDir, {failed, Spec, Failure}, {Written, Failed, Places}) ->
+    {Written, [{Spec, Failure} | Failed], Places};
+generate_page(OutDir, {page, Spec, OptsFun}, {Written, Failed, Places}) ->
     try
         Filename = filename:join(OutDir, element(2, Spec)),
         maybe
-            ok ?= check_unwritten(Filename, Written),
+            Place = place(Filename),
+            ok ?= check_unwritten(Filename, Place, Places),
             ok ?= generate_one(element(1, Spec), Filename, OptsFun()),
-            {ok, Filename}
+            {ok, Filename, Place}
         end
     of
-        {ok, File} -> {[File | Written], Failed};
-        {error, _Reason} = Error -> {Written, [{Spec, Error} | Failed]}
+        {ok, File, Taken} -> {[File | Written], Failed, Places#{Taken => true}};
+        {error, _Reason} = Error -> {Written, [{Spec, Error} | Failed], Places}
     catch
         Class:Reason:Stacktrace ->
-            {Written, [{Spec, {Class, Reason, Stacktrace}} | Failed]}
+            {Written, [{Spec, {Class, Reason, Stacktrace}} | Failed], Places}
     end.
 
 %% A second page for one file would replace the first and still count as written.
-check_unwritten(Filename, Written) ->
-    Name = native_binary(Filename),
-    case lists:any(fun(File) -> native_binary(File) =:= Name end, Written) of
-        true -> {error, {already_written, Filename}};
-        false -> ok
-    end.
+check_unwritten(Filename, Place, Places) when is_map_key(Place, Places) ->
+    {error, {already_written, Filename}};
+check_unwritten(_Filename, _Place, _Places) ->
+    ok.
+
+%% One spelling for every path to a file: absolute, with no `.` or `..` left.
+place(Filename) ->
+    Segments = filename:split(filename:absname(native_binary(Filename))),
+    lists:foldl(
+        fun
+            (~".", Above) -> Above;
+            (~"..", [Root]) -> [Root];
+            (~"..", [_Dir | Above]) -> Above;
+            (Segment, Above) -> [Segment | Above]
+        end,
+        [],
+        Segments
+    ).
 
 generate_one(Handler, Filename, Opts) when is_atom(Handler), is_map(Opts) ->
     maybe

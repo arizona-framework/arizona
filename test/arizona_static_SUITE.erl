@@ -773,7 +773,7 @@ collection_reads_native_file_names(Config) when is_list(Config) ->
             ?assertEqual(Encoding, peer:call(Peer, file, native_name_encoding, [])),
             Spec =
                 {arizona_static_collection_page, #{
-                    dir => Src, match => ~"*", load => {?MODULE, load_name}
+                    dir => Src, match => ~"São*", load => {?MODULE, load_name}
                 }},
             {[Written], []} = peer:call(Peer, arizona_static, generate, [Out, [Spec]]),
             ok = peer:stop(Peer),
@@ -801,7 +801,20 @@ a_file_is_written_once(Config) when is_list(Config) ->
     {[File2], [{Home, {error, {already_written, _}}}]} = arizona_static:generate(Out2, [
         {Handler, Collection}, Home
     ]),
-    ?assertEqual(~"FromFile", page_title(File2)).
+    ?assertEqual(~"FromFile", page_title(File2)),
+    %% However the path is spelled.
+    {[_], Aliases} = arizona_static:generate(subdir(Config, "once_3"), [
+        {arizona_static_page, Outfile}
+     || Outfile <- ["a.html", ~"./a.html", "sub/../a.html", ~"x/y/../.././a.html"]
+    ]),
+    ?assertMatch(
+        [
+            {error, {already_written, _}},
+            {error, {already_written, _}},
+            {error, {already_written, _}}
+        ],
+        [Failure || {_Spec, Failure} <:- Aliases]
+    ).
 
 load_name(File) ->
     {ok, <<>>} = file:read_file(File),
