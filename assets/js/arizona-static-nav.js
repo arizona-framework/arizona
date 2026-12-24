@@ -17,10 +17,9 @@ import { parseTransitionAttr, runTransition } from './arizona-transitions.js';
 import { isFragmentOfPage, loadPage, pageUrl } from './arizona-util.js';
 
 /** The head elements that go with the page: a swap puts the new page's in. */
-const PAGE_HEAD = 'meta[name],meta[property],link[rel=canonical],script[type$=json]';
-
-/** The head elements a swap leaves alone, so both pages must hold the same. */
-const SHARED_HEAD = 'script:not([type$=json]),style,link[rel~=stylesheet],base,meta[http-equiv]';
+const PAGE_HEAD =
+    'title,meta[name],meta[property],meta[itemprop],script[type$=json],' +
+    'link:is([rel=canonical],[rel=alternate],[rel=prev],[rel=next])';
 
 /** What only the browser's own parser runs or attaches. */
 const NEEDS_LOAD = 'script:not([type$=json]),template[shadowrootmode]';
@@ -32,9 +31,19 @@ const NEEDS_LOAD = 'script:not([type$=json]),template[shadowrootmode]';
  */
 const PATIENCE = 200;
 
+/**
+ * Matches the tokens a `<noscript>` may only be the text of, and a `<noscript>`: the
+ * one alternative with no `$1`.
+ */
+const NOSCRIPT =
+    /(<!--[\s\S]*?-->|<(script|style|title|textarea|xmp|iframe|noembed|noframes)\b[\s\S]*?<\/\2\s*>|<(?!noscript\b)[a-z](?:"[^"]*"|'[^']*'|[^"'>])*>)|<noscript\b[\s\S]*?<\/noscript\s*>/gi;
+
 /** What `arizona_static` rendered around the view, hashed: none while not bound. */
 let _shell = /** @type {string|undefined} */ (undefined);
 let _head = '';
+
+/** The root view on screen, wherever it is now. @type {Element|null} */
+let _view = null;
 
 /** The page on screen, without its fragment. */
 let _shown = '';
@@ -43,17 +52,23 @@ let _shown = '';
 let _ahead = false;
 
 /**
- * Aborts the fetch of the page a navigation not started yet waits for.
- * @type {AbortController|null}
+ * A page on its way: `doc` once it is here, `id` its URL without a fragment.
+ * @typedef {{id: string, page: Promise<Document|null>, doc?: Document,
+ *   fetching: AbortController, noscroll?: boolean,
+ *   transition?: {types?: string[]}|null}} Coming
  */
-let _waiting = null;
 
-/**
- * The page an entry shows, for an entry made while it was on screen: a fragment of
- * it, or one app code pushed, whose URL may name anything.
- * @type {Map<string, string>}
- */
-const _pageOf = new Map();
+/** @type {Coming|null} */
+let _coming = null;
+
+/** Of the navigation answered last. @type {AbortSignal|null} */
+let _signal = null;
+
+/** What the navigation starting now was answered with, until its page is on screen. */
+let _answer = /** @type {Coming|null} */ (null);
+
+/** The page each entry shows, by its key: app code may push any URL for one. */
+const _pageOf = /** @type {Map<string, string>} */ (new Map());
 
 /** @returns {any} */
 const navigation = () => /** @type {any} */ (window).navigation;
@@ -66,7 +81,20 @@ const shellOf = (doc) => embedOf(doc)?.dataset.shell;
 
 /** @param {Document} doc */
 const headOf = (doc) =>
-    Array.from(doc.head.querySelectorAll(SHARED_HEAD), (el) => el.outerHTML).join('');
+    Array.from(doc.head.children)
+        .filter((el) => !el.matches(`${PAGE_HEAD},noscript`))
+        .map((el) => el.outerHTML)
+        .join('');
+
+/**
+ * The root view of a page: the one no other holds. Of two, neither is known to be it.
+ * @param {Document} doc
+ */
+function rootOf(doc) {
+    const all = Array.from(doc.querySelectorAll('[az-view]'));
+    const roots = all.filter((el) => !el.parentElement?.closest('[az-view]'));
+    return roots.length === 1 ? roots[0] : null;
+}
 
 /**
  * Whether a `navigate`/`patch` command to `url` is one to answer with a swap.
@@ -74,6 +102,8 @@ const headOf = (doc) =>
  */
 export function canSwap(url) {
     const u = pageUrl(url);
+    // `loadPage` refuses any other scheme: a `blob:` URL has this page's origin.
+    if (!/^https?:$/.test(u.protocol)) return false;
     return _shell !== undefined && u.origin === location.origin && !isFragmentOfPage(u);
 }
 
@@ -89,31 +119,25 @@ export function navigate(url, opts, _kind, transition) {
         loadPage(url, opts.replace);
         return;
     }
-    // As on a live page, a replace keeps the scroll position.
-    const how = { replace: opts.replace, noscroll: opts.noscroll || opts.replace, transition };
-    fetchFirst(pageUrl(url), how);
+    fetchFirst(pageUrl(url), opts.replace, {
+        // As on a live page, a replace keeps the scroll position.
+        noscroll: opts.noscroll || opts.replace,
+        transition,
+    });
 }
 
 /**
- * How to show a page: `page`, when it was fetched first, is its answer, and `doc` the
- * page itself when it came before the navigation started.
- * @typedef {{replace?: boolean, noscroll?: boolean, transition?: {types?: string[]}|null,
- *   page?: Promise<Document|null>, doc?: Document, fetching?: AbortController}} How
- */
-
-/**
- * Start a navigation `onNavigate` answers.
+ * Fetch a page, on its way from here on.
  * @param {URL} to
- * @param {How} how
+ * @param {string} id
+ * @param {{noscroll?: boolean, transition?: {types?: string[]}|null}} [how]
+ * @returns {Coming}
  */
-function begin(to, how) {
-    const { committed, finished } = navigation().navigate(to.href, {
-        history: how.replace ? 'replace' : 'auto',
-        info: { az: how },
-    });
-    // Both reject when a newer navigation takes over.
-    committed.catch(() => {});
-    finished.catch(() => {});
+function fetchComing(to, id, how) {
+    giveUp();
+    const fetching = new AbortController();
+    _coming = { ...how, id, fetching, page: fetchPage(to, fetching.signal) };
+    return _coming;
 }
 
 /**
@@ -121,41 +145,47 @@ function begin(to, how) {
  * in: the page on screen and its entry are untouched until then, but for a page that
  * takes longer than `PATIENCE`.
  * @param {URL} to
- * @param {How} how
+ * @param {boolean|undefined} replace
+ * @param {{noscroll?: boolean, transition?: {types?: string[]}|null}} how
  */
-function fetchFirst(to, how) {
-    stopWaiting();
-    const fetching = new AbortController();
-    const page = fetchPage(to, fetching.signal);
-    /** @param {How} so */
-    const start = (so) => {
-        _waiting = null;
-        begin(to, { ...so, page, fetching });
+function fetchFirst(to, replace, how) {
+    const coming = fetchComing(to, withoutHash(to), how);
+    let started = false;
+    const start = () => {
+        started = true;
+        const { committed, finished } = navigation().navigate(to.href, {
+            history: replace ? 'replace' : 'auto',
+            info: { az: coming },
+        });
+        // Both reject when a newer navigation takes over.
+        committed.catch(() => {});
+        finished.catch(() => {});
     };
-    const timer = setTimeout(() => start(how), PATIENCE);
-    fetching.signal.addEventListener('abort', () => clearTimeout(timer));
-    _waiting = fetching;
-    page.then((doc) => {
-        // Started without it, or overtaken.
-        if (_waiting !== fetching) return;
+    const timer = setTimeout(start, PATIENCE);
+    coming.fetching.signal.addEventListener('abort', () => clearTimeout(timer));
+    coming.page.then((doc) => {
+        if (started || _coming !== coming) return;
         clearTimeout(timer);
-        if (doc) {
+        if (doc && fits(doc)) {
             // The transition starts first and the navigation inside it: one waiting for
             // the transition to capture the page would show the tab loading.
             const go = () => {
-                if (_waiting === fetching) start({ ...how, doc, transition: null });
+                if (_coming !== coming) return;
+                coming.doc = doc;
+                coming.transition = null;
+                start();
             };
-            if (how.transition) runTransition(how.transition, go);
+            if (coming.transition) runTransition(coming.transition, go);
             else go();
-        } else if (how.replace) location.replace(to.href);
+        } else if (replace) location.replace(to.href);
         else location.assign(to.href);
     });
 }
 
-/** Give up a navigation not started yet: a newer one takes over. */
-function stopWaiting() {
-    _waiting?.abort();
-    _waiting = null;
+/** Give up the page on its way: a newer navigation takes over. */
+function giveUp() {
+    _coming?.fetching.abort();
+    _coming = null;
 }
 
 /**
@@ -166,48 +196,58 @@ function stopWaiting() {
  */
 function onNavigate(e) {
     if (e.defaultPrevented || e.downloadRequest !== null) return;
+    _answer = null;
     const { key, sameDocument, url } = e.destination;
     const traverse = e.navigationType === 'traverse';
-    // Not for an entry app code writes, which a scroll may do at any time.
-    if (!sameDocument || traverse || e.hashChange) stopWaiting();
+    const command = e.info?.az;
+    // An entry app code writes, which a scroll may do at any time: it takes the user
+    // nowhere. The browser ends the navigation under way for it all the same, so one
+    // whose page is still on its way goes on under this one.
+    const written = sameDocument && !traverse && !e.hashChange;
+    if (!written && !command) giveUp();
     if (!e.canIntercept || e.formData) return;
     const to = new URL(url);
-    const page = (traverse && _pageOf.get(key)) || withoutHash(to);
     const link = e.sourceElement?.closest('a:is([az-navigate],[az-patch])');
-    if (!(sameDocument ? (traverse ? page !== _shown : _ahead) : link || e.info?.az)) {
-        if (sameDocument) staysOn();
-        return;
-    }
-    /** @type {How} */
-    const how = link
-        ? { noscroll: link.hasAttribute('az-noscroll'), transition: parseTransitionAttr(link) }
-        : (e.info?.az ?? {});
-    if (link) {
+    if (link && !sameDocument) {
         e.preventDefault();
-        fetchFirst(to, how);
+        fetchFirst(to, false, {
+            noscroll: link.hasAttribute('az-noscroll'),
+            transition: parseTransitionAttr(link),
+        });
         return;
     }
-    if (e.navigationType === 'replace') _pageOf.delete(navigation().currentEntry.key);
-    const { fetching, noscroll, transition } = how;
-    if (fetching) e.signal.addEventListener('abort', () => fetching.abort());
-    _ahead = true;
+    const id = (traverse && _pageOf.get(key)) || withoutHash(to);
+    const ours = traverse ? id !== _shown : _ahead && !(written && !_coming);
+    if (!command && !(sameDocument && ours)) return;
+    /** @type {Coming} */
+    const coming = command ?? (written ? _coming : fetchComing(to, id));
+    _answer = coming;
+    // Ended with no navigation in its place: the browser's Stop, or an app listener.
+    e.signal.addEventListener('abort', () =>
+        setTimeout(() => {
+            if (_coming === coming && _signal === e.signal) giveUp();
+        }),
+    );
+    _signal = e.signal;
     e.intercept({
-        scroll: noscroll ? 'manual' : 'after-transition',
+        scroll: coming.noscroll ? 'manual' : 'after-transition',
         handler: async () => {
             // Nothing to await with the page at hand: a transition around this
             // captures the new page as soon as its callback returns.
-            const doc = how.doc ?? (await (how.page ?? fetchPage(to, e.signal)));
-            if (e.signal.aborted) return;
-            if (!doc) {
-                leaveFor(to);
+            const doc = coming.doc ?? (await coming.page);
+            // Neither when the browser stops it, nor when the page is left.
+            const over = () => e.signal.aborted || _coming !== coming;
+            if (over()) return;
+            if (!doc || !fits(doc)) {
+                leaveFor(to, doc);
                 return;
             }
             const put = () => {
-                if (e.signal.aborted) return;
-                swap(doc, page);
-                // A hook may navigate on as it mounts.
-                if (!noscroll && !e.signal.aborted) e.scroll();
+                if (over()) return;
+                swap(doc, coming.id);
+                if (!coming.noscroll) e.scroll();
             };
+            const { transition } = coming;
             if (!transition) put();
             else
                 await new Promise((done) =>
@@ -220,14 +260,10 @@ function onNavigate(e) {
     });
 }
 
-/** The entry this navigation makes or goes to shows the page on screen. */
-function staysOn() {
-    _ahead = false;
-    navigation().addEventListener(
-        'currententrychange',
-        () => _pageOf.set(navigation().currentEntry.key, _shown),
-        { once: true },
-    );
+/** An entry was made or gone to: of the page it was answered with, or the one here. */
+function onEntryChange() {
+    _ahead = _answer !== null;
+    _pageOf.set(navigation().currentEntry.key, _answer?.id ?? _shown);
 }
 
 /**
@@ -235,11 +271,19 @@ function staysOn() {
  * the URL of the page on screen, so the load is one even to a fragment, and gets a
  * document of its own. A reload would not give it one: Back from there would only
  * change the URL, on a page that may have no client to answer it (a 404).
+ *
+ * But only a reload keeps the entry's `history.state`, so one that has any is reloaded
+ * when `doc`, its page, has a client.
  * @param {URL} to
+ * @param {Document|null} [doc]
  */
-function leaveFor(to) {
-    _ahead = false;
-    history.replaceState(null, '', _shown);
+function leaveFor(to, doc) {
+    _coming = null;
+    if (history.state !== null && doc && shellOf(doc)) {
+        location.reload();
+        return;
+    }
+    history.replaceState(history.state, '', _shown);
     location.replace(to.href);
 }
 
@@ -254,7 +298,7 @@ function onPageShow(e) {
 }
 
 /**
- * The page at `url` when its view can be swapped in, else null.
+ * The page at `url`, or null when there is none of that URL.
  * @param {URL} url
  * @param {AbortSignal} signal
  * @returns {Promise<Document|null>}
@@ -264,40 +308,49 @@ async function fetchPage(url, signal) {
         const r = await fetch(url, { signal });
         const type = r.headers.get('content-type') || '';
         if (r.status !== 200 || r.redirected || !/^text\/html\b/i.test(type)) return null;
-        const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
-        // Parsed with scripting off, which makes elements of what a page with
-        // scripts holds as text.
-        for (const el of doc.querySelectorAll('noscript')) el.replaceChildren();
-        const view = doc.querySelector('[az-view]');
-        const same = shellOf(doc) === _shell && headOf(doc) === _head;
-        // A popped-out root leaves no view in this document to swap.
-        return same &&
-            view &&
-            !view.querySelector(NEEDS_LOAD) &&
-            document.querySelector('[az-view]')
-            ? doc
-            : null;
+        // Parsed with scripting off, which makes elements of what a page with scripts
+        // holds as text, and ends the head at the first that is none of its own.
+        const html = (await r.text()).replace(NOSCRIPT, (_, other) => other ?? '');
+        return new DOMParser().parseFromString(html, 'text/html');
     } catch {
         return null;
     }
 }
 
 /**
+ * Whether putting `doc`'s view in the place of the one on screen shows what loading
+ * the page would.
+ * @param {Document} doc
+ */
+function fits(doc) {
+    const view = rootOf(doc);
+    return (
+        shellOf(doc) === _shell &&
+        headOf(doc) === _head &&
+        view !== null &&
+        !view.querySelector(NEEDS_LOAD) &&
+        // A popped-out root is not in this document to swap.
+        document.contains(_view)
+    );
+}
+
+/**
  * Put `doc`'s view in the place of the one on screen, as an `OP_REPLACE` does.
  * @param {Document} doc
- * @param {string} page
+ * @param {string} id
  */
-function swap(doc, page) {
-    const old = /** @type {Element} */ (document.querySelector('[az-view]'));
-    const view = /** @type {Element} */ (doc.querySelector('[az-view]'));
+function swap(doc, id) {
+    const old = /** @type {Element} */ (_view);
+    const view = /** @type {Element} */ (rootOf(doc));
     noteAzAttrs(embeddedAttrs(doc));
     destroyHooks(old);
     old.replaceWith(view);
     retireStaleCopies();
     host.newPage();
-    _shown = page;
+    _view = view;
+    _shown = id;
     _ahead = false;
-    document.title = doc.title;
+    _answer = null;
     for (const el of document.head.querySelectorAll(PAGE_HEAD)) el.remove();
     document.head.append(...doc.head.querySelectorAll(PAGE_HEAD));
     mountHooks(view);
@@ -316,10 +369,12 @@ export function bindNavigation(signal) {
         _shell = shellOf(document);
         if (_shell === undefined) return;
         _head = headOf(document);
+        _view = rootOf(document);
         _shown = withoutHash(location);
         navigation().addEventListener('navigate', onNavigate, { signal });
+        navigation().addEventListener('currententrychange', onEntryChange, { signal });
         // Else a page kept for Back would come back to a click made before it left.
-        window.addEventListener('pagehide', stopWaiting, { signal });
+        window.addEventListener('pagehide', giveUp, { signal });
         window.addEventListener('pageshow', onPageShow, { signal });
         signal.addEventListener('abort', () => {
             _shell = undefined;

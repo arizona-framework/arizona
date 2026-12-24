@@ -32,7 +32,7 @@ function show(html) {
 
 /** @type {any} */
 let nav;
-/** @type {{replace: any, assign: any}} */
+/** @type {{replace: any, assign: any, reload: any}} */
 let loads;
 /** The answer of the host. @type {{body: string, init: ResponseInit, redirected: boolean}} */
 let answer;
@@ -88,10 +88,24 @@ async function go(url, { destination = {}, ...props } = {}) {
         await vi.waitFor(() => expect(outcomes()).toBeGreaterThan(before));
         return (await nav.begun) ?? e;
     }
+    const { navigationType, destination: to } = e;
+    // The browser moves on to the entry before the handler runs.
+    if (!e.defaultPrevented && (to.sameDocument || e.intercept.mock.calls.length > 0)) {
+        if (navigationType === 'traverse') enter(to.key);
+        else enter(navigationType === 'replace' ? nav.currentEntry.key : `entry ${++entries}`);
+    }
     const options = e.intercept.mock.calls[0]?.[0];
     const done = options?.handler();
     if (!props.hold) await done;
     return Object.assign(e, { options, done });
+}
+
+let entries = 0;
+
+/** Make the entry `key` the current one. @param {string} key */
+function enter(key) {
+    nav.currentEntry = { key };
+    nav.dispatchEvent(new Event('currententrychange'));
 }
 
 const link = () => document.querySelector('#link i');
@@ -112,7 +126,7 @@ beforeEach(async () => {
         }),
     });
     vi.stubGlobal('navigation', nav);
-    loads = { replace: vi.fn(), assign: vi.fn() };
+    loads = { replace: vi.fn(), assign: vi.fn(), reload: vi.fn() };
     const real = window.location;
     vi.stubGlobal('location', {
         get href() {
@@ -138,6 +152,15 @@ beforeEach(async () => {
             }),
         ),
     );
+    const write = history.replaceState.bind(history);
+    vi.spyOn(history, 'replaceState').mockImplementation((state, unused, url) => {
+        write(state, unused, url);
+        go(location.href, {
+            navigationType: 'replace',
+            destination: { sameDocument: true },
+            hold: true,
+        });
+    });
     show(pageHtml('A'));
     mod = await import('./arizona-static.js');
     stop = mod.start();
@@ -173,6 +196,15 @@ describe('the pages swapped in', () => {
     for (const [what, opts] of /** @type {Array<[string, any]>} */ ([
         ['data in the head', { head: '<script type="application/ld+json">{"b":1}</script>' }],
         ['a <noscript> style', { head: '<noscript><style>b{}</style></noscript>' }],
+        [
+            'the links and items of the page',
+            {
+                head:
+                    '<link rel="canonical" href="/b/"><link rel="alternate" href="/b.rss">' +
+                    '<link rel="prev" href="/a/"><link rel="next" href="/c/">' +
+                    '<meta itemprop="name" content="B">',
+            },
+        ],
         ['data in the view', { view: '<script type="application/json">{}</script>' }],
         [
             'a script no browser with scripts runs',
@@ -193,6 +225,9 @@ describe('the pages swapped in', () => {
         ['another stylesheet', { head: '<link rel="preload stylesheet" href="/x.css">' }],
         ['another base', { head: '<base href="/x/">' }],
         ['a refresh', { head: '<meta http-equiv="refresh" content="0;url=/c/">' }],
+        ['another icon', { head: '<link rel="icon" href="/b.svg">' }],
+        ['anything new in the head', { head: '<link rel="preload" href="/x">' }],
+        ['two root views', { view: '</div><div az-view>' }],
         ['a script in the view', { view: '<script>1</script>' }],
         ['a declarative shadow root', { view: '<template shadowrootmode="open"></template>' }],
     ]))
@@ -204,6 +239,32 @@ describe('the pages swapped in', () => {
             expect(nav.navigate).not.toHaveBeenCalled();
             expect(loads.assign).toHaveBeenCalledExactlyOnceWith(`${location.origin}/b/#x`);
         });
+
+    // An <img> ends the head for a parser that takes no script to run.
+    it('keeps what follows a <noscript> image in the head', async () => {
+        const pixel = '<noscript><img src="/p.gif"></noscript>';
+        const late = '<link rel="canonical" href="/b/"><meta name="late" content="B">';
+        serve(pageHtml('B', { head: pixel + late }));
+        await go('/b/', { sourceElement: link() });
+        expect(title()).toBe('B');
+        expect(document.head.querySelector('[name=late]')?.getAttribute('content')).toBe('B');
+        expect(document.head.querySelector('[rel=canonical]')?.getAttribute('href')).toBe('/b/');
+    });
+
+    it('takes text for no <noscript>', async () => {
+        const text = '<noscript>1</noscript>';
+        serve(
+            pageHtml('B', {
+                head: `<script type="application/json">${JSON.stringify(text)}</script>`,
+                view: `<p title="1 > 0 ${text}">t</p><textarea>${text}</textarea><!--${text}--><b>b</b>`,
+            }),
+        );
+        await go('/b/', { sourceElement: link() });
+        expect(document.head.querySelector('script')?.textContent).toBe(JSON.stringify(text));
+        expect(document.querySelector('p')?.title).toBe(`1 > 0 ${text}`);
+        expect(document.querySelector('textarea')?.value).toBe(text);
+        expect(document.querySelector('b')?.previousSibling?.nodeValue).toBe(text);
+    });
 
     it('loads an answer that is no page of its own URL', async () => {
         const html = pageHtml('B');
@@ -226,7 +287,7 @@ describe('the pages swapped in', () => {
 
     it('loads with the entry back at the URL of the page on screen', async () => {
         serve('', { status: 404 });
-        history.pushState({ by: 'the browser' }, '', '/b/');
+        history.pushState(null, '', '/b/');
         loads.replace.mockImplementation(() => {
             expect(location.pathname).toBe('/a/');
         });
@@ -238,8 +299,34 @@ describe('the pages swapped in', () => {
     it('leaves fragments to the browser when the load came to nothing', async () => {
         serve('', { headers: { 'content-type': 'application/zip' } });
         await go('/b/', BACK);
-        const e = await go('/a/#x', { destination: { sameDocument: true } });
+        const e = await go('/a/#x', { hashChange: true, destination: { sameDocument: true } });
         expect(e.intercept).not.toHaveBeenCalled();
+    });
+
+    // A reload keeps it, but gives the entry no document of its own, so only a page
+    // with a client to answer Back may be reloaded.
+    it('reloads an entry with a history.state, for a page with a client', async () => {
+        serve(pageHtml('B', { shell: 'shell-2' }));
+        await go('/b/', { ...BACK, destination: { sameDocument: true, key: 'no state' } });
+        expect(loads.reload).not.toHaveBeenCalled();
+        const state = { filter: 'x' };
+        history.replaceState(state, '', '/a/');
+        loads.replace.mockClear();
+        await go('/b/', BACK);
+        expect(loads.reload).toHaveBeenCalledOnce();
+        expect(loads.replace).not.toHaveBeenCalled();
+        for (const [key, body, init] of /** @type {Array<[string, string, ResponseInit]>} */ ([
+            ['no client', pageHtml('B', { shell: null }), {}],
+            ['no page', '', { status: 404 }],
+        ])) {
+            loads.replace.mockClear();
+            serve(body, init);
+            await go('/b/', { ...BACK, destination: { sameDocument: true, key } });
+            expect(loads.replace).toHaveBeenCalledOnce();
+            // Still there if the load comes to nothing.
+            expect(history.state).toEqual(state);
+        }
+        expect(loads.reload).toHaveBeenCalledOnce();
     });
 
     // Left for another page while B, whose entry was made, was still on its way.
@@ -249,6 +336,7 @@ describe('the pages swapped in', () => {
         shown(true);
         expect(loads.replace).not.toHaveBeenCalled();
         history.pushState(null, '', '/b/#x');
+        nav.currentEntry = { key: 'left' };
         shown(false);
         expect(loads.replace).not.toHaveBeenCalled();
         shown(true);
@@ -257,7 +345,12 @@ describe('the pages swapped in', () => {
     });
 
     it('loads when the root view is popped out', async () => {
-        document.getElementById('v')?.remove();
+        // Another view, of the page's own code, is not it.
+        document
+            .getElementById('v')
+            ?.replaceWith(
+                Object.assign(document.createElement('div'), { innerHTML: '<p az-view></p>' }),
+            );
         await go('/b/', { sourceElement: link() });
         expect(loads.assign).toHaveBeenCalledOnce();
     });
@@ -274,7 +367,11 @@ describe('the navigations answered', () => {
             await go('/b/', { sourceElement, downloadRequest: 'b.zip' }),
             await go('/b/', { sourceElement, formData: new FormData() }),
             await go('/a/', { navigationType: 'reload' }),
-            await go('/a/#x', { sourceElement, destination: { sameDocument: true } }),
+            await go('/a/#x', {
+                sourceElement,
+                hashChange: true,
+                destination: { sameDocument: true },
+            }),
             await go('/a/?tab=2', { destination: { sameDocument: true } }),
         ];
         for (const e of left) {
@@ -305,43 +402,58 @@ describe('the navigations answered', () => {
         expect(title()).toBe('B');
     });
 
+    const back = (/** @type {string} */ url, /** @type {string} */ key) =>
+        go(url, { navigationType: 'traverse', destination: { sameDocument: true, key } });
+
     it('answers Back to another page, not within the page on screen', async () => {
-        const back = (/** @type {string} */ url, /** @type {string} */ key) =>
-            go(url, { navigationType: 'traverse', destination: { sameDocument: true, key } });
         // App code pushes an entry for page A, then a link swaps B in.
         await go('/a/?tab=2', { destination: { sameDocument: true } });
-        nav.currentEntry = { key: 'a-tab' };
-        nav.dispatchEvent(new Event('currententrychange'));
+        const { key } = nav.currentEntry;
         expect((await back('/a/', 'a')).intercept).not.toHaveBeenCalled();
-        nav.dispatchEvent(new Event('currententrychange'));
-        expect((await back('/a/?tab=2', 'a-tab')).intercept).not.toHaveBeenCalled();
-        nav.dispatchEvent(new Event('currententrychange'));
+        expect((await back('/a/?tab=2', key)).intercept).not.toHaveBeenCalled();
         await go('/b/', { sourceElement: link() });
         serve(pageHtml('A'));
-        expect((await back('/a/?tab=2', 'a-tab')).intercept).toHaveBeenCalled();
+        expect((await back('/a/?tab=2', key)).intercept).toHaveBeenCalled();
         expect(title()).toBe('A');
         // Which is page A again, whatever its URL.
         expect((await back('/a/', 'a')).intercept).not.toHaveBeenCalled();
     });
 
-    it('forgets whose an entry was once a page replaces it', async () => {
-        await go('/a/#x', { destination: { sameDocument: true } });
-        nav.currentEntry = { key: 'k' };
+    // `updateCurrentEntry` changes it with no navigation.
+    it('counts the address as reached once the page is here', async () => {
+        await go('/b/', { sourceElement: link() });
         nav.dispatchEvent(new Event('currententrychange'));
-        await go('/b/', { info: { az: {} }, navigationType: 'replace' });
+        const e = await go('/b/#x', { hashChange: true, destination: { sameDocument: true } });
+        expect(e.intercept).not.toHaveBeenCalled();
+    });
+
+    it('forgets whose an entry was once a page replaces it', async () => {
+        await go('/a/#x', { hashChange: true, destination: { sameDocument: true } });
+        const { key } = nav.currentEntry;
+        mod.executeJS(document.body, null, [10, '/b/', { replace: true }]);
+        await vi.waitFor(() => expect(title()).toBe('B'));
+        expect(nav.currentEntry.key).toBe(key);
         serve(pageHtml('C'));
         await go('/c/', { sourceElement: link() });
+        expect(title()).toBe('C');
         serve(pageHtml('B'));
-        await go('/b/', {
-            navigationType: 'traverse',
-            destination: { sameDocument: true, key: 'k' },
-        });
+        await back('/b/', key);
         // Page A again: an entry still taken for A's would leave B on screen.
-        const e = await go('/a/', {
-            navigationType: 'traverse',
-            destination: { sameDocument: true, key: 'a' },
-        });
-        expect(e.intercept).toHaveBeenCalled();
+        expect((await back('/a/', 'a')).intercept).toHaveBeenCalled();
+    });
+
+    // One cancelled made no entry, so the next entry is not of the page it was on.
+    it('records no entry of a navigation another listener cancels', async () => {
+        const cancel = (/** @type {Event} */ e) => e.preventDefault();
+        nav.addEventListener('navigate', cancel);
+        await go('/a/?tab=2', { destination: { sameDocument: true }, hold: true });
+        nav.removeEventListener('navigate', cancel);
+        await go('/b/', { sourceElement: link() });
+        const { key } = nav.currentEntry;
+        serve(pageHtml('A'));
+        await back('/a/', 'a');
+        expect(title()).toBe('A');
+        expect((await back('/b/', key)).intercept).toHaveBeenCalled();
     });
 
     it('drops a page a newer navigation overtook', async () => {
@@ -352,24 +464,15 @@ describe('the navigations answered', () => {
         expect(loads.replace).not.toHaveBeenCalled();
     });
 
-    it('drops one overtaken as its transition starts', async () => {
-        /** @type {any} */ (document).startViewTransition = (/** @type {() => void} */ update) => {
-            e.abort();
-            update();
-        };
-        const e = await go('/b/', { info: { az: { transition: {} } }, hold: true });
-        await e.done;
-        delete (/** @type {any} */ (document).startViewTransition);
-        expect(title()).toBe('A');
-    });
-
-    it('lets a hook navigate on as it mounts', async () => {
-        serve(pageHtml('B', { view: '<p az-hook="Onward"></p>' }));
+    // Any `history` write ends the navigation as the browser counts it, and the new page
+    // is shown all the same.
+    it('scrolls a page whose hook ends its navigation as it mounts', async () => {
+        serve(pageHtml('B', { view: '<p az-hook="Writes"></p>' }));
         const e = await go('/b/', { ...BACK, hold: true });
-        mod.hooks.Onward = { mounted: () => e.abort() };
+        mod.hooks.Writes = { mounted: () => e.abort() };
         await e.done;
         expect(title()).toBe('B');
-        expect(e.scroll).not.toHaveBeenCalled();
+        expect(e.scroll).toHaveBeenCalledOnce();
     });
 
     it('loads a page asked for before start() was undone', async () => {
@@ -442,10 +545,21 @@ describe('commands', () => {
     });
 
     it('swaps without scrolling where its info says so', async () => {
-        const e = await go('/b/', { info: { az: { noscroll: true } } });
-        expect(title()).toBe('B');
+        run([10, '/b/', { noscroll: true }]);
+        await vi.waitFor(() => expect(title()).toBe('B'));
+        const e = await nav.begun;
         expect(e.options.scroll).toBe('manual');
         expect(e.scroll).not.toHaveBeenCalled();
+    });
+
+    // Its origin is this page's.
+    it('refuses a blob: URL', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        run([10, `blob:${location.origin}/0-1-2`, {}]);
+        await microtask();
+        expect(warn).toHaveBeenCalledOnce();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(loads.assign).not.toHaveBeenCalled();
     });
 
     it('loads another origin, a fragment, and any page once stopped', async () => {
@@ -472,8 +586,9 @@ describe('a page fetched before its navigation', () => {
             arrive = () => done(undefined);
         });
         const answerNow = /** @type {any} */ (fetch).getMockImplementation();
-        /** @type {any} */ (fetch).mockImplementation(async () => {
+        /** @type {any} */ (fetch).mockImplementation(async (/** @type {any} */ _, init) => {
             await slow;
+            init.signal.throwIfAborted();
             return answerNow();
         });
         vi.useFakeTimers();
@@ -518,7 +633,70 @@ describe('a page fetched before its navigation', () => {
         const { signal } = /** @type {any} */ (fetch).mock.calls[0][1];
         expect(signal.aborted).toBe(false);
         /** @type {any} */ (events.at(-1)).abort();
+        vi.advanceTimersByTime(0);
         expect(signal.aborted).toBe(true);
+    });
+
+    // A scroll-spy writes to the entry already made for the page on its way.
+    it('goes on under an entry app code writes meanwhile', async () => {
+        /** @type {any[]} */
+        const events = [];
+        nav.addEventListener('navigate', (/** @type {any} */ e) => events.push(e));
+        await ask();
+        vi.advanceTimersByTime(200);
+        for (const hash of ['#one', '#two']) {
+            events.at(-1).abort();
+            await go(`/b/${hash}`, {
+                navigationType: 'replace',
+                destination: { sameDocument: true },
+                hold: true,
+            });
+        }
+        vi.advanceTimersByTime(0);
+        await land();
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(title()).toBe('B');
+        expect(events.map((e) => e.scroll.mock.calls.length)).toEqual([0, 0, 0, 1]);
+    });
+
+    it('keeps the page asked for next when the browser ends the last one', async () => {
+        /** @type {any[]} */
+        const events = [];
+        nav.addEventListener('navigate', (/** @type {any} */ e) => events.push(e));
+        await ask();
+        vi.advanceTimersByTime(200);
+        events.at(-1).abort();
+        await go('/c/', { sourceElement: link(), hold: true });
+        vi.advanceTimersByTime(0);
+        await land();
+        expect(nav.navigate.mock.calls.at(-1)[0]).toBe(`${location.origin}/c/`);
+        expect(title()).toBe('B');
+    });
+
+    it('loads nothing when the page is left after it started', async () => {
+        await ask();
+        vi.advanceTimersByTime(200);
+        window.dispatchEvent(new Event('pagehide'));
+        await land();
+        expect(loads.replace).not.toHaveBeenCalled();
+        expect(title()).toBe('A');
+    });
+
+    it('stays stopped when app code writes an entry after', async () => {
+        /** @type {any[]} */
+        const events = [];
+        nav.addEventListener('navigate', (/** @type {any} */ e) => events.push(e));
+        await ask();
+        vi.advanceTimersByTime(200);
+        events.at(-1).abort();
+        vi.advanceTimersByTime(0);
+        const e = await go('/b/#one', {
+            navigationType: 'replace',
+            destination: { sameDocument: true },
+        });
+        expect(e.intercept).not.toHaveBeenCalled();
+        await land();
+        expect(title()).toBe('A');
     });
 
     for (const [what, url, props] of /** @type {Array<[string, string, any]>} */ ([

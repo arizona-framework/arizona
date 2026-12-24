@@ -610,6 +610,9 @@ generate_nav_site() ->
             Page(~"a", #{}),
             Page(~"b", #{choice => ~"2", command => arizona_js:hide(~"#hook")}),
             Page(~"script", #{markup => ~"<script>window.ran = true</script>"}),
+            {arizona_static_helper_page, ~"helper/index.html", #{
+                bindings => #{path => ~"/helper/"}
+            }},
             Page(~"style", #{head => ~"<style>h1 { color: green }</style>"}),
             {arizona_static_nav_page, ~"shell/index.html", #{
                 bindings => #{title => ~"SHELL"},

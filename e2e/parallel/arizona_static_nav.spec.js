@@ -147,6 +147,23 @@ test.describe('a swap', () => {
         await expect.poll(() => scrollY(site)).toBe(0);
     });
 
+    // Any `history` write ends the navigation as the browser counts it.
+    test('scrolls a page whose hook writes its entry as it mounts', async ({ site }) => {
+        await site.evaluate(() => {
+            window.arizona.hooks.Probe.mounted = () => history.replaceState({}, '', '?seen');
+        });
+        await site.evaluate(() => window.scrollTo(0, 700));
+        await site.evaluate(() => document.getElementById('nav-b').click());
+        await seesPage(site, 'B');
+        await expect.poll(() => scrollY(site)).toBe(0);
+        await site.evaluate(() => window.scrollTo(0, 500));
+        await site.evaluate(() => document.getElementById('nav-a').click());
+        await seesPage(site, 'A');
+        await site.goBack();
+        await seesPage(site, 'B');
+        await expect.poll(() => scrollY(site)).toBe(500);
+    });
+
     test('Back and Forward restore the page and its scroll', async ({ site }) => {
         await site.evaluate(() => window.scrollTo(0, 700));
         await site.evaluate(() => document.getElementById('nav-b').click());
@@ -287,6 +304,22 @@ test.describe('which navigation wins', () => {
         expect(await swapped(site)).toBe(true);
     });
 
+    test('the page on its way, over the entry a scroll-spy writes', async ({ site, host }) => {
+        const release = holdBack(host, '/b/');
+        await site.click('#nav-b');
+        await expect.poll(() => path(site)).toBe('/b/');
+        await site.evaluate(() => {
+            history.replaceState(null, '', '#one');
+            history.replaceState(null, '', '#two');
+        });
+        release();
+        await seesPage(site, 'B');
+        expect(host.log).toEqual(['empty /b/']);
+        expect(await swapped(site)).toBe(true);
+        await site.goBack();
+        await seesPage(site, 'A');
+    });
+
     test('a fragment clicked while the next page is on its way', async ({ site, host }) => {
         const release = holdBack(host, '/b/');
         await site.click('#nav-b');
@@ -422,6 +455,7 @@ test.describe('a load, and Back after it', () => {
         ['a 404', '/missing/', 'MISSING'],
         ['a redirect', '/b', 'B', '/b/'],
         ['another layout', '/shell/', 'SHELL'],
+        ['a root the compiler did not mark', '/helper/', 'HELPER'],
         ['another style in the head', '/style/', 'STYLE'],
         ['a script in the view', '/script/', 'SCRIPT'],
         ['another layout, at a fragment', '/shell/#deep', 'SHELL'],
@@ -461,6 +495,23 @@ test.describe('a load, and Back after it', () => {
         await site.waitForFunction(() => window.stop);
         await site.goBack();
         await seesPage(site, 'A');
+    });
+
+    test('of the page Back goes to, its history.state kept', async ({ site }) => {
+        await site.evaluate(() => history.pushState({ filter: 'x' }, '', '/script/'));
+        await site.click('#nav-b');
+        await seesPage(site, 'B');
+        await site.goBack();
+        await seesPage(site, 'SCRIPT');
+        await site.waitForFunction(() => window.stop);
+        expect(await swapped(site)).toBe(false);
+        expect(await site.evaluate(() => history.state)).toEqual({ filter: 'x' });
+        await site.goBack();
+        await seesPage(site, 'A');
+        await site.goForward();
+        await seesPage(site, 'SCRIPT');
+        await site.goForward();
+        await seesPage(site, 'B');
     });
 
     // What it shows then is the browser's: its own error page, or nothing new.

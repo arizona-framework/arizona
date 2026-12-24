@@ -15,6 +15,8 @@ render(Bindings) ->
             {head, [], [
                 {meta, [{charset, ~"utf-8"}]},
                 {title, [], [?get(title)]},
+                %% A tracking pixel: what follows it must still be read as the head.
+                {noscript, [], [{img, [{src, ~"/pixel.gif"}]}]},
                 {meta, [{name, ~"description"}, {content, [~"About ", ?get(title)]}]},
                 {meta, [{property, ~"og:title"}, {content, ?get(title)}]},
                 {link, [{rel, ~"canonical"}, {href, ?get(path)}]},
