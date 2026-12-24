@@ -434,15 +434,16 @@ zip_item(#{s := S} = Tmpl, D) ->
     flat_zip(backend(Tmpl), S, [V || {_Az, V, _Deps} <:- D]).
 
 -doc """
-Renders a snapshot to a wire-format fingerprint payload (if `f` present)
-or to a plain HTML binary.
+Renders a snapshot to the payload of an `?OP_TEXT`: a wire-format fingerprint
+payload, or for a template built by hand, with no `f`, its markup tagged as a
+`?raw` value is. The client writes a bare string as text.
 """.
--spec zip_or_fp(Snapshot) -> map() | binary() when
+-spec zip_or_fp(Snapshot) -> map() when
     Snapshot :: map().
 zip_or_fp(#{f := _} = Snap) ->
     fingerprint_payload(Snap);
 zip_or_fp(#{s := S, d := D} = Snap) ->
-    flat_zip(backend(Snap), S, [V || {_Az, V} <:- D]).
+    #{~"raw" => flat_zip(backend(Snap), S, [V || {_Az, V} <:- D])}.
 
 -doc """
 Renders a list of item snapshots against a template as a fingerprinted wire
