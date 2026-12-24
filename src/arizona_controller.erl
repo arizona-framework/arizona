@@ -320,17 +320,15 @@ format_error({bad_reply_headers, Headers}, _ST) ->
     #{
         general => io_lib:format(
             "a controller action returned ~0tp as its reply headers. Headers are a list of "
-            "{Name, Value} pairs (a proper list), Name a lowercase HTTP token and Value "
-            "iodata with no CR, LF or NUL.",
+            "{Name, Value} pairs (a proper list), Name a non-empty binary and Value iodata.",
             [Headers]
         )
     };
 format_error({bad_reply_header, Header}, _ST) ->
     #{
         general => io_lib:format(
-            "a controller action returned the reply header ~0tp. A header is {Name, Value}: "
-            "Name a lowercase HTTP token (HTTP/2 and HTTP/3 forbid uppercase names), Value "
-            "iodata with no CR, LF or NUL (which would end the header early).",
+            "a controller action returned the reply header ~0tp. A header is {Name, Value}, "
+            "Name a non-empty binary and Value iodata.",
             [Header]
         )
     };
@@ -385,11 +383,10 @@ check_reply(Handler, {loop, Status, Headers, _State}) when ?IS_STATUS(Status) ->
 check_reply(_Handler, Reply) ->
     erlang:error({bad_reply, Reply}, none, [{error_info, #{module => ?MODULE}}]).
 
-%% Checked with the rest of the reply, before the flush commits a written session:
-%% a header the adapter cannot send would otherwise fail after the store write, and
-%% one it sends as written could break the response. A name is a lowercase HTTP
-%% token (HTTP/2 and HTTP/3 forbid uppercase, and an adapter may send a name as
-%% written); a value holds no CR, LF or NUL, which would end the header early.
+%% Checked with the rest of the reply, before the flush commits a written session.
+%% Only the shape core itself relies on (it walks these headers and hands them on);
+%% what HTTP allows in a name or a value is the server's to enforce, at the one
+%% place every header passes through.
 check_headers(Headers) ->
     case is_proper_list(Headers) of
         true ->
@@ -415,26 +412,13 @@ is_proper_list(_Other) ->
     false.
 
 is_header({Name, Value}) when is_binary(Name), byte_size(Name) > 0 ->
-    is_lowercase_token(Name) andalso is_header_value(Value);
-is_header(_Other) ->
-    false.
-
-%% RFC 9110 `tchar`, uppercase letters left out.
-is_lowercase_token(Name) ->
-    lists:all(
-        fun(C) ->
-            (C >= $a andalso C =< $z) orelse (C >= $0 andalso C =< $9) orelse
-                lists:member(C, "!#$%&'*+-.^_`|~")
-        end,
-        binary_to_list(Name)
-    ).
-
-is_header_value(Value) ->
-    try iolist_to_binary(Value) of
-        Bin -> binary:match(Bin, [~"\r", ~"\n", <<0>>]) =:= nomatch
+    try iolist_size(Value) of
+        _Size -> true
     catch
         error:badarg -> false
-    end.
+    end;
+is_header(_Other) ->
+    false.
 
 check_supported({Kind, _Status, _Headers, _Payload}, Adapter) ->
     #{replies := Supported} = arizona_server_registry:capabilities(Adapter),

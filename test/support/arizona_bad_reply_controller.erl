@@ -3,9 +3,8 @@
 **TEST FIXTURE.** Actions whose reply `arizona_controller:dispatch/3` must refuse:
 a term that is no reply kind, a `{loop, ...}` from a module with no
 `handle_info/3`, a reply with a malformed header, one whose headers are no list,
-one with a status no response carries, a header value carrying a CR LF, an
-uppercase header name, a stream reply with a bad header and an improper header
-list. Each writes the session first, so a
+one with a status no response carries, a stream reply with a bad header and an
+improper header list. Each writes the session first, so a
 refusal that came after the flush would have committed it.
 """.
 
@@ -14,8 +13,6 @@ refusal that came after the flush would have committed it.
 -export([bad_header/2]).
 -export([bad_headers/2]).
 -export([bad_status/2]).
--export([header_injection/2]).
--export([uppercase_header/2]).
 -export([bad_stream_header/2]).
 -export([improper_headers/2]).
 
@@ -55,21 +52,6 @@ bad_headers(Req, _Ctx) ->
     Reply :: term().
 bad_status(Req, _Ctx) ->
     {{600, [], <<>>}, arizona_req:put_session(Req, ~"k", ~"v")}.
-
--spec header_injection(Req, Ctx) -> {Reply, Req} when
-    Req :: arizona_req:request(),
-    Ctx :: arizona_controller:context(),
-    Reply :: term().
-header_injection(Req, _Ctx) ->
-    Header = {~"x-bad", ~"a\r\nset-cookie: evil=1"},
-    {{200, [Header], <<>>}, arizona_req:put_session(Req, ~"k", ~"v")}.
-
--spec uppercase_header(Req, Ctx) -> {Reply, Req} when
-    Req :: arizona_req:request(),
-    Ctx :: arizona_controller:context(),
-    Reply :: term().
-uppercase_header(Req, _Ctx) ->
-    {{200, [{~"X-Bad", ~"1"}], <<>>}, arizona_req:put_session(Req, ~"k", ~"v")}.
 
 -spec bad_stream_header(Req, Ctx) -> {Reply, Req} when
     Req :: arizona_req:request(),

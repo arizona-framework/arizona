@@ -262,16 +262,8 @@ dispatch_refuses_a_bad_reply_before_committing(Config) when is_list(Config) ->
     ?assertError(
         {bad_reply, {600, [], <<>>}}, dispatch(arizona_bad_reply_controller, bad_status, #{}, [])
     ),
-    %% A value that would end the header early, a name HTTP/2 refuses, a stream
-    %% reply as much as a buffered one, and a header list that is no proper list.
-    ?assertError(
-        {bad_reply_header, {~"x-bad", _}},
-        dispatch(arizona_bad_reply_controller, header_injection, #{}, [])
-    ),
-    ?assertError(
-        {bad_reply_header, {~"X-Bad", ~"1"}},
-        dispatch(arizona_bad_reply_controller, uppercase_header, #{}, [])
-    ),
+    %% A stream reply as much as a buffered one, and a header list that is no proper
+    %% list.
     ?assertError(
         {bad_reply_header, {~"x-bad", not_iodata}},
         dispatch(arizona_bad_reply_controller, bad_stream_header, #{}, [])
@@ -319,9 +311,11 @@ dispatch_replaces_an_action_request_id(Config) when is_list(Config) ->
     ?assertEqual(
         [{~"x-request-id", ~"test-request"}, {~"content-type", ~"text/plain"}], Streamed
     ),
-    %% A stashed name that is not UTF-8 fails no comparison: it passes through.
+    %% A name that is not UTF-8 fails no comparison: it passes through untouched.
     {{200, Odd, ~"body"}, _} = dispatch(arizona_own_request_id_controller, odd, #{}, []),
-    ?assertEqual([{<<255>>, ~"s"}, {~"x-request-id", ~"test-request"}, {~"x-v", ~"v"}], Odd).
+    ?assertEqual(
+        [{<<255>>, ~"s"}, {~"x-request-id", ~"test-request"}, {<<255, 254>>, ~"v"}], Odd
+    ).
 
 dispatch(Handler, Action, State, Middlewares) ->
     arizona_controller:dispatch(

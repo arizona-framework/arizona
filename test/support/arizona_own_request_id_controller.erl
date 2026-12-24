@@ -2,8 +2,8 @@
 -moduledoc """
 **TEST FIXTURE.** Actions that set `x-request-id` in their own reply headers, in
 a case `arizona_controller:dispatch/3` must replace with the request's ID: a
-buffered reply and a stream. `odd/2` stashes a header name that is not UTF-8,
-which no comparison may fail on (a reply's own headers are checked up front).
+buffered reply and a stream. `odd/2` returns, and stashes, a header name that is
+not UTF-8, which no comparison may fail on.
 """.
 
 -export([handle/2]).
@@ -15,7 +15,7 @@ which no comparison may fail on (a reply's own headers are checked up front).
     Ctx :: arizona_controller:context(),
     Reply :: arizona_controller:reply().
 handle(Req, _Ctx) ->
-    {{200, [{~"x-request-id", ~"mine"}, {~"x-app", ~"1"}], ~"body"}, Req}.
+    {{200, [{~"X-Request-ID", ~"mine"}, {~"x-app", ~"1"}], ~"body"}, Req}.
 
 -spec stream(Req, Ctx) -> {Reply, Req} when
     Req :: arizona_req:request(),
@@ -33,4 +33,4 @@ stream(Req, _Ctx) ->
     Ctx :: arizona_controller:context(),
     Reply :: arizona_controller:reply().
 odd(Req, _Ctx) ->
-    {{200, [{~"x-v", ~"v"}], ~"body"}, arizona_req:put_resp_header(Req, <<255>>, ~"s")}.
+    {{200, [{<<255, 254>>, ~"v"}], ~"body"}, arizona_req:put_resp_header(Req, <<255>>, ~"s")}.
