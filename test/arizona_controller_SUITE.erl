@@ -249,7 +249,29 @@ dispatch_flushes_the_returned_request(Config) when is_list(Config) ->
 
 %% A reply no adapter could send is refused before the flush commits anything.
 dispatch_refuses_a_bad_reply_before_committing(Config) when is_list(Config) ->
-    ?assertError({bad_reply, not_a_reply}, dispatch(arizona_bad_reply_controller, handle, #{}, [])).
+    ?assertError({bad_reply, not_a_reply}, dispatch(arizona_bad_reply_controller, handle, #{}, [])),
+    %% Headers an adapter could not send, and a status no response carries.
+    ?assertError(
+        {bad_reply_header, {~"x-bad", not_iodata}},
+        dispatch(arizona_bad_reply_controller, bad_header, #{}, [])
+    ),
+    ?assertError(
+        {bad_reply_headers, #{~"x-a" := ~"1"}},
+        dispatch(arizona_bad_reply_controller, bad_headers, #{}, [])
+    ),
+    ?assertError(
+        {bad_reply, {600, [], <<>>}}, dispatch(arizona_bad_reply_controller, bad_status, #{}, [])
+    ),
+    %% A stream reply as much as a buffered one, and a header list that is no proper
+    %% list.
+    ?assertError(
+        {bad_reply_header, {~"x-bad", not_iodata}},
+        dispatch(arizona_bad_reply_controller, bad_stream_header, #{}, [])
+    ),
+    ?assertError(
+        {bad_reply_headers, [{~"x-a", ~"1"} | tail]},
+        dispatch(arizona_bad_reply_controller, improper_headers, #{}, [])
+    ).
 
 dispatch_refuses_a_loop_without_handle_info(Config) when is_list(Config) ->
     ?assertError(

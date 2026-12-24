@@ -90,6 +90,13 @@ error/success) or a `navigate`.
 -ignore_xref([format_error/2]).
 
 %% --------------------------------------------------------------------
+%% Macros
+%% --------------------------------------------------------------------
+
+%% A status an HTTP response can carry.
+-define(IS_STATUS(Status), (is_integer(Status) andalso Status >= 100 andalso Status =< 599)).
+
+%% --------------------------------------------------------------------
 %% Types exports
 %% --------------------------------------------------------------------
 
@@ -309,6 +316,22 @@ format_error({bad_reply, Reply}, _ST) ->
             [Reply]
         )
     };
+format_error({bad_reply_headers, Headers}, _ST) ->
+    #{
+        general => io_lib:format(
+            "a controller action returned ~0tp as its reply headers. Headers are a list of "
+            "{Name, Value} pairs (a proper list), Name a non-empty binary and Value iodata.",
+            [Headers]
+        )
+    };
+format_error({bad_reply_header, Header}, _ST) ->
+    #{
+        general => io_lib:format(
+            "a controller action returned the reply header ~0tp. A header is {Name, Value}, "
+            "Name a non-empty binary and Value iodata.",
+            [Header]
+        )
+    };
 format_error({unsupported_reply, Kind, Adapter}, _ST) ->
     #{
         general => io_lib:format(
@@ -341,13 +364,14 @@ dispatch_action(Handler, Action, ArzReq, Ctx) ->
             )
     end.
 
-check_reply(_Handler, {Status, _Headers, _Body}) when is_integer(Status) ->
-    ok;
-check_reply(_Handler, {stream, Status, _Headers, _Fun}) when is_integer(Status) ->
-    ok;
-check_reply(_Handler, {sendfile, Status, _Headers, _Spec}) when is_integer(Status) ->
-    ok;
-check_reply(Handler, {loop, Status, _Headers, _State}) when is_integer(Status) ->
+check_reply(_Handler, {Status, Headers, _Body}) when ?IS_STATUS(Status) ->
+    check_headers(Headers);
+check_reply(_Handler, {stream, Status, Headers, _Fun}) when ?IS_STATUS(Status) ->
+    check_headers(Headers);
+check_reply(_Handler, {sendfile, Status, Headers, _Spec}) when ?IS_STATUS(Status) ->
+    check_headers(Headers);
+check_reply(Handler, {loop, Status, Headers, _State}) when ?IS_STATUS(Status) ->
+    ok = check_headers(Headers),
     case erlang:function_exported(Handler, handle_info, 3) of
         true ->
             ok;
@@ -358,6 +382,43 @@ check_reply(Handler, {loop, Status, _Headers, _State}) when is_integer(Status) -
     end;
 check_reply(_Handler, Reply) ->
     erlang:error({bad_reply, Reply}, none, [{error_info, #{module => ?MODULE}}]).
+
+%% Checked with the rest of the reply, before the flush commits a written session.
+%% Only the shape core itself relies on (it walks these headers and hands them on);
+%% what HTTP allows in a name or a value is the server's to enforce, at the one
+%% place every header passes through.
+check_headers(Headers) ->
+    case is_proper_list(Headers) of
+        true ->
+            case [Header || Header <- Headers, not is_header(Header)] of
+                [] ->
+                    ok;
+                [Bad | _] ->
+                    erlang:error({bad_reply_header, Bad}, none, [
+                        {error_info, #{module => ?MODULE}}
+                    ])
+            end;
+        false ->
+            erlang:error({bad_reply_headers, Headers}, none, [{error_info, #{module => ?MODULE}}])
+    end.
+
+is_proper_list(List) when is_list(List) ->
+    try length(List) of
+        _Length -> true
+    catch
+        error:badarg -> false
+    end;
+is_proper_list(_Other) ->
+    false.
+
+is_header({Name, Value}) when is_binary(Name), byte_size(Name) > 0 ->
+    try iolist_size(Value) of
+        _Size -> true
+    catch
+        error:badarg -> false
+    end;
+is_header(_Other) ->
+    false.
 
 check_supported({Kind, _Status, _Headers, _Payload}, Adapter) ->
     #{replies := Supported} = arizona_server_registry:capabilities(Adapter),
