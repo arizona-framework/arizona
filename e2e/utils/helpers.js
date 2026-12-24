@@ -75,15 +75,15 @@ export function serverFrames(page) {
     }
 
     /**
-     * The connect frame carrying the app's declared `az-*` names. It is sent once
-     * when the socket opens, not in response to anything the test did, so it is not
-     * a round-trip and must not count as one.
+     * The connect frame carrying the app's declared `az-*` names and the socket's
+     * request ID (`i`). It is sent once when the socket opens, not in response to
+     * anything the test did, so it is not a round-trip and must not count as one.
      * @param {string} frame
      */
     function isConnectNames(frame) {
         try {
-            const keys = Object.keys(JSON.parse(frame));
-            return keys.length === 1 && keys[0] === 'a';
+            const keys = Object.keys(JSON.parse(frame)).sort();
+            return keys.join() === 'a,i';
         } catch {
             return false;
         }
