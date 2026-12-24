@@ -11993,6 +11993,45 @@ describe('executeJS -- fetch', () => {
         await vi.waitFor(() => expect(document.title).toBe('Saved'));
     });
 
+    it("names the failed response's request ID in arizona:fetch-error", async () => {
+        const failed = vi.fn();
+        document.addEventListener('arizona:fetch-error', failed);
+        globalThis.fetch = vi.fn(() =>
+            Promise.resolve({
+                ok: false,
+                status: 500,
+                headers: new Headers({ 'x-request-id': 'rid-7' }),
+                text: () => Promise.resolve(''),
+            }),
+        );
+        try {
+            document.body.innerHTML = '<form method="post"></form>';
+            executeJS(document.querySelector('form'), null, [22, '/save', {}]);
+            await vi.waitFor(() => expect(failed).toHaveBeenCalled());
+            expect(failed.mock.calls[0][0].detail).toEqual({
+                url: '/save',
+                status: 500,
+                requestId: 'rid-7',
+            });
+        } finally {
+            document.removeEventListener('arizona:fetch-error', failed);
+        }
+    });
+
+    it('names no request ID when the request got no response', async () => {
+        const failed = vi.fn();
+        document.addEventListener('arizona:fetch-error', failed);
+        globalThis.fetch = vi.fn(() => Promise.reject(new TypeError('offline')));
+        try {
+            document.body.innerHTML = '<form method="post"></form>';
+            executeJS(document.querySelector('form'), null, [22, '/save', {}]);
+            await vi.waitFor(() => expect(failed).toHaveBeenCalled());
+            expect(failed.mock.calls[0][0].detail).toMatchObject({ url: '/save', requestId: null });
+        } finally {
+            document.removeEventListener('arizona:fetch-error', failed);
+        }
+    });
+
     it('treats an empty 2xx body (204, cookie-only) as success with no effects', async () => {
         const onErr = vi.fn();
         document.addEventListener('arizona:fetch-error', onErr);

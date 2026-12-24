@@ -954,7 +954,12 @@ function issueFetch(holder, slot, req) {
                         console.error('[arizona] fetch response effect threw');
                         reportCaught(err);
                     }
-                } else onError({ url, status: resp.status });
+                } else {
+                    // The ID the server's log lines name for this request (a
+                    // cross-origin one only when its cors `expose` lists it).
+                    const requestId = resp.headers?.get('x-request-id') ?? null;
+                    onError({ url, status: resp.status, requestId });
+                }
                 // Honor az-form-reset only on a 2xx success, so a validation
                 // error (a non-2xx) keeps the typed fields, and only the
                 // fields still showing what was sent -- and only for the last
@@ -977,7 +982,7 @@ function issueFetch(holder, slot, req) {
                 }
             }),
         ),
-    ).catch((error) => settle(() => onError({ url, error }), true));
+    ).catch((error) => settle(() => onError({ url, error, requestId: null }), true));
 }
 
 /**
