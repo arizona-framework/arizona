@@ -721,12 +721,12 @@ delete_resp_header(Req, Name) when is_binary(Name) ->
     ],
     Req#{resp_headers => Headers}.
 
--doc """
-Whether `Header` is a `{Name, Value}` pair whose `Name` is `Lower` (a lowercase
-name), compared ASCII case-insensitively, byte by byte: it never raises, whatever
-the pair holds, so a filter built on it cannot fail a response on a malformed
-header.
-""".
+%% Internal use only -- whether `Header` is a `{Name, Value}` pair whose `Name` is
+%% `Lower`, compared ASCII case-insensitively, byte by byte (`Lower` must already be
+%% lowercase, or nothing matches). It never raises, whatever the pair holds, so a
+%% filter built on it (`delete_resp_header/2`, `arizona_controller:dispatch/3`)
+%% cannot fail a response on a malformed header.
+-doc false.
 -spec is_header(Header, Lower) -> boolean() when
     Header :: term(),
     Lower :: binary().

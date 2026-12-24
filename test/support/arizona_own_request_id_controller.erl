@@ -2,8 +2,8 @@
 -moduledoc """
 **TEST FIXTURE.** Actions that set `x-request-id` in their own reply headers, in
 a case `arizona_controller:dispatch/3` must replace with the request's ID: a
-buffered reply and a stream. `odd/2` returns a header name no comparison may
-fail on, beside a session write the flush commits.
+buffered reply and a stream. `odd/2` returns, and stashes, a header name that is
+not UTF-8, which no comparison may fail on.
 """.
 
 -export([handle/2]).
