@@ -107,6 +107,10 @@ the listener keeps accepting and the reconnects land on it.
 
 ### Request access -- `arizona_req`
 
+Wrap each request with `arizona_req:new/3`, giving its `method`, `path`, `qs` and `request_id`:
+`path` and `qs` (without the `?`, empty when there is none) are the bytes the client sent, neither
+decoded nor normalized, and for a request `resolve_route/3` returns, the navigate target's.
+
 `parse_bindings/1` (binary keys, percent-decoded values), `parse_params/1` (form decoding: `+` is a
 space, each escape the octet it encodes, a bare key `true`; a key or value holding a malformed
 escape such as `%G1` is kept as written, its `+` still a space, never a `400`; an adapter may cap
@@ -179,6 +183,12 @@ A server whose router already expresses the rules (roadrunner) may compile to it
   `OPTIONS` gets `204` with the `Allow` set a `405` there would carry.
 
 ### Live pages
+
+A page load on a path with an empty segment or a trailing slash is answered with a `308` to the path
+without them, the query string kept, so a page has one URL. `arizona_http:reply/3` does it from
+`path` and `qs`: match such a path as usual and send what it returns. Only page loads are
+redirected; a navigate, a patch and an upgrade's `_az_path` are served as they are, and so is every
+other route kind.
 
 `arizona_http:reply(Handler, ArzReq, RouteOpts)` runs the pipeline and the render (or the halt)
 and returns `{Status, Headers, Body, ArzReq1}`. Send the headers as listed, add your framing (a

@@ -7,6 +7,8 @@
 -export([halt_keeps_redirect_and_cookie/1]).
 -export([reply_sends_flush_lines_then_content_type/1]).
 -export([reply_turns_a_halt_into_its_halt_reply/1]).
+-export([reply_redirects_to_the_standard_path/1]).
+-export([reply_serves_a_path_it_must_not_redirect/1]).
 -export([render_threads_cookie/1]).
 -export([render_answers_the_targets_content_type/1]).
 -export([render_refuses_a_cross_target_layout/1]).
@@ -48,6 +50,8 @@ groups() ->
             halt_keeps_redirect_and_cookie,
             reply_sends_flush_lines_then_content_type,
             reply_turns_a_halt_into_its_halt_reply,
+            reply_redirects_to_the_standard_path,
+            reply_serves_a_path_it_must_not_redirect,
             render_threads_cookie,
             render_answers_the_targets_content_type,
             render_refuses_a_cross_target_layout,
@@ -136,6 +140,51 @@ reply_turns_a_halt_into_its_halt_reply(Config) when is_list(Config) ->
         {303, [{~"x-request-id", ~"test-request"}, {~"location", ~"/login"}], <<>>, _},
         arizona_http:reply(arizona_about, arizona_req_test_adapter:new(#{}), #{middlewares => Mw})
     ).
+
+%% A page has one URL: another spelling of its path goes there, query string and
+%% all, before any middleware runs (it runs once, on the request that follows).
+reply_redirects_to_the_standard_path(Config) when is_list(Config) ->
+    Mw = [fun(_Req, _Bindings) -> error(ran) end],
+    [
+        ?assertMatch(
+            {Path, {308, [{~"x-request-id", _}, {~"location", Location}], <<>>, _}},
+            {Path,
+                arizona_http:reply(
+                    arizona_about,
+                    arizona_req_test_adapter:new(#{path => Path, qs => Qs}),
+                    #{middlewares => Mw}
+                )}
+        )
+     || {Path, Qs, Location} <:- [
+            {~"//docs", <<>>, ~"/docs"},
+            {~"/docs/", <<>>, ~"/docs"},
+            {~"/docs//intro", <<>>, ~"/docs/intro"},
+            {~"///docs///intro//", <<>>, ~"/docs/intro"},
+            {~"//", <<>>, ~"/"},
+            {~"/docs/", ~"a=%2F/&b&a=//", ~"/docs?a=%2F/&b&a=//"},
+            {~"//a%2Fb/%FF/%G1/", <<>>, ~"/a%2Fb/%FF/%G1"},
+            %% Not a redirect to that host.
+            {~"//evil.example/x", <<>>, ~"/evil.example/x"}
+        ]
+    ].
+
+%% The other half: a standard path is served, whatever its query holds, and so is one
+%% whose standard form a browser would read as another host.
+reply_serves_a_path_it_must_not_redirect(Config) when is_list(Config) ->
+    [
+        ?assertMatch(
+            {Path, {200, _, _, _}},
+            {Path,
+                arizona_http:reply(
+                    arizona_about,
+                    arizona_req_test_adapter:new(#{path => Path, qs => ~"x=//y/"}),
+                    #{}
+                )}
+        )
+     || Path <- [
+            ~"/", ~"/docs", ~"/docs/intro", ~"/a%2F%2Fb", ~"//\\evil.example", ~"//\t/evil.example"
+        ]
+    ].
 
 %% A middleware that stashes a cookie then continues. The rendered result threads
 %% the request out so the transport can flush the cookie onto the page response.

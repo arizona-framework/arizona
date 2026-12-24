@@ -44,6 +44,7 @@ internal state.
 -export([query_params_keep_a_malformed_escape_raw/1]).
 -export([wildcard_captures_are_percent_decoded/1]).
 -export([empty_segments_and_trailing_slash_are_ignored/1]).
+-export([page_load_is_redirected_to_the_standard_path/1]).
 -export([first_declared_route_wins/1]).
 -export([wildcard_matches_zero_and_many_segments/1]).
 -export([fully_shadowed_route_fails_to_start/1]).
@@ -215,6 +216,7 @@ groups() ->
                 query_params_keep_a_malformed_escape_raw,
                 wildcard_captures_are_percent_decoded,
                 empty_segments_and_trailing_slash_are_ignored,
+                page_load_is_redirected_to_the_standard_path,
                 first_declared_route_wins,
                 wildcard_matches_zero_and_many_segments,
                 fully_shadowed_route_fails_to_start,
@@ -821,9 +823,38 @@ wildcard_captures_are_percent_decoded(Config) ->
     {200, _, Body} = req(Config, ~"GET", ~"/wcb/%FF/a%2Fb/%41", []),
     ?assertEqual(#{~"rest" => [<<255>>, ~"a/b", ~"A"]}, binary_to_term(Body)).
 
+%% Routes match without them, and only a page load then goes to the page's one URL.
 empty_segments_and_trailing_slash_are_ignored(Config) ->
-    {200, _, Body} = req(Config, ~"GET", ~"//items//x/", []),
-    ?assertEqual(~"x", rendered(~"Item", Body)).
+    ?assertMatch({200, _, ~"ECHO_GET"}, req(Config, ~"GET", ~"//echo/", [])),
+    ?assertMatch({404, _, _}, req(Config, ~"GET", ~"//no//such/", [])),
+    Sock = live_socket(Config, ~"//"),
+    ok = navigate(Sock, ~"navigate", ~"//items//navtest/"),
+    {text, Resp} = arizona_wire_client:ws_recv(Sock),
+    ?assertMatch(#{~"o" := [[?OP_REPLACE, _, _]]}, json:decode(Resp)),
+    ?assertNotEqual(nomatch, binary:match(Resp, ~"navtest")),
+    ok = arizona_wire_client:ws_close(Sock).
+
+%% The query string goes along byte for byte, which needs the adapter to pass it as
+%% the client sent it (`qs` of `arizona_req:new/3`).
+page_load_is_redirected_to_the_standard_path(Config) ->
+    [
+        begin
+            {308, Headers, <<>>} = req(Config, Method, Path, []),
+            ?assertEqual({Method, Path, Location}, {Method, Path, header(~"location", Headers)})
+        end
+     || Method <- [~"GET", ~"HEAD"],
+        {Path, Location} <:- [
+            {~"//items//x/", ~"/items/x"},
+            {~"/items/x/?b=%2F&a=+&c", ~"/items/x?b=%2F&a=+&c"},
+            {~"//items/%FF", ~"/items/%FF"}
+        ]
+    ],
+    {200, _, Body} = req(Config, ~"GET", ~"/items/x", []),
+    ?assertEqual(~"x", rendered(~"Item", Body)),
+    %% A gate does not run for the spelling, only for the page.
+    {308, Gated, _} = req(Config, ~"GET", ~"/halt_redirect/", []),
+    ?assertEqual(~"/halt_redirect", header(~"location", Gated)),
+    ?assertEqual([], cookies(~"gate", Gated)).
 
 %% `/first/me` is declared before `/first/:id`; both match `/first/me`.
 first_declared_route_wins(Config) ->

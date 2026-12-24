@@ -20,7 +20,7 @@
 | `src/arizona_os.erl`                      | Native-shell (OS) capability command builders -- typed sugars (`set_title`, `focus`, `notify`, ...) plus the `command/2` escape hatch, all funnelled through the single `?EFFECT_OS` op   |
 | `src/arizona_stream.erl`                  | Pure stream data structure -- create, insert, delete, update, move, sort, reset, `clear_stream_pending/2`, `stream_keys/1`, drain marks (`drain_mark/1`, `undrained_ops/2`)               |
 | `src/arizona_stateful.erl`                | Behaviour for all live handlers (route-page roots + embedded `?stateful`) -- `mount`/`render`/`handle_*`/`unmount` callbacks, the `call_*` dispatchers, and `format_error/2`              |
-| `src/arizona_req.erl`                     | Opaque request -- eager `method`/`path`, lazy `bindings`/`params`/`cookies`/`headers`/`body`/`user_agent`, `redirect`/`halted_redirect`                                                   |
+| `src/arizona_req.erl`                     | Opaque request -- eager `method`/`path`/`qs`, lazy `bindings`/`params`/`cookies`/`headers`/`body`/`user_agent`, `redirect`/`halted_redirect`                                              |
 | `src/arizona_middleware.erl`              | Request-to-bindings middleware pipeline -- `apply_middlewares/3` runner, built-in steps (`extract/1`, `check_origin/2`, ...) + the HTTP response transform constructors (`etag/0`, ...)   |
 | `src/arizona_origin.erl`                  | CSRF Origin check -- `check/3` (same-origin authority+scheme, or `csrf_origins` allowlist; missing Origin ok); default-on `check_origin/2` step                                           |
 | `src/arizona_crypto.erl`                  | Signed/encrypted value primitives -- `sign/2,3`+`verify/2` (HMAC-SHA256) and `encrypt/2,3`+`decrypt/2` (AES-256-GCM), domain-separated by `Purpose`, optional `#{ttl}`                    |
@@ -2398,8 +2398,8 @@ option, and leaves the events unchecked.
 ## API -- `arizona_req.erl`
 
 Opaque request abstraction backed by the transport adapter. Constructed via
-`new/3(Adapter, Raw, #{method := ..., path := ...})`; other fields are lazy-loaded via the
-adapter's behaviour callbacks on first access and cached in the returned request.
+`new/3(Adapter, Raw, #{method := ..., path := ..., qs := ..., request_id := ...})`; other fields are
+lazy-loaded via the adapter's behaviour callbacks on first access and cached in the returned request.
 
 **Accessors** (eager):
 
@@ -2407,6 +2407,7 @@ adapter's behaviour callbacks on first access and cached in the returned request
 - `path/1` -- the logical route path, no query string. On a WebSocket SPA-navigate or upgrade
   this is the resolved route path (from `_az_path`), **not** the `/ws` transport path -- so it
   matches a plain HTTP GET to the same route on both transports
+- `qs/1` -- the raw query string of that URL, without its `?`; `params/1` is the parsed form
 - `scheme/1` -- the connection's own scheme (`https` only on TLS); what `check_origin/2` compares
   the `Origin` against, after folding in `X-Forwarded-Proto`
 - `request_id/1` -- the ID the adapter generated for the request, in the logger metadata as
@@ -2590,11 +2591,12 @@ middleware of the server itself) cannot guard a live page:
   (`/ws?_az_path=/admin/settings`), and a client on a public page can send a navigate frame for
   `/admin/settings`. The rule sees a request for `/ws`, or no request at all.
 - **One route answers several paths.** Empty segments and a trailing slash are ignored, so
-  `//admin/settings`, `/admin//settings` and `/admin/settings/` are all `/admin/settings`.
+  `//admin/settings`, `/admin//settings` and `/admin/settings/` are all `/admin/settings`. A page
+  load is redirected to that one, but a navigate frame is not.
 
-The second point holds for controller and asset routes too, and for a step that compares
-`arizona_req:path/1`, which is the path as the client sent it. Attach the gate to the routes it
-protects instead of testing the path:
+The second point holds for controller and asset routes too, which redirect nothing, and for a step
+that compares `arizona_req:path/1`, which is the path as the client sent it. Attach the gate to the
+routes it protects instead of testing the path:
 
 ```erlang
 Admin = #{middlewares => [{my_auth, require_admin}]},
@@ -2647,6 +2649,12 @@ followed by an unclosed `<!--` (or a raw-text or RCDATA element left unclosed, e
 with scripting on), which swallows the real one, so the forged set is the last match. Under a
 strict CSP that blocks the injected markup's own scripts, the allowed client then runs its
 `az-*` data as commands. A `?json` page has nowhere to embed and waits for the connect frame.
+
+A page has one URL. The router ignores empty segments and a trailing slash, so `/docs/` and `//docs`
+match the route `/docs`; `reply/3` answers a page load on such a path with a `308` to `/docs`, the
+query string kept as sent, before the route's middlewares run. Relative links on the page therefore
+always resolve against the path without the slash. A proxy in front that adds a trailing slash with
+a redirect of its own would loop with this one: turn it off there.
 
 - `render/3(Handler, Req, Opts)` -- returns one of (each threads the request back so the
   transport can flush any middleware-stashed response headers/cookies):

@@ -154,33 +154,21 @@ render(Handler, ArzReq, Opts) ->
 gets `arizona_req:flush/1`'s lines then its `content-type`. Either way the
 session is committed and the header lines are in send order, so the adapter
 only adds its own framing (a `content-length`) and replies.
+
+A page has one URL: a request whose path holds an empty segment or a trailing slash
+(`//docs/`), which the router matches all the same, is answered with a `308` to the
+path without them, its query string kept, before any middleware runs.
 """.
 -spec reply(Handler, ArzReq, Opts) -> reply() when
     Handler :: module(),
     ArzReq :: arizona_req:request(),
     Opts :: arizona_live:route_opts().
 reply(Handler, ArzReq, Opts) ->
-    %% Both flushes commit the session, which can raise (a store failure, a
-    %% session too large for its cookie): that is a page crash too.
-    case render(Handler, ArzReq, Opts) of
-        {halt, HaltReq} ->
-            flushed(
-                fun() ->
-                    {Status, Headers} = arizona_req:halt_reply(HaltReq),
-                    {Status, Headers, <<>>, HaltReq}
-                end,
-                {Handler, HaltReq},
-                Opts
-            );
-        {Outcome, Status, ContentType, Body, ArzReq1} when Outcome =:= ok; Outcome =:= error ->
-            flushed(
-                fun() ->
-                    Lines = arizona_req:flush(ArzReq1),
-                    {Status, Lines ++ [{~"content-type", ContentType}], Body, ArzReq1}
-                end,
-                {Handler, ArzReq1},
-                Opts
-            )
+    case standard_location(ArzReq) of
+        standard ->
+            serve(Handler, ArzReq, Opts);
+        {redirect, Location} ->
+            halted(Handler, arizona_req:redirect(ArzReq, 308, Location), Opts)
     end.
 
 -doc """
@@ -205,6 +193,57 @@ format_error({error_template_bad_return, {Mod, Fun}, Value}, _Stacktrace) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+%% The segments are the router's (`arizona_route_table`), so the target matches the
+%% same route. One a browser would read as another host (`/\host`, a tab before the
+%% second slash) is no redirect: that page is served where it is.
+standard_location(ArzReq) ->
+    Path = arizona_req:path(ArzReq),
+    case is_standard(Path) of
+        true ->
+            standard;
+        false ->
+            Segments = binary:split(Path, ~"/", [global, trim_all]),
+            Location = iolist_to_binary([$/, lists:join($/, Segments)]),
+            case arizona_req:location_kind(Location) of
+                local -> {redirect, with_qs(Location, arizona_req:qs(ArzReq))};
+                _Elsewhere -> standard
+            end
+    end.
+
+is_standard(~"/") -> true;
+is_standard(<<>>) -> true;
+is_standard(Path) -> binary:last(Path) =/= $/ andalso binary:match(Path, ~"//") =:= nomatch.
+
+with_qs(Location, <<>>) -> Location;
+with_qs(Location, Qs) -> <<Location/binary, "?", Qs/binary>>.
+
+serve(Handler, ArzReq, Opts) ->
+    %% Both flushes commit the session, which can raise (a store failure, a
+    %% session too large for its cookie): that is a page crash too.
+    case render(Handler, ArzReq, Opts) of
+        {halt, HaltReq} ->
+            halted(Handler, HaltReq, Opts);
+        {Outcome, Status, ContentType, Body, ArzReq1} when Outcome =:= ok; Outcome =:= error ->
+            flushed(
+                fun() ->
+                    Lines = arizona_req:flush(ArzReq1),
+                    {Status, Lines ++ [{~"content-type", ContentType}], Body, ArzReq1}
+                end,
+                {Handler, ArzReq1},
+                Opts
+            )
+    end.
+
+halted(Handler, HaltReq, Opts) ->
+    flushed(
+        fun() ->
+            {Status, Headers} = arizona_req:halt_reply(HaltReq),
+            {Status, Headers, <<>>, HaltReq}
+        end,
+        {Handler, HaltReq},
+        Opts
+    ).
 
 %% Whether the listener serves a `{reload, Path, _}` route:
 %% `arizona_route:build_opts/2` baked its path into the route's opts, so it is

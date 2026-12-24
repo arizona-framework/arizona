@@ -30,7 +30,12 @@ new() ->
     new(#{}).
 
 new(Raw) ->
-    arizona_req:new(?MODULE, Raw, #{method => ~"GET", path => ~"/", request_id => request_id(Raw)}).
+    arizona_req:new(?MODULE, Raw, #{
+        method => ~"GET",
+        path => maps:get(path, Raw, ~"/"),
+        qs => maps:get(qs, Raw, <<>>),
+        request_id => request_id(Raw)
+    }).
 
 %% A case naming its own ID sets `request_id` in the raw value, which a navigate
 %% rebuild reads back, as a real adapter keeps one ID for a session.
@@ -62,7 +67,7 @@ resolve_route(Path, Qs, #{routes := Routes} = Raw) ->
     case Routes of
         #{Path := {Handler, RouteOpts}} ->
             NavReq = arizona_req:new(?MODULE, Raw#{resolved_qs => Qs}, #{
-                method => ~"GET", path => Path, request_id => request_id(Raw)
+                method => ~"GET", path => Path, qs => Qs, request_id => request_id(Raw)
             }),
             {ok, Handler, RouteOpts, NavReq};
         #{} ->
