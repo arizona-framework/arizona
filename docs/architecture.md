@@ -2575,8 +2575,8 @@ request/transport coupling.
 Put a page's access check in its route's `middlewares`. They run for every way in: the page
 request, the WebSocket upgrade, and each navigate or patch.
 
-A rule on the request path that runs outside Arizona (a reverse proxy's `location`, a WAF, a server
-middleware ahead of Arizona's router) cannot guard a live page:
+A rule on the request path that runs outside Arizona (a reverse proxy's `location`, a WAF, a
+middleware of the server itself) cannot guard a live page:
 
 - **The WebSocket reaches every live route.** An upgrade names its page in the query
   (`/ws?_az_path=/admin/settings`), and a client on a public page can send a navigate frame for
@@ -2597,8 +2597,10 @@ Admin = #{middlewares => [{my_auth, require_admin}]},
 ]
 ```
 
-An asset route takes no steps, so serve files that need a check from a controller. A page already
-open when access is taken away is a separate case: see
+Only `live` and controller routes run steps; the listener refuses to start with one on any other
+route (`steps_not_run`). Serve files that need a check from a controller, gate the live routes
+rather than the `ws` route they connect through, and give an `mcp` route its `auth` option (see
+[mcp.md](mcp.md)). A page already open when access is taken away is a separate case: see
 [Ending live pages](#ending-live-pages----arizona_livedisconnect2) and
 [Event hooks](#event-hooks----on_event).
 

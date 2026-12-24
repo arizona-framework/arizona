@@ -11,7 +11,8 @@
 -export([methods_refuse_a_wildcard_inside_a_list/1]).
 -export([steps_put_check_origin_first_unless_opted_out/1]).
 -export([transforms_put_compression_outermost/1]).
--export([transforms_refuse_typos_and_asset_steps/1]).
+-export([transforms_refuse_typos/1]).
+-export([steps_are_refused_on_a_route_that_runs_none/1]).
 -export([live_and_controller_name_what_they_run/1]).
 -export([build_opts_derive_from_the_listener/1]).
 -export([malformed_on_event_is_refused/1]).
@@ -27,7 +28,8 @@ all() ->
         methods_refuse_a_wildcard_inside_a_list,
         steps_put_check_origin_first_unless_opted_out,
         transforms_put_compression_outermost,
-        transforms_refuse_typos_and_asset_steps,
+        transforms_refuse_typos,
+        steps_are_refused_on_a_route_that_runs_none,
         live_and_controller_name_what_they_run,
         build_opts_derive_from_the_listener,
         malformed_on_event_is_refused,
@@ -129,19 +131,53 @@ transforms_put_compression_outermost(Config) when is_list(Config) ->
     ),
     ?assertEqual([], arizona_route:transforms({ws, ~"/ws", #{}}, #{})).
 
-transforms_refuse_typos_and_asset_steps(Config) when is_list(Config) ->
+transforms_refuse_typos(Config) when is_list(Config) ->
     ?assertError(
         {unknown_http_transform, etga},
         arizona_route:transforms(
             {live, ~"/", page, #{middlewares => [{http_transform, etga}]}}, #{}
         )
-    ),
-    ?assertError(
-        {asset_middleware_not_transform, [{my_mod, my_step}]},
-        arizona_route:transforms(
-            {asset, ~"/a", {dir, "priv"}, #{middlewares => [{my_mod, my_step}]}}, #{}
-        )
     ).
+
+%% Nothing runs a step on these kinds, so an access check there would be a check
+%% that never happens: `kind/1`, which every adapter calls on every route, refuses
+%% it. A response transform beside it is not named.
+steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
+    Etag = arizona_middleware:etag(),
+    Step = {my_mod, my_step},
+    Routes = fun(Middlewares) ->
+        Opts = #{middlewares => Middlewares},
+        [
+            {ws, {ws, ~"/x", Opts}},
+            {asset, {asset, ~"/x", {dir, "priv"}, Opts}},
+            {mcp, {mcp, ~"/x", server, Opts}},
+            {reload, {reload, ~"/x", Opts}}
+        ]
+    end,
+    [
+        begin
+            Reason = {steps_not_run, Kind, ~"/x", [Step]},
+            ?assertError(Reason, arizona_route:kind(Route)),
+            #{general := Msg} = arizona_route:format_error(Reason, []),
+            Text = unicode:characters_to_binary(Msg),
+            lists:foreach(
+                fun(Part) ->
+                    ?assertNotEqual({Kind, nomatch}, {Kind, binary:match(Text, Part)})
+                end,
+                [atom_to_binary(Kind), ~"/x", ~"my_step", steps_advice(Kind)]
+            )
+        end
+     || {Kind, Route} <:- Routes([Etag, Step])
+    ],
+    [?assertEqual(Kind, arizona_route:kind(Route)) || {Kind, Route} <:- Routes([Etag])],
+    Opts = #{middlewares => [Step]},
+    ?assertEqual(live, arizona_route:kind({live, ~"/x", page, Opts})),
+    ?assertEqual(controller, arizona_route:kind({get, ~"/x", ctrl, Opts})).
+
+steps_advice(ws) -> ~"live routes";
+steps_advice(asset) -> ~"controller";
+steps_advice(mcp) -> ~"auth";
+steps_advice(reload) -> ~"drop".
 
 %% The listener option set, built once in core for every adapter: `compress`
 %% defaults on, `error_template` only when set, and `reload_url` from the
