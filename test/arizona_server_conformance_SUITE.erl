@@ -74,6 +74,7 @@ internal state.
 -export([cors_preflight_is_204_with_allow_origin/1]).
 -export([cors_plain_options_is_204_with_allow/1]).
 -export([cors_405_lists_options/1]).
+-export([cors_response_exposes_its_listed_headers/1]).
 %% Halts
 -export([halt_redirect_carries_location_and_cookie/1]).
 -export([bare_halt_is_403/1]).
@@ -242,7 +243,8 @@ groups() ->
             {cors, [], [
                 cors_preflight_is_204_with_allow_origin,
                 cors_plain_options_is_204_with_allow,
-                cors_405_lists_options
+                cors_405_lists_options,
+                cors_response_exposes_its_listed_headers
             ]},
             {halts, [], [
                 halt_redirect_carries_location_and_cookie,
@@ -451,7 +453,9 @@ main_routes(AssetDir) ->
         {post, ~"/cors_api", arizona_transform_probe_controller, #{
             check_origin => false,
             middlewares => [
-                arizona_middleware:cors(#{origins => [?TRUSTED], methods => [~"POST"]})
+                arizona_middleware:cors(#{
+                    origins => [?TRUSTED], methods => [~"POST"], expose => [~"x-probe", ~"x-other"]
+                })
             ]
         }},
         %% Halts
@@ -1137,6 +1141,21 @@ cors_plain_options_is_204_with_allow(Config) ->
 cors_405_lists_options(Config) ->
     {405, Headers, _} = req(Config, ~"PUT", ~"/cors_api", []),
     ?assertEqual(~"OPTIONS, POST", header(~"allow", Headers)).
+
+%% `expose` lists the response headers a cross-origin script may read, on the
+%% actual response to an allowed origin only: not to another origin, and not on
+%% the preflight.
+cors_response_exposes_its_listed_headers(Config) ->
+    Exposed = fun(Headers) -> header(~"access-control-expose-headers", Headers) end,
+    {_, Allowed, _} = req(Config, ~"POST", ~"/cors_api", [{~"origin", ?TRUSTED}]),
+    ?assertEqual(?TRUSTED, header(~"access-control-allow-origin", Allowed)),
+    ?assertEqual(~"x-probe, x-other", Exposed(Allowed)),
+    {_, Denied, _} = req(Config, ~"POST", ~"/cors_api", [{~"origin", ?EVIL}]),
+    ?assertEqual(undefined, Exposed(Denied)),
+    {204, Preflight, <<>>} = req(Config, ~"OPTIONS", ~"/cors_api", [
+        {~"origin", ?TRUSTED}, {~"access-control-request-method", ~"POST"}
+    ]),
+    ?assertEqual(undefined, Exposed(Preflight)).
 
 %% --------------------------------------------------------------------
 %% Halts

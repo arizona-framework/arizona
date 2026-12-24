@@ -136,8 +136,10 @@ transform({http_transform, compress}, #{headers := ReqHeaders}, {Status, Headers
 transform({http_transform, {cors, Config}}, #{headers := #{~"origin" := Origin}}, {S, H, B}) ->
     Allowed =
         case allowed_origin(Origin, Config) of
-            {true, Value} -> [{~"access-control-allow-origin", Value}] ++ credentials(Config);
-            false -> []
+            {true, Value} ->
+                [{~"access-control-allow-origin", Value}] ++ credentials(Config) ++ expose(Config);
+            false ->
+                []
         end,
     {S, H ++ Allowed ++ [{~"vary", ~"origin"}], B};
 transform({http_transform, security_headers}, Request, Response) ->
@@ -214,6 +216,13 @@ credentials(_Config) -> [].
 allow_headers(#{headers := [_ | _] = Headers}) ->
     [{~"access-control-allow-headers", join(Headers)}];
 allow_headers(_Config) ->
+    [].
+
+%% The response headers a cross-origin script may read beyond the safelisted
+%% ones; only on the actual response, which a preflight is not.
+expose(#{expose := [_ | _] = Headers}) ->
+    [{~"access-control-expose-headers", join(Headers)}];
+expose(_Config) ->
     [].
 
 max_age(#{max_age := Seconds}) -> [{~"access-control-max-age", integer_to_binary(Seconds)}];
