@@ -527,6 +527,27 @@ as rendered.
 -optional_callbacks([embed_attrs/2]).
 
 -doc """
+A document split around its view: what the layouts rendered before it, the view, and
+what they rendered after it.
+""".
+-type page_parts() :: {Before :: iodata(), View :: iodata(), After :: iodata()}.
+
+-export_type([page_parts/0]).
+
+-doc """
+`embed_attrs/2` for a page `arizona_static` generates, handed the document split
+around its view. A target whose static client swaps one page's view for another's
+also embeds what identifies `Before` and `After`, so the client swaps only between
+pages with the same markup around the view. What a swap brings along by itself is
+the target's to leave out: HTML hashes everything but the `<head>`. Optional: a
+target without it gets the whole document in `embed_attrs/2`, as does a page whose
+layouts dropped or repeated the view.
+""".
+-callback embed_static_page(Parts :: page_parts(), AttrNames :: [binary()]) -> iodata().
+
+-optional_callbacks([embed_static_page/2]).
+
+-doc """
 This target's wording of an error the core raises while compiling or rendering one
 of its templates.
 

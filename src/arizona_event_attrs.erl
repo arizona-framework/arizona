@@ -186,10 +186,13 @@ a command -- through its render target's `embed_attrs/2`, even when there
 are none: the client reads the last embed, so a page without one would leave it
 reading an element the page content holds. A target that does not implement the
 optional callback gets its document back as rendered.
+
+A `Render` that knows where the view sits returns the document as `{Before, View,
+After}`, for the target's `embed_static_page/2` if it has one.
 """.
 -spec embed(Roots, Render) -> {Backend, iodata()} when
     Roots :: [module()],
-    Render :: fun(() -> {Backend, iodata()}),
+    Render :: fun(() -> {Backend, iodata() | arizona_renderer:page_parts()}),
     Backend :: module().
 embed(Roots, Render) ->
     Saved = {get(?ATTRS_KEY), get(?MODS_KEY)},
@@ -197,14 +200,20 @@ embed(Roots, Render) ->
     try
         {Backend, Doc} = Render(),
         {Rendered, Mods} = drain(),
-        {Backend, embed_attrs(Backend, Doc, Rendered, Roots ++ Mods)}
+        {Backend, embed_names(Backend, Doc, Rendered, Roots ++ Mods)}
     after
         ok = restore(Saved)
     end.
 
-%% `embed_attrs/2` is optional: a target without it (a terminal) has no client
+%% Both callbacks are optional: a target with neither (a terminal) has no client
 %% script to read the names, so its document is left as rendered and unwalked.
-embed_attrs(Backend, Doc, Rendered, Roots) ->
+embed_names(Backend, {Before, View, After} = Parts, Rendered, Roots) ->
+    {module, Backend} = code:ensure_loaded(Backend),
+    case erlang:function_exported(Backend, embed_static_page, 2) of
+        true -> Backend:embed_static_page(Parts, lists:usort(Rendered ++ all(Roots)));
+        false -> embed_names(Backend, [Before, View, After], Rendered, Roots)
+    end;
+embed_names(Backend, Doc, Rendered, Roots) ->
     {module, Backend} = code:ensure_loaded(Backend),
     case erlang:function_exported(Backend, embed_attrs, 2) of
         true -> Backend:embed_attrs(Doc, lists:usort(Rendered ++ all(Roots)));
