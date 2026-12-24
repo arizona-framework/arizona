@@ -29,13 +29,64 @@ generated page sends no event); any extra keys are ignored, so a route's opts ma
 can be pasted in. A spec's own options override `DefaultOpts` key-wise (a map value
 like `bindings` is replaced, not deep-merged).
 
+## Collections
+
+A spec whose second element is a map renders one page per file of a directory,
+through one handler:
+
+```erlang
+arizona_static:generate(~"_site", [
+    {home_page, ~"index.html"},
+    {docs_page, #{
+        dir => {priv_dir, my_app, ~"pages"},
+        match => ~"docs/**/*.md",
+        load => {my_markdown, load}
+    }}
+]).
+```
+
+- `dir` -- the directory holding the files (required): a path, or
+  `{priv_dir, App, Path}` for one in an application's `priv`, as in an `asset`
+  route
+- `match` -- a `filelib:wildcard/2` pattern below `dir` (required). Only regular
+  files count, and a name starting with a dot, a directory's too, is skipped
+- `load` -- a `{Module, Function}` or a fun taking a file's path (a binary, `dir`
+  included) and returning the page's bindings (required). The file's format is
+  the loader's business: `arizona_static` never reads the file
+
+Where a page is written follows from its file's path below `dir`:
+`docs/forms.md` becomes `docs/forms/index.html`, and `docs/index.md` becomes
+`docs/index.html`. Two files naming one page (`docs/forms.md` and
+`docs/forms/index.md`) are a failure, and neither is written.
+
+Each page mounts with the spec's `bindings`, overridden by what `load`
+returned, plus two keys of its own that override both:
+
+- `path` -- the page's URL path from the root of the site, percent-encoded
+  (`~"/docs/forms/"`)
+- `pages` -- the loaded bindings, `path` included, of every page of the
+  collection in file path order, the page itself among them: what a navigation
+  is built from. A file that failed to load is left out
+
 ## Failures
 
 A spec that fails -- a `mount`/`render` crash, a non-map `Opts` in a 3-tuple
-spec, or a write error (a `filelib:ensure_dir`/`file:write_file` `{error, _}`) --
-is collected in `Failed` rather than stopping the batch; the caller decides what
-is fatal. A structurally-malformed spec (not a 2- or 3-tuple) still crashes --
-that's a caller bug, not a per-page failure.
+spec, a collection's `load` crash, or a write error (a
+`filelib:ensure_dir`/`file:write_file` `{error, _}`) -- is collected in `Failed`
+rather than stopping the batch; the caller decides what is fatal. A
+structurally-malformed spec (not a 2- or 3-tuple, or a collection with no `dir`,
+`match` or `load`) still crashes -- that's a caller bug, not a per-page failure.
+
+A page whose file an earlier spec of the batch wrote is a failure too,
+`{error, {already_written, Filename}}`, and leaves that file as it is.
+
+A failing page of a collection is reported as `{Handler, Outfile, Opts}`, the
+spec that would have written that page, `Opts` being the collection's own. Files
+naming one page are reported once, as `{error, {duplicate_outfile, Files}}`. A
+`dir` that cannot be read (`{error, enoent}`), an unknown `App`
+(`{error, bad_name}`), or a `match` that is no pattern, is absolute or has a
+`..` (`{error, {unsafe_match, Match}}`) fails the collection itself, reported as
+it was given.
 
 A crash is collected as the whole exception, `{Class, Reason, Stacktrace}` (see
 `t:failure/0`), so one bad page in a 200-page build still says *where* it broke
@@ -53,13 +104,13 @@ it does not match:
 [report(Spec, Failure) || {Spec, Failure} <:- Failed].
 
 %% `element(2, Spec)` is the Outfile in both `{Handler, Outfile}` and
-%% `{Handler, Outfile, Opts}`.
+%% `{Handler, Outfile, Opts}`, or the map of a collection whose `dir` is unreadable.
 report(Spec, {Class, Reason, Stacktrace}) ->
-    io:format("~ts: ~ts~n", [
+    io:format("~tp: ~ts~n", [
         element(2, Spec), erl_error:format_exception(Class, Reason, Stacktrace)
     ]);
 report(Spec, {error, Reason}) ->
-    io:format("~ts: write failed: ~p~n", [element(2, Spec), Reason]).
+    io:format("~tp: ~tp~n", [element(2, Spec), Reason]).
 ```
 
 ## Client commands on a static page
@@ -124,6 +175,8 @@ previously generated file behind.
 %% --------------------------------------------------------------------
 
 -export_type([spec/0]).
+-export_type([collection/0]).
+-export_type([loader/0]).
 -export_type([opts/0]).
 -export_type([failure/0]).
 
@@ -137,16 +190,28 @@ previously generated file behind.
     layouts => [arizona_render:layout()]
 }.
 
+%% Takes a file's path and returns the bindings of the page it becomes.
+-nominal loader() ::
+    {module(), atom()}
+    | fun((File :: binary()) -> arizona_template:bindings()).
+
+%% One page per file of `dir` that `match` selects.
+-nominal collection() :: #{
+    dir := file:filename_all() | {priv_dir, atom(), file:filename_all()},
+    match := unicode:chardata(),
+    load := loader()
+}.
+
 %% `Outfile` is relative to the `generate/2,3` `OutDir`.
 -nominal spec() ::
-    {module(), file:filename_all()}
-    | {module(), file:filename_all(), opts()}.
+    {module(), file:filename_all() | collection()}
+    | {module(), file:filename_all() | collection(), opts()}.
 
 %% Why one spec did not produce a file. The 3-tuple is a raised exception kept
 %% whole (an `erlang:raise/3`-shaped triple, so a caller can re-raise or hand it
-%% to `erl_error:format_exception/3`); the 2-tuple is a `file` module error
-%% returned rather than raised. The shapes are distinguishable by size, which a
-%% bare reason was not.
+%% to `erl_error:format_exception/3`); the 2-tuple is an error returned rather
+%% than raised: the `file` module's, or a collection's `duplicate_outfile`. The
+%% shapes are distinguishable by size, which a bare reason was not.
 -nominal failure() ::
     {Class :: error | exit | throw, Reason :: term(), Stacktrace :: [tuple()]}
     | {error, Reason :: term()}.
@@ -176,8 +241,9 @@ A spec is `{Handler, Outfile}` or `{Handler, Outfile, Opts}`, where `Outfile`
 is joined onto `OutDir` (an absolute `Outfile` bypasses `OutDir`, per standard
 `filename:join` behavior, and `..` segments are honoured too, so `~"../x.html"`
 lands beside `OutDir`; `Outfile` is the caller's own path, not untrusted input)
-and parent directories are created as needed. A spec's own `Opts` override
-`DefaultOpts` key-wise.
+and parent directories are created as needed. A `t:collection/0` in place of
+`Outfile` renders one page per file (see "Collections" above). A spec's own
+`Opts` override `DefaultOpts` key-wise.
 """.
 -spec generate(OutDir, Specs, DefaultOpts) -> {Written, Failed} when
     OutDir :: file:filename_all(),
@@ -186,47 +252,179 @@ and parent directories are created as needed. A spec's own `Opts` override
     Written :: [file:filename_all()],
     Failed :: [{spec(), failure()}].
 generate(OutDir, Specs, DefaultOpts) when is_list(Specs), is_map(DefaultOpts) ->
-    generate_loop(Specs, OutDir, DefaultOpts, [], []).
+    {Written, Failed, _Places} = lists:foldl(
+        fun(Spec, Acc) ->
+            lists:foldl(
+                fun(Page, PageAcc) -> generate_page(OutDir, Page, PageAcc) end,
+                Acc,
+                spec_pages(DefaultOpts, Spec)
+            )
+        end,
+        {[], [], #{}},
+        Specs
+    ),
+    {lists:reverse(Written), lists:reverse(Failed)}.
 
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
 
-generate_loop([], _OutDir, _DefaultOpts, Written, Failed) ->
-    {lists:reverse(Written), lists:reverse(Failed)};
-generate_loop([Spec | T], OutDir, DefaultOpts, Written, Failed) ->
-    case generate_spec(OutDir, DefaultOpts, Spec) of
-        {ok, Filename} ->
-            generate_loop(T, OutDir, DefaultOpts, [Filename | Written], Failed);
-        {failed, Failure} ->
-            generate_loop(T, OutDir, DefaultOpts, Written, [{Spec, Failure} | Failed])
+%% The pages of a spec, each `{page, Spec, OptsFun}` or already `{failed, Spec, Failure}`.
+spec_pages(DefaultOpts, {Handler, Collection} = Spec) when is_map(Collection) ->
+    collection_pages(DefaultOpts, Spec, Handler, Collection, #{});
+spec_pages(DefaultOpts, {Handler, Collection, Opts} = Spec) when is_map(Collection) ->
+    collection_pages(DefaultOpts, Spec, Handler, Collection, Opts);
+spec_pages(DefaultOpts, {_Handler, _Outfile} = Spec) ->
+    [{page, Spec, fun() -> DefaultOpts end}];
+spec_pages(DefaultOpts, {_Handler, _Outfile, Opts} = Spec) ->
+    [{page, Spec, fun() -> maps:merge(DefaultOpts, Opts) end}].
+
+%% Every file is loaded before any page renders, since each page is handed all of them.
+collection_pages(DefaultOpts, Spec, Handler, Collection, Opts) ->
+    #{dir := Source, match := Match, load := Load} = Collection,
+    try collection_files(Source, Match) of
+        {ok, Dir, Files} ->
+            ByOutfile = maps:groups_from_list(fun outfile/1, Files),
+            %% Each group keeps the files' order, so sorting the groups restores it.
+            Loaded = [load_page(Load, Dir, G) || G <- lists:sort(maps:values(ByOutfile))],
+            Pages = [Page || {ok, _Outfile, Page} <- Loaded],
+            [loaded_page(DefaultOpts, Handler, Opts, Result, Pages) || Result <- Loaded];
+        {error, _Reason} = Error ->
+            [{failed, Spec, Error}]
+    catch
+        Class:Reason:Stacktrace ->
+            [{failed, Spec, {Class, Reason, Stacktrace}}]
     end.
 
-generate_spec(OutDir, DefaultOpts, {Handler, Outfile}) ->
-    safe_generate(Handler, OutDir, Outfile, DefaultOpts, #{});
-generate_spec(OutDir, DefaultOpts, {Handler, Outfile, Opts}) ->
-    safe_generate(Handler, OutDir, Outfile, DefaultOpts, Opts).
+%% The files' paths relative to the directory, sorted: a wildcard's own order is per
+%% directory level.
+collection_files(Source, Match0) ->
+    Match = native_list(Match0),
+    maybe
+        ok ?= check_match(Match),
+        {ok, Dir} ?= collection_dir(Source),
+        {ok, _Names} ?= file:list_dir(Dir),
+        Files = [
+            native_binary(Name)
+         || Name <- filelib:wildcard(Match, native_list(Dir)), not hidden(Name)
+        ],
+        {ok, Dir, lists:sort([F || F <- Files, filelib:is_regular(filename:join(Dir, F))])}
+    end.
+
+%% A match outside the directory would name a page outside `OutDir`.
+check_match(Match) ->
+    case filename:pathtype(Match) =:= relative andalso not has_parent(Match) of
+        true -> ok;
+        false -> {error, {unsafe_match, Match}}
+    end.
+
+has_parent(Path) ->
+    lists:member("..", filename:split(Path)).
+
+hidden(Name) ->
+    lists:any(fun(Segment) -> hd(Segment) =:= $. end, filename:split(Name)).
+
+collection_dir({priv_dir, App, Path}) ->
+    case code:priv_dir(App) of
+        {error, bad_name} = Error -> Error;
+        PrivDir -> {ok, native_binary(filename:join(PrivDir, Path))}
+    end;
+collection_dir(Dir) ->
+    {ok, native_binary(Dir)}.
+
+%% A file name is a list of the characters its bytes hold in the node's file name
+%% encoding, which is Latin-1 under `LC_ALL=C`; as a binary it is those bytes.
+native_binary(Name) when is_binary(Name) ->
+    Name;
+native_binary(Name) ->
+    unicode:characters_to_binary(Name, unicode, file:native_name_encoding()).
+
+native_list(Name) ->
+    unicode:characters_to_list(Name, file:native_name_encoding()).
+
+load_page(Load, Dir, [File]) ->
+    Outfile = outfile(File),
+    try
+        Bindings = call_loader(Load, filename:join(Dir, File)),
+        {ok, Outfile, Bindings#{path => url_path(File)}}
+    catch
+        Class:Reason:Stacktrace ->
+            {failed, Outfile, {Class, Reason, Stacktrace}}
+    end;
+load_page(_Load, _Dir, [File | _] = Files) ->
+    {failed, outfile(File), {error, {duplicate_outfile, Files}}}.
+
+call_loader({Module, Function}, File) -> Module:Function(File);
+call_loader(Fun, File) -> Fun(File).
+
+loaded_page(DefaultOpts, Handler, Opts, {ok, Outfile, Page}, Pages) ->
+    {page, {Handler, Outfile, Opts}, fun() ->
+        PageOpts = maps:merge(DefaultOpts, Opts),
+        Shared = maps:get(bindings, PageOpts, #{}),
+        PageOpts#{bindings => maps:merge(Shared, Page#{pages => Pages})}
+    end};
+loaded_page(_DefaultOpts, Handler, Opts, {failed, Outfile, Failure}, _Pages) ->
+    {failed, {Handler, Outfile, Opts}, Failure}.
+
+%% `docs/forms.md` is the page `docs/forms/`, and `docs/index.md` the page `docs/`.
+page_segments(File) ->
+    Segments = filename:split(filename:rootname(File)),
+    case lists:last(Segments) of
+        ~"index" -> lists:droplast(Segments);
+        _Name -> Segments
+    end.
+
+outfile(File) ->
+    filename:join(page_segments(File) ++ [~"index.html"]).
+
+url_path(File) ->
+    iolist_to_binary([$/, [[uri_string:quote(Segment), $/] || Segment <- page_segments(File)]]).
 
 %% A raised failure is collected WHOLE -- class, reason, and stacktrace -- so one
 %% bad page in a large batch still says what failed and where (including the
 %% `{arizona_loc, {Module, Line}, _}` wrapper `arizona_render` attaches). The
 %% batch does not stop either way; the 3-tuple also tells a raise apart from a
 %% write error's `{error, Reason}`, which the bare-reason shape could not. The
-%% opts merge runs inside the `try` too: a non-map `Opts` is one bad page, and
-%% raised outside it would abort the batch and lose the paths already written.
-safe_generate(Handler, OutDir, Outfile, DefaultOpts, SpecOpts) ->
+%% opts merge (`OptsFun`) runs inside the `try` too: a non-map `Opts` is one bad page,
+%% and raised outside it would abort the batch and lose the paths already written.
+generate_page(_OutDir, {failed, Spec, Failure}, {Written, Failed, Places}) ->
+    {Written, [{Spec, Failure} | Failed], Places};
+generate_page(OutDir, {page, Spec, OptsFun}, {Written, Failed, Places}) ->
     try
-        Filename = filename:join(OutDir, Outfile),
-        case generate_one(Handler, Filename, maps:merge(DefaultOpts, SpecOpts)) of
-            ok ->
-                {ok, Filename};
-            {error, _Reason} = Error ->
-                {failed, Error}
+        Filename = filename:join(OutDir, element(2, Spec)),
+        maybe
+            Place = place(Filename),
+            ok ?= check_unwritten(Filename, Place, Places),
+            ok ?= generate_one(element(1, Spec), Filename, OptsFun()),
+            {ok, Filename, Place}
         end
+    of
+        {ok, File, Taken} -> {[File | Written], Failed, Places#{Taken => true}};
+        {error, _Reason} = Error -> {Written, [{Spec, Error} | Failed], Places}
     catch
         Class:Reason:Stacktrace ->
-            {failed, {Class, Reason, Stacktrace}}
+            {Written, [{Spec, {Class, Reason, Stacktrace}} | Failed], Places}
     end.
+
+%% A second page for one file would replace the first and still count as written.
+check_unwritten(Filename, Place, Places) when is_map_key(Place, Places) ->
+    {error, {already_written, Filename}};
+check_unwritten(_Filename, _Place, _Places) ->
+    ok.
+
+%% One spelling for every path to a file: absolute, with no `.` or `..` left.
+place(Filename) ->
+    Segments = filename:split(filename:absname(native_binary(Filename))),
+    lists:foldl(
+        fun
+            (~".", Above) -> Above;
+            (~"..", [Root]) -> [Root];
+            (~"..", [_Dir | Above]) -> Above;
+            (Segment, Above) -> [Segment | Above]
+        end,
+        [],
+        Segments
+    ).
 
 generate_one(Handler, Filename, Opts) when is_atom(Handler), is_map(Opts) ->
     maybe

@@ -32,6 +32,7 @@
     fingerprint_absent_when_no_f/1,
     fingerprint_payload_with_f/1,
     fingerprint_payload_without_f/1,
+    template_without_f_updates_as_markup/1,
     fingerprint_payload_local_slots/1,
     fingerprint_payload_local_content_escaped/1,
     fingerprint_propagated_in_diff/1,
@@ -268,6 +269,7 @@ groups() ->
         {fingerprint, [parallel], [
             fingerprint_payload_with_f,
             fingerprint_payload_without_f,
+            template_without_f_updates_as_markup,
             fingerprint_payload_local_slots,
             fingerprint_payload_local_content_escaped,
             fingerprint_propagated_in_render,
@@ -2199,6 +2201,14 @@ fingerprint_payload_with_f(Config) when is_list(Config) ->
             <<"d">> => [<<"val">>]
         },
         Result
+    ).
+
+%% A template built by hand (a loader's, not the transform's) has no fingerprint. Its
+%% update is tagged as markup: the client writes a bare string into a text node.
+template_without_f_updates_as_markup(Config) when is_list(Config) ->
+    ?assertEqual(
+        #{~"raw" => ~"<b>x</b>"},
+        arizona_render:zip_or_fp(#{s => [~"<b>", ~"</b>"], d => [{~"0", ~"x"}]})
     ).
 
 fingerprint_payload_without_f(Config) when is_list(Config) ->
