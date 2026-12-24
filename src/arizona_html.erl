@@ -189,7 +189,7 @@ az_attr(Az) ->
 %% tag is followed by the newline the parser drops, and the content keeps its own. In
 %% foreign content (an SVG `textArea`) nothing is dropped.
 element_open_end(Tag, undefined) ->
-    case ascii_lowercase(Tag) of
+    case arizona_ascii:lowercase(Tag) of
         ~"textarea" -> ~">\n";
         _Other -> ~">"
     end;
@@ -286,19 +286,13 @@ content_slot_close() ->
 %% Both callers run in the parse transform, at compile time, so the lowercasing
 %% costs nothing at render. (`neutralize_raw_text/4`'s own tag test is on the render path and
 %% uses a comparison that allocates nothing -- see raw_text_mode/1.)
+%% ASCII only (`arizona_ascii`), as the browser folds names: `string:lowercase/1`
+%% maps the Kelvin sign (U+212A) to `k`, which classified `lin\x{212A}` as the void
+%% `link` while the browser sees an unknown element.
 tag_name(Tag) when is_binary(Tag) ->
-    ascii_lowercase(Tag);
+    arizona_ascii:lowercase(Tag);
 tag_name(Tag) ->
-    ascii_lowercase(atom_to_binary(Tag)).
-
-%% ASCII only, as the browser folds names: `string:lowercase/1` maps the Kelvin
-%% sign (U+212A) to `k`, which classified `lin\x{212A}` as the void `link` while
-%% the browser sees an unknown element.
-ascii_lowercase(Name) ->
-    <<<<(ascii_lower(C))>> || <<C>> <= Name>>.
-
-ascii_lower(C) when C >= $A, C =< $Z -> C + ($a - $A);
-ascii_lower(C) -> C.
+    arizona_ascii:lowercase(atom_to_binary(Tag)).
 
 -spec is_void(arizona_renderer:tag()) -> boolean().
 is_void(Tag) ->
@@ -642,7 +636,7 @@ last_bytes([H | T], N) ->
 %% only whitespace and at most one `</html>` follow it (ASCII case-insensitive, as
 %% the parser reads tags), else `none`.
 body_close(End) ->
-    Trimmed = drop_html(trim_end(ascii_lowercase(End))),
+    Trimmed = drop_html(trim_end(arizona_ascii:lowercase(End))),
     Pos = byte_size(Trimmed) - 7,
     case Trimmed of
         <<_:Pos/binary, "</body>">> -> Pos;
@@ -715,7 +709,7 @@ supports_keyed_item_ops() -> true.
 implied_attrs(Tag, Names) ->
     case tag_name(Tag) of
         ~"form" ->
-            Lower = [ascii_lowercase(N) || N <- Names],
+            Lower = [arizona_ascii:lowercase(N) || N <- Names],
             case lists:member(~"az-submit", Lower) andalso not lists:member(~"method", Lower) of
                 true -> [{~"method", ~"post"}];
                 false -> []
@@ -759,7 +753,7 @@ controlled(_Tag, _Part, _Foreign) ->
     false.
 
 controlled_part(Tag, {attr, Name}) ->
-    case {Tag, ascii_lowercase(Name)} of
+    case {Tag, arizona_ascii:lowercase(Name)} of
         {~"input", ~"value"} -> true;
         {~"input", ~"checked"} -> true;
         {~"select", ~"value"} -> true;
@@ -1113,7 +1107,7 @@ name_end(Bin, Pos) ->
 %% A name as the parser compares it, ASCII case folded; most are lowercase already.
 fold_name(Name) ->
     case has_upper(Name) of
-        true -> ascii_lowercase(Name);
+        true -> arizona_ascii:lowercase(Name);
         false -> Name
     end.
 

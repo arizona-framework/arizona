@@ -1,13 +1,12 @@
--module(arizona_http_bytes).
+-module(arizona_ascii).
 -moduledoc """
-Byte-wise helpers for the HTTP tokens a request carries (header values such as
-`Origin`, `X-Forwarded-Proto`, `Accept-Encoding`, `If-None-Match`).
+ASCII operations on binaries that need not be UTF-8: a request header the client
+sent, a tag or attribute name.
 
-A request header is the client's bytes, UTF-8 or not, so these never look at
-characters: `string:trim/1`, `string:lowercase/1` and `string:equal/3` raise
-`badarg` on bytes that are not UTF-8, which would turn such a header into a 500.
-The tokens compared are ASCII, and the whitespace around them is space or tab
-(RFC 9110 OWS), so byte-wise is also what the protocol means.
+They work byte by byte and never decode characters, so they never raise on bytes
+that are not UTF-8, where `string:lowercase/1` and `string:trim/1` would (turning a
+client's header into a 500). Only ASCII letters change case, and only spaces and
+tabs are trimmed (RFC 9110 OWS), which is what the protocols these serve mean.
 """.
 
 %% --------------------------------------------------------------------

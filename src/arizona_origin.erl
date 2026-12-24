@@ -140,7 +140,7 @@ same_scheme(OriginScheme, https) ->
 %% already lowercase, so an uppercase `csrf_origins` entry is an operator typo that
 %% should still match its lowercased origin, not silently 403.
 allowlisted(Origin) ->
-    lists:member(arizona_http_bytes:lowercase(Origin), allowlist()).
+    lists:member(arizona_ascii:lowercase(Origin), allowlist()).
 
 %% The lowercased allowlist, cached in persistent_term keyed by the RAW app-env
 %% value (a cheap read), so the `{env, ...}` resolution and per-entry lowercasing
@@ -170,10 +170,10 @@ allowlist() ->
 %% entry that is not iodata at all cannot be guessed at, so it fails naming
 %% itself instead of surfacing as a `badarg` from inside the compare.
 normalize_origin(Origin) when is_binary(Origin) ->
-    arizona_http_bytes:lowercase(Origin);
+    arizona_ascii:lowercase(Origin);
 normalize_origin(Origin) ->
     try
-        arizona_http_bytes:lowercase(iolist_to_binary(Origin))
+        arizona_ascii:lowercase(iolist_to_binary(Origin))
     catch
         error:badarg ->
             erlang:error({invalid_csrf_origin, Origin}, none, [
@@ -191,4 +191,4 @@ normalize_origin(Origin) ->
 ascii_equal(A, A) ->
     true;
 ascii_equal(A, B) ->
-    arizona_http_bytes:lowercase(A) =:= arizona_http_bytes:lowercase(B).
+    arizona_ascii:lowercase(A) =:= arizona_ascii:lowercase(B).

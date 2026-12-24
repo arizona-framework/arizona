@@ -174,7 +174,7 @@ revalidate(IfNoneMatch, Tag, Headers, Body) ->
     end.
 
 weak(Tag) ->
-    case arizona_http_bytes:trim(Tag) of
+    case arizona_ascii:trim(Tag) of
         <<"W/", Opaque/binary>> -> Opaque;
         Opaque -> Opaque
     end.
@@ -184,12 +184,12 @@ weak(Tag) ->
 accepts_gzip(AcceptEncoding) ->
     lists:any(
         fun(Coding) ->
-            case [arizona_http_bytes:trim(P) || P <- binary:split(Coding, ~";", [global])] of
+            case [arizona_ascii:trim(P) || P <- binary:split(Coding, ~";", [global])] of
                 [Name | Params] when Name =:= ~"gzip"; Name =:= ~"*" -> nonzero_quality(Params);
                 _Other -> false
             end
         end,
-        binary:split(arizona_http_bytes:lowercase(AcceptEncoding), ~",", [global])
+        binary:split(arizona_ascii:lowercase(AcceptEncoding), ~",", [global])
     ).
 
 nonzero_quality(Params) ->
@@ -229,7 +229,7 @@ allow_headers(_Config, _RequestHeaders) ->
 %% A CORS header the response already carries (an action set it) is the action's:
 %% only the ones it lacks are added, so the two never go out side by side.
 unset(Added, Headers) ->
-    Present = [arizona_http_bytes:lowercase(Name) || {Name, _Value} <- Headers, is_binary(Name)],
+    Present = [arizona_ascii:lowercase(Name) || {Name, _Value} <- Headers, is_binary(Name)],
     [Header || {Name, _Value} = Header <- Added, not lists:member(Name, Present)].
 
 %% The response headers a cross-origin script may read beyond the safelisted
