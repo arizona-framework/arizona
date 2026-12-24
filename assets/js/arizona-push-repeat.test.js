@@ -284,7 +284,12 @@ describe('push_event on_repeat: drop', () => {
                 );
                 const form = /** @type {HTMLFormElement} */ (document.getElementById('f'));
                 const settleFetch = async (i) => {
-                    pending[i]({ ok: true, status: 200, text: () => Promise.resolve('') });
+                    pending[i]({
+                        ok: true,
+                        status: 200,
+                        headers: new Headers(),
+                        text: () => Promise.resolve(''),
+                    });
                     await new Promise((r) => setTimeout(r, 0));
                 };
                 // The event outlives the request...

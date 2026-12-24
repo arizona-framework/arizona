@@ -11,9 +11,9 @@ test('fetch runs on_error commands and fires arizona:fetch-error when the respon
 
     // Capture the arizona:fetch-error DOM event the failure path dispatches.
     await page.evaluate(() => {
-        window.__fetchError = false;
-        document.addEventListener('arizona:fetch-error', () => {
-            window.__fetchError = true;
+        window.__fetchError = null;
+        document.addEventListener('arizona:fetch-error', (e) => {
+            window.__fetchError = e.detail;
         });
     });
 
@@ -27,6 +27,13 @@ test('fetch runs on_error commands and fires arizona:fetch-error when the respon
     await expect(page.locator('#fetch-status')).toHaveClass(/errored/);
     await expect(page.locator('#fetch-status')).toHaveAttribute('data-errored', 'yes');
 
-    // The failure path also dispatched arizona:fetch-error on document.
-    await expect.poll(() => page.evaluate(() => window.__fetchError)).toBe(true);
+    // The failure path also dispatched arizona:fetch-error on document, naming the
+    // request ID the response carried, the one the server's log lines name.
+    await expect
+        .poll(() => page.evaluate(() => window.__fetchError))
+        .toEqual({
+            url: expect.any(String),
+            status: 500,
+            requestId: expect.stringMatching(/^[0-9a-f]{16}$/),
+        });
 });

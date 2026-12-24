@@ -5899,7 +5899,12 @@ describe('crash and mount-failure recovery', () => {
     it('keeps the restored fields of an az-form-reset fetch form', async () => {
         const originalFetch = globalThis.fetch;
         globalThis.fetch = vi.fn(() =>
-            Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('') }),
+            Promise.resolve({
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                text: () => Promise.resolve(''),
+            }),
         );
         try {
             await crashAndRemount(formView('[22,"/save",{}]', ' az-form-reset'));
@@ -7652,6 +7657,7 @@ describe('navigation scroll', () => {
                 ok: true,
                 status: 200,
                 url,
+                headers: new Headers(),
                 text: () => Promise.resolve(body),
             });
         });
@@ -9755,7 +9761,12 @@ describe('fetch in flight', () => {
 
     /** A fake Response; `body` is the raw text. */
     function response(status, body) {
-        return { ok: status >= 200 && status < 300, status, text: () => Promise.resolve(body) };
+        return {
+            ok: status >= 200 && status < 300,
+            status,
+            headers: new Headers(),
+            text: () => Promise.resolve(body),
+        };
     }
 
     /** @returns {Promise<any>} a fresh module with `html` as an open live page */
@@ -10556,7 +10567,12 @@ describe('fetch in flight', () => {
                 document.addEventListener('done', done);
                 try {
                     submit('f');
-                    pending[0].resolve({ ok: true, status: 200, text: () => body });
+                    pending[0].resolve({
+                        ok: true,
+                        status: 200,
+                        headers: new Headers(),
+                        text: () => body,
+                    });
                     await flush();
                     submit('f');
                     finish('{"e":[[9,"done",{}]]}');
@@ -10856,6 +10872,7 @@ describe('fetch in flight', () => {
                     pending[0].resolve({
                         ok: true,
                         status: 200,
+                        headers: new Headers(),
                         text: () => Promise.reject(new TypeError('network error')),
                     });
                     await flush();
@@ -11937,6 +11954,7 @@ describe('executeJS -- fetch', () => {
         return {
             ok: true,
             status: 200,
+            headers: new Headers(),
             text: () => Promise.resolve(JSON.stringify({ e: effects })),
         };
     }
@@ -11993,11 +12011,79 @@ describe('executeJS -- fetch', () => {
         await vi.waitFor(() => expect(document.title).toBe('Saved'));
     });
 
+    it("names the failed response's request ID in arizona:fetch-error", async () => {
+        const failed = vi.fn();
+        document.addEventListener('arizona:fetch-error', failed);
+        globalThis.fetch = vi.fn(() =>
+            Promise.resolve({
+                ok: false,
+                status: 500,
+                headers: new Headers({ 'x-request-id': 'rid-7' }),
+                text: () => Promise.resolve(''),
+            }),
+        );
+        try {
+            document.body.innerHTML = '<form method="post"></form>';
+            executeJS(document.querySelector('form'), null, [22, '/save', {}]);
+            await vi.waitFor(() => expect(failed).toHaveBeenCalled());
+            expect(failed.mock.calls[0][0].detail).toEqual({
+                url: '/save',
+                status: 500,
+                requestId: 'rid-7',
+            });
+        } finally {
+            document.removeEventListener('arizona:fetch-error', failed);
+        }
+    });
+
+    it('names the request ID of a response whose body could not be read', async () => {
+        const failed = vi.fn();
+        document.addEventListener('arizona:fetch-error', failed);
+        globalThis.fetch = vi.fn(() =>
+            Promise.resolve({
+                ok: false,
+                status: 502,
+                headers: new Headers({ 'x-request-id': 'rid-9' }),
+                text: () => Promise.reject(new TypeError('body cut')),
+            }),
+        );
+        try {
+            document.body.innerHTML = '<form method="post"></form>';
+            executeJS(document.querySelector('form'), null, [22, '/save', {}]);
+            await vi.waitFor(() => expect(failed).toHaveBeenCalled());
+            expect(failed.mock.calls[0][0].detail).toMatchObject({
+                url: '/save',
+                requestId: 'rid-9',
+            });
+        } finally {
+            document.removeEventListener('arizona:fetch-error', failed);
+        }
+    });
+
+    it('names no request ID when the request got no response', async () => {
+        const failed = vi.fn();
+        document.addEventListener('arizona:fetch-error', failed);
+        globalThis.fetch = vi.fn(() => Promise.reject(new TypeError('offline')));
+        try {
+            document.body.innerHTML = '<form method="post"></form>';
+            executeJS(document.querySelector('form'), null, [22, '/save', {}]);
+            await vi.waitFor(() => expect(failed).toHaveBeenCalled());
+            expect(failed.mock.calls[0][0].detail).toMatchObject({ url: '/save', requestId: null });
+        } finally {
+            document.removeEventListener('arizona:fetch-error', failed);
+        }
+    });
+
     it('treats an empty 2xx body (204, cookie-only) as success with no effects', async () => {
         const onErr = vi.fn();
         document.addEventListener('arizona:fetch-error', onErr);
         globalThis.fetch = vi.fn(() =>
-            Promise.resolve({ ok: true, status: 204, text: () => Promise.resolve('') }),
+            Promise.resolve({
+                ok: true,
+                status: 204,
+                headers: new Headers(),
+                text: () => Promise.resolve(''),
+            }),
         );
 
         executeJS(document.body, null, [22, '/account', {}]);
@@ -12053,6 +12139,7 @@ describe('executeJS -- fetch', () => {
             Promise.resolve({
                 ok: false,
                 status: 422,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[14, 'Invalid']] })),
             }),
         );
@@ -12071,7 +12158,12 @@ describe('executeJS -- fetch', () => {
     it('runs on_error and dispatches arizona:fetch-error on a non-2xx with no effects body', async () => {
         document.title = 'Old';
         globalThis.fetch = vi.fn(() =>
-            Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('') }),
+            Promise.resolve({
+                ok: false,
+                status: 500,
+                headers: new Headers(),
+                text: () => Promise.resolve(''),
+            }),
         );
         const onErr = vi.fn();
         document.addEventListener('arizona:fetch-error', onErr);
@@ -12617,6 +12709,7 @@ describe('executeJS -- fetch', () => {
             Promise.resolve({
                 ok: false,
                 status: 422,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[14, 'Err']] })),
             }),
         );
@@ -12703,7 +12796,12 @@ describe('fetch + az-form-reset via the submit listener', () => {
             () =>
                 new Promise((res) => {
                     resolveFetch = () =>
-                        res({ ok: true, status: 200, text: () => Promise.resolve('') });
+                        res({
+                            ok: true,
+                            status: 200,
+                            headers: new Headers(),
+                            text: () => Promise.resolve(''),
+                        });
                 }),
         );
 
@@ -12751,7 +12849,12 @@ describe('fetch + az-form-reset via the submit listener', () => {
             () =>
                 new Promise((res) => {
                     resolveFetch = () =>
-                        res({ ok: true, status: 200, text: () => Promise.resolve('') });
+                        res({
+                            ok: true,
+                            status: 200,
+                            headers: new Headers(),
+                            text: () => Promise.resolve(''),
+                        });
                 }),
         );
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -12796,7 +12899,12 @@ describe('fetch + az-form-reset via the submit listener', () => {
             () =>
                 new Promise((res) => {
                     resolveFetch = () =>
-                        res({ ok: true, status: 200, text: () => Promise.resolve('') });
+                        res({
+                            ok: true,
+                            status: 200,
+                            headers: new Headers(),
+                            text: () => Promise.resolve(''),
+                        });
                 }),
         );
 
@@ -12829,6 +12937,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved']] })),
             }),
         );
@@ -12862,6 +12971,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -12890,6 +13000,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -12919,6 +13030,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -12947,6 +13059,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -12976,6 +13089,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -13010,6 +13124,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
         resolveFetch({
             ok: true,
             status: 200,
+            headers: new Headers(),
             text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', {}]] })),
         });
 
@@ -13036,6 +13151,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
+                headers: new Headers(),
                 text: () =>
                     Promise.resolve(
                         url === '/first' ? JSON.stringify({ e: [[22, '/second', {}]] }) : '',
@@ -13067,6 +13183,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
+                headers: new Headers(),
                 text: () => Promise.resolve(JSON.stringify({ e: [[17, 'msg', 'new']] })),
             }),
         );
@@ -13105,7 +13222,12 @@ describe('fetch + az-form-reset via the submit listener', () => {
         input.value = 'typed';
 
         globalThis.fetch = vi.fn(() =>
-            Promise.resolve({ ok: false, status: 422, text: () => Promise.resolve('') }),
+            Promise.resolve({
+                ok: false,
+                status: 422,
+                headers: new Headers(),
+                text: () => Promise.resolve(''),
+            }),
         );
 
         try {

@@ -1051,7 +1051,11 @@ handle_event(~"inc", _P, B) ->
   over the existing WebSocket and the view re-renders via `handle_event` (no pubsub); broadcast over
   `arizona_pubsub` only to reach **other** views. `on_error` (plus an `arizona:fetch-error` DOM
   event) runs only when there is no usable effects body -- a non-JSON page, an empty non-2xx, or a
-  network failure. A response whose page was replaced before it landed (a navigate, or a patch the
+  network failure. The event's detail is `{url, status, requestId}`, `requestId` the response's
+  `x-request-id` (the ID the server's log lines name; a cross-origin response gives it only when
+  its cors `expose` lists it), or `{url, error, requestId}` when the request or its body failed,
+  `requestId` `null` only when no response came.
+  A response whose page was replaced before it landed (a navigate, or a patch the
   server degraded to a replace) applies nothing, as a full load would: no effects, no `on_error`, no
   reset; nor does one landing while a navigate's reply is still owed. A navigate the server answers
   with a full load replaces nothing until the page unloads, so a response landing after that answer

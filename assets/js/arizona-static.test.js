@@ -116,7 +116,12 @@ describe('static client (no server)', () => {
             form.requestSubmit();
             expect(fetch).toHaveBeenCalledTimes(1);
             expect(form.hasAttribute('az-busy')).toBe(true);
-            pending[0]({ ok: true, status: 200, text: () => Promise.resolve('') });
+            pending[0]({
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                text: () => Promise.resolve(''),
+            });
             await new Promise((r) => setTimeout(r, 0));
             expect(form.hasAttribute('az-busy')).toBe(false);
             form.requestSubmit();

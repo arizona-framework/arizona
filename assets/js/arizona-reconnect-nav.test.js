@@ -882,6 +882,7 @@ describe('a navigation and a crash', () => {
                 ok: true,
                 status: 200,
                 url: 'http://localhost:3000/api',
+                headers: new Headers(),
                 text: () =>
                     Promise.resolve(
                         JSON.stringify({ e: [[JS_NAVIGATE, '/login', { full: true }]] }),
@@ -916,6 +917,7 @@ describe('a navigation and a crash', () => {
                 ok: true,
                 status: 200,
                 url: 'http://localhost:3000/api',
+                headers: new Headers(),
                 text: () =>
                     Promise.resolve(
                         JSON.stringify({ e: [[JS_NAVIGATE, '/next', { full: true }]] }),
