@@ -84,4 +84,6 @@ bad_stream_header(Req, _Ctx) ->
     Ctx :: arizona_controller:context(),
     Reply :: term().
 improper_headers(Req, _Ctx) ->
-    {{200, [{~"x-a", ~"1"} | tail], <<>>}, arizona_req:put_session(Req, ~"k", ~"v")}.
+    %% Built on purpose: a list whose tail is no list.
+    Headers = lists:append([{~"x-a", ~"1"}], tail),
+    {{200, Headers, <<>>}, arizona_req:put_session(Req, ~"k", ~"v")}.
