@@ -80,7 +80,6 @@ groups() ->
             error_reply_is_never_cached,
             flush_crash_answers_a_bare_500,
             halt_flush_crash_answers_a_bare_500,
-            render_crash_commits_the_middleware_session,
             format_error_names_a_unicode_template
         ]},
         %% Sequential and last: these set node-wide state (the reloader's persistent
@@ -92,6 +91,7 @@ groups() ->
             crashing_template_answers_plain_text,
             crash_log_carries_the_request_id,
             reply_redirect_leaves_session_and_flash,
+            render_crash_commits_the_middleware_session,
             reloader_is_per_listener,
             compile_error_answers_only_on_a_reload_listener
         ]}
