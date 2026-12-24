@@ -393,16 +393,43 @@ describe('commands', () => {
             await nav.begun;
             const [url, { history, info }] = nav.navigate.mock.calls[0];
             expect(url).toBe(`${location.origin}/b/`);
-            return [history, Boolean(info.az.noscroll), info.az.transition?.types];
+            return [history, Boolean(info.az.noscroll)];
         };
-        expect(await started([10, '/b/', {}])).toEqual(['auto', false, undefined]);
-        expect(await started([10, '/b/', { replace: true }])).toEqual(['replace', true, undefined]);
-        expect(await started([10, '/b/', { noscroll: true }])).toEqual(['auto', true, undefined]);
-        expect(await started([20, { types: ['slide'] }, [10, '/b/', {}]])).toEqual([
-            'auto',
-            false,
-            ['slide'],
-        ]);
+        expect(await started([10, '/b/', {}])).toEqual(['auto', false]);
+        expect(await started([10, '/b/', { replace: true }])).toEqual(['replace', true]);
+        expect(await started([10, '/b/', { noscroll: true }])).toEqual(['auto', true]);
+    });
+
+    it('navigates inside its transition, not the other way round', async () => {
+        /** @type {any[]} */
+        const seen = [];
+        const doc = /** @type {any} */ (document);
+        doc.startViewTransition = (/** @type {any} */ arg) => {
+            seen.push(nav.navigate.mock.calls.length);
+            (arg.update ?? arg)();
+            // Swapped in by the time the callback returns, when the page is captured.
+            seen.push(nav.navigate.mock.calls.length, title());
+        };
+        run([20, { types: ['slide'] }, [10, '/b/', {}]]);
+        await vi.waitFor(() => expect(seen).toHaveLength(3));
+        delete doc.startViewTransition;
+        expect(seen).toEqual([0, 1, 'B']);
+    });
+
+    it('drops a page overtaken before its transition runs', async () => {
+        const doc = /** @type {any} */ (document);
+        /** @type {(() => void)|undefined} */
+        let update;
+        doc.startViewTransition = (/** @type {() => void} */ fn) => {
+            update = fn;
+        };
+        run([20, {}, [10, '/b/', {}]]);
+        await vi.waitFor(() => expect(update).toBeDefined());
+        run([20, {}, [10, '/c/', {}]]);
+        update?.();
+        delete doc.startViewTransition;
+        expect(nav.navigate).not.toHaveBeenCalled();
+        expect(title()).toBe('A');
     });
 
     it('loads a page it cannot swap in, in the entry the command asked for', async () => {

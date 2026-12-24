@@ -202,6 +202,27 @@ test.describe('a swap', () => {
         if (types) expect(await site.evaluate(() => window.types)).toEqual([['fade'], ['slide']]);
     });
 
+    test('navigates inside the transition, which captures the new page', async ({ site }) => {
+        const seen = await site.evaluate(async () => {
+            const start = document.startViewTransition?.bind(document);
+            if (!start) return null;
+            const seen = [];
+            const done = new Promise((resolve) => {
+                document.startViewTransition = (arg) =>
+                    start(() => {
+                        seen.push(location.pathname);
+                        (arg.update ?? arg)();
+                        seen.push(location.pathname, document.title);
+                        resolve(undefined);
+                    });
+            });
+            document.getElementById('fade').click();
+            await done;
+            return seen;
+        });
+        if (seen) expect(seen).toEqual([expect.stringMatching(/^\/(a\/)?$/), '/b/', 'B']);
+    });
+
     test('closes the window of a view the old page popped out', async ({ site, browserName }) => {
         test.skip(browserName === 'webkit', 'no Document Picture-in-Picture');
         await site.evaluate(() => {

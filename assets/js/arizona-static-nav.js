@@ -95,9 +95,10 @@ export function navigate(url, opts, _kind, transition) {
 }
 
 /**
- * How to show a page: `page`, when it was fetched first, is its answer.
+ * How to show a page: `page`, when it was fetched first, is its answer, and `doc` the
+ * page itself when it came before the navigation started.
  * @typedef {{replace?: boolean, noscroll?: boolean, transition?: {types?: string[]}|null,
- *   page?: Promise<Document|null>, fetching?: AbortController}} How
+ *   page?: Promise<Document|null>, doc?: Document, fetching?: AbortController}} How
  */
 
 /**
@@ -126,19 +127,27 @@ function fetchFirst(to, how) {
     stopWaiting();
     const fetching = new AbortController();
     const page = fetchPage(to, fetching.signal);
-    const start = () => {
+    /** @param {How} so */
+    const start = (so) => {
         _waiting = null;
-        begin(to, { ...how, page, fetching });
+        begin(to, { ...so, page, fetching });
     };
-    const timer = setTimeout(start, PATIENCE);
+    const timer = setTimeout(() => start(how), PATIENCE);
     fetching.signal.addEventListener('abort', () => clearTimeout(timer));
     _waiting = fetching;
     page.then((doc) => {
         // Started without it, or overtaken.
         if (_waiting !== fetching) return;
         clearTimeout(timer);
-        if (doc) start();
-        else if (how.replace) location.replace(to.href);
+        if (doc) {
+            // The transition starts first and the navigation inside it: one waiting for
+            // the transition to capture the page would show the tab loading.
+            const go = () => {
+                if (_waiting === fetching) start({ ...how, doc, transition: null });
+            };
+            if (how.transition) runTransition(how.transition, go);
+            else go();
+        } else if (how.replace) location.replace(to.href);
         else location.assign(to.href);
     });
 }
@@ -185,7 +194,9 @@ function onNavigate(e) {
     e.intercept({
         scroll: noscroll ? 'manual' : 'after-transition',
         handler: async () => {
-            const doc = await (how.page ?? fetchPage(to, e.signal));
+            // Nothing to await with the page at hand: a transition around this
+            // captures the new page as soon as its callback returns.
+            const doc = how.doc ?? (await (how.page ?? fetchPage(to, e.signal)));
             if (e.signal.aborted) return;
             if (!doc) {
                 leaveFor(to);
