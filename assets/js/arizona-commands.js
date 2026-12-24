@@ -907,8 +907,15 @@ function issueFetch(holder, slot, req) {
             if (lost) reportLost(flight.holder, lost, 'failed');
             drainFetch(flight, slot);
         });
-    sent.then((resp) =>
-        resp.text().then((text) =>
+    // The response, once one came: a body that then fails to read still names the
+    // request the server logged.
+    /** @type {Response|null} */
+    let received = null;
+    const requestIdOf = (/** @type {Response|null} */ resp) =>
+        resp ? resp.headers.get('x-request-id') : null;
+    sent.then((resp) => {
+        received = resp;
+        return resp.text().then((text) =>
             settle(() => {
                 // Apply the effects body whenever it parses -- even on a 4xx, so
                 // the server can drive inline validation with a real status. The
@@ -957,8 +964,7 @@ function issueFetch(holder, slot, req) {
                 } else {
                     // The ID the server's log lines name for this request (a
                     // cross-origin one only when its cors `expose` lists it).
-                    const requestId = resp.headers?.get('x-request-id') ?? null;
-                    onError({ url, status: resp.status, requestId });
+                    onError({ url, status: resp.status, requestId: requestIdOf(resp) });
                 }
                 // Honor az-form-reset only on a 2xx success, so a validation
                 // error (a non-2xx) keeps the typed fields, and only the
@@ -981,8 +987,10 @@ function issueFetch(holder, slot, req) {
                     }
                 }
             }),
-        ),
-    ).catch((error) => settle(() => onError({ url, error, requestId: null }), true));
+        );
+    }).catch((error) =>
+        settle(() => onError({ url, error, requestId: requestIdOf(received) }), true),
+    );
 }
 
 /**

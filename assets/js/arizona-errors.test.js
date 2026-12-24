@@ -182,6 +182,7 @@ describe('a contained throw of a fetch', () => {
                 ok: status < 300,
                 status,
                 url: '',
+                headers: new Headers(),
                 text: async () => body,
             })),
         );
