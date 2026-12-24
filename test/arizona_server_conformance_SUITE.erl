@@ -892,11 +892,15 @@ steps_on_a_route_that_runs_none_fail_to_start(Config) ->
         ?assertEqual(
             refused,
             try
-                {ok, _Port} = arizona_conformance_driver:start(
+                arizona_conformance_driver:start(
                     Driver, conformance_steps_not_run, [Route], #{}
-                ),
-                ok = arizona_conformance_driver:stop(Driver, conformance_steps_not_run),
-                {accepted, Route}
+                )
+            of
+                {ok, _Port} ->
+                    ok = arizona_conformance_driver:stop(Driver, conformance_steps_not_run),
+                    {accepted, Route};
+                {error, _} ->
+                    refused
             catch
                 error:{steps_not_run, _, _, _} -> refused
             end

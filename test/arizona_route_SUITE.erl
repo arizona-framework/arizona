@@ -167,9 +167,8 @@ steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
                 [
                     atom_to_binary(Kind),
                     ~"/x",
-                    ~"[{my_mod,my_step}]",
-                    ~"http_transform",
-                    steps_advice(Kind)
+                    ~"[{my_mod,my_step}]"
+                    | steps_advice(Kind)
                 ]
             )
         end
@@ -180,10 +179,10 @@ steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
     ?assertEqual(live, arizona_route:kind({live, ~"/x", page, Opts})),
     ?assertEqual(controller, arizona_route:kind({get, ~"/x", ctrl, Opts})).
 
-steps_advice(ws) -> ~"live routes";
-steps_advice(asset) -> ~"controller";
-steps_advice(mcp) -> ~"auth";
-steps_advice(reload) -> ~"drop".
+steps_advice(ws) -> [~"live routes"];
+steps_advice(asset) -> [~"http_transform", ~"controller"];
+steps_advice(mcp) -> [~"http_transform", ~"auth"];
+steps_advice(reload) -> [~"http_transform", ~"drop"].
 
 %% The listener option set, built once in core for every adapter: `compress`
 %% defaults on, `error_template` only when set, and `reload_url` from the

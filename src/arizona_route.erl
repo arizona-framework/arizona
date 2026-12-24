@@ -418,8 +418,7 @@ format_error({steps_not_run, Kind, Path, Steps}, _ST) ->
     #{
         general => io_lib:format(
             "the ~s route ~ts runs no middleware steps, so these `middlewares` "
-            "entries would never run: ~0tp. Only HTTP response transforms "
-            "({http_transform, _}) are accepted here. ~s",
+            "entries would never run: ~0tp. ~s",
             [Kind, Path, Steps, steps_advice(Kind)]
         )
     };
@@ -510,11 +509,13 @@ check_steps_kind(Kind, Route) ->
 steps_advice(ws) ->
     "The WebSocket runs the steps of the live routes it serves: set them there.";
 steps_advice(asset) ->
-    "Serve files that need a check from a controller route.";
+    "It takes HTTP response transforms ({http_transform, _}) only: serve files that "
+    "need a check from a controller route.";
 steps_advice(mcp) ->
-    "Check its requests with the route's auth option.";
+    "It takes HTTP response transforms ({http_transform, _}) only: check its requests "
+    "with the route's auth option.";
 steps_advice(reload) ->
-    "This route takes no check: drop the entries.".
+    "It takes HTTP response transforms ({http_transform, _}) only: drop the entries.".
 
 check_on_event(OnEvent) ->
     case is_hook_list(OnEvent) of
