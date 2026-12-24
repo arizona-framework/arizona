@@ -232,11 +232,15 @@ controller_refused_reply_commits_nothing(Config) when is_list(Config) ->
         {bad_reply, not_a_reply}, arizona_controller:dispatch(Route, Req, arizona_roadrunner_server)
     ),
     ?assertEqual(Before, ets:tab2list(?STORE_TABLE)),
-    %% So is a reply whose header no adapter could send.
-    ?assertError(
-        {bad_reply_header, _},
-        arizona_controller:dispatch(Route#{action => bad_header}, Req, arizona_roadrunner_server)
-    ),
+    %% So is a reply whose header no adapter could send, or one that would end the
+    %% header early.
+    [
+        ?assertError(
+            {bad_reply_header, _},
+            arizona_controller:dispatch(Route#{action => Action}, Req, arizona_roadrunner_server)
+        )
+     || Action <- [bad_header, header_injection]
+    ],
     ?assertEqual(Before, ets:tab2list(?STORE_TABLE)),
     %% A well-formed reply the adapter cannot send is refused just as early.
     Loop = Route#{handler => arizona_loop_controller, action => write_then_loop},
