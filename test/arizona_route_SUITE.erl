@@ -274,7 +274,7 @@ middlewares_must_be_a_list(Config) when is_list(Config) ->
      || Bad <- [{my_auth, require_admin}, undefined, [{my_auth, require_admin}] ++ tail]
     ].
 
-steps_advice(ws) -> [~"live routes"];
+steps_advice(ws) -> [~"live routes", ~"csrf_origins"];
 steps_advice(asset) -> [~"http_transform", ~"controller"];
 steps_advice(mcp) -> [~"http_transform", ~"auth"];
 steps_advice(reload) -> [~"http_transform", ~"drop"].

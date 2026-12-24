@@ -554,7 +554,7 @@ raise(Reason) ->
 
 not_run_advice(ws) ->
     "A ws route runs none; its socket runs the steps of the live routes it serves: "
-    "set them there.";
+    "set them there. To let a page of another origin connect, use csrf_origins.";
 not_run_advice(asset) ->
     "It takes HTTP response transforms ({http_transform, _}) only: serve files that "
     "need a check from a controller route.";
