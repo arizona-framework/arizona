@@ -52,9 +52,16 @@
 -export([collection_collects_non_map_opts/1]).
 -export([collection_quotes_the_url_path/1]).
 -export([collection_reads_a_priv_dir/1]).
+-export([collection_skips_dot_names/1]).
+-export([collection_reports_a_bad_match/1]).
+-export([collection_orders_many_files/1]).
+-export([collection_collects_every_loader_exit/1]).
+-export([collection_reads_native_file_names/1]).
+-export([a_file_is_written_once/1]).
 
 %% The `{Module, Function}` loader of a collection.
 -export([load_term/1]).
+-export([load_name/1]).
 
 all() ->
     [{group, generate}].
@@ -104,7 +111,13 @@ groups() ->
             collection_reports_an_unreadable_dir,
             collection_collects_non_map_opts,
             collection_quotes_the_url_path,
-            collection_reads_a_priv_dir
+            collection_reads_a_priv_dir,
+            collection_skips_dot_names,
+            collection_reports_a_bad_match,
+            collection_orders_many_files,
+            collection_collects_every_loader_exit,
+            collection_reads_native_file_names,
+            a_file_is_written_once
         ]}
     ].
 
@@ -549,7 +562,7 @@ collection_bindings_precedence(Config) when is_list(Config) ->
     {[Out], []} = arizona_static:generate(
         subdir(Config, "precedence_out"),
         [
-            {arizona_static_collection_page, #{dir => Src, load => Load}, #{
+            {arizona_static_collection_page, #{dir => Src, match => ~"*", load => Load}, #{
                 bindings => #{title => ~"FromSpec", site => ~"Shared", path => ~"spec"}
             }}
         ],
@@ -583,7 +596,7 @@ collection_takes_a_module_function_loader(Config) when is_list(Config) ->
     Src = collection_src(Config, "mf", [{~"a.term", ~"A"}]),
     {[Out], []} = arizona_static:generate(subdir(Config, "mf_out"), [
         {arizona_static_collection_page, #{
-            dir => Src, load => {?MODULE, load_term}
+            dir => Src, match => ~"*", load => {?MODULE, load_term}
         }}
     ]),
     ?assertEqual(~"A", page_title(Out)).
@@ -675,8 +688,127 @@ collection_quotes_the_url_path(Config) when is_list(Config) ->
     ?assertEqual(filename:join(Out, ~"my docs/c# v1.2/index.html"), File),
     ?assertEqual(~"/my%20docs/c%23%20v1.2/", page_path(File)).
 
+%% A `.gitkeep`, a `.DS_Store` or an editor's own directory is no page.
+collection_skips_dot_names(Config) when is_list(Config) ->
+    Src = collection_src(Config, "dots", [
+        {~"a.term", ~"A"}, {~".hidden.term", ~"H"}, {~"docs/.x.term", ~"X"}, {~".git/b.term", ~"B"}
+    ]),
+    ok = file:write_file(filename:join(Src, ~".gitkeep"), <<>>),
+    {Handler, Collection} = collection(Src),
+    Out = subdir(Config, "dots_out"),
+    ?assertEqual(
+        {[filename:join(Out, ~"a/index.html")], []},
+        arizona_static:generate(Out, [{Handler, Collection#{match => ~"**"}}])
+    ).
+
+%% Discovery fails the collection alone: the specs around it are written.
+collection_reports_a_bad_match(Config) when is_list(Config) ->
+    Src = collection_src(Config, "bad_match", [{~"a.term", ~"A"}]),
+    {Handler, Collection} = collection(Src),
+    [
+        begin
+            Spec = {Handler, Collection#{match => Match}},
+            {[_, _], [{Failed, Failure}]} = arizona_static:generate(
+                subdir(Config, "bad_match_" ++ integer_to_list(N)),
+                [{arizona_static_page, ~"first.html"}, Spec, {arizona_static_page, ~"last.html"}]
+            ),
+            ?assertEqual(Spec, Failed),
+            case Expected of
+                raised -> ?assertMatch({error, _, [_ | _]}, Failure, Match);
+                Error -> ?assertEqual(Error, Failure)
+            end
+        end
+     || {N, {Match, Expected}} <:- lists:enumerate([
+            {~"{x", raised},
+            {~"", raised},
+            {<<16#E9, "*">>, raised},
+            {~"../*.term", {error, {unsafe_match, "../*.term"}}},
+            {~"/tmp/*.term", {error, {unsafe_match, "/tmp/*.term"}}}
+        ])
+    ].
+
+%% Past 32 files a map of them no longer iterates in key order.
+collection_orders_many_files(Config) when is_list(Config) ->
+    Names = [integer_to_binary(N) || N <- lists:seq(100, 150)],
+    Src = collection_src(Config, "many", [{<<N/binary, ".term">>, N} || N <- Names]),
+    {[First | _] = Written, []} = arizona_static:generate(subdir(Config, "many_out"), [
+        collection(Src)
+    ]),
+    ?assertEqual(Names, [page_title(File) || File <- Written]),
+    ?assertEqual(Names, [Title || [_Href, Title] <:- page_links(First)]).
+
+collection_collects_every_loader_exit(Config) when is_list(Config) ->
+    Src = collection_src(Config, "exits", [
+        {~"error.term", ~"E"}, {~"exit.term", ~"X"}, {~"good.term", ~"G"}, {~"throw.term", ~"T"}
+    ]),
+    Load = fun(File) ->
+        case filename:basename(File, ~".term") of
+            ~"good" -> load_term(File);
+            Class -> erlang:raise(binary_to_existing_atom(Class), stop, [])
+        end
+    end,
+    {Handler, Collection} = collection(Src),
+    {[_Good], Failed} = arizona_static:generate(subdir(Config, "exits_out"), [
+        {Handler, Collection#{load => Load}}
+    ]),
+    ?assertMatch(
+        [{error, stop, _}, {exit, stop, _}, {throw, stop, _}],
+        [Failure || {_Spec, Failure} <:- Failed]
+    ).
+
+%% The name's bytes reach the loader and the output whatever encoding the node reads
+%% file names in: `LC_ALL=C` makes it Latin-1, so this runs in a node of its own.
+collection_reads_native_file_names(Config) when is_list(Config) ->
+    Out = subdir(Config, "native_out"),
+    Src = subdir(Config, "native_src"),
+    File = filename:join(unicode:characters_to_binary(Src), ~"São.term"),
+    ok = filelib:ensure_dir(File),
+    ok = file:write_file(File, <<>>),
+    [
+        begin
+            {ok, Peer, _Node} = peer:start(#{
+                connection => standard_io,
+                args => ["-pa" | code:get_path()] ++ Flag
+            }),
+            ?assertEqual(Encoding, peer:call(Peer, file, native_name_encoding, [])),
+            Spec =
+                {arizona_static_collection_page, #{
+                    dir => Src, match => ~"*", load => {?MODULE, load_name}
+                }},
+            {[Written], []} = peer:call(Peer, arizona_static, generate, [Out, [Spec]]),
+            ok = peer:stop(Peer),
+            ?assertEqual(~"São", filename:basename(filename:dirname(Written))),
+            ?assertEqual(~"São.term", page_title(filename:join(Out, ~"São/index.html"))),
+            ?assertEqual(~"/S%C3%A3o/", page_path(filename:join(Out, ~"São/index.html")))
+        end
+     || {Flag, Encoding} <:- [{["+fnl"], latin1}, {["+fnu"], utf8}]
+    ].
+
+%% Neither a collection's page nor a spec's own replaces a page the batch wrote.
+a_file_is_written_once(Config) when is_list(Config) ->
+    Src = collection_src(Config, "once", [{~"index.term", ~"FromFile"}]),
+    Home = {arizona_static_page, "index.html", #{bindings => #{title => ~"Home"}}},
+    {Handler, Collection} = collection(Src),
+    Page = {Handler, ~"index.html", #{}},
+    Out1 = subdir(Config, "once_1"),
+    File1 = filename:join(Out1, "index.html"),
+    ?assertEqual(
+        {[File1], [{Page, {error, {already_written, filename:join(Out1, ~"index.html")}}}]},
+        arizona_static:generate(Out1, [Home, {Handler, Collection}])
+    ),
+    ?assertMatch({_, _}, binary:match(read(File1), ~"Home")),
+    Out2 = subdir(Config, "once_2"),
+    {[File2], [{Home, {error, {already_written, _}}}]} = arizona_static:generate(Out2, [
+        {Handler, Collection}, Home
+    ]),
+    ?assertEqual(~"FromFile", page_title(File2)).
+
+load_name(File) ->
+    {ok, <<>>} = file:read_file(File),
+    #{title => filename:basename(File)}.
+
 collection(Src) ->
-    {arizona_static_collection_page, #{dir => Src, load => fun load_term/1}}.
+    {arizona_static_collection_page, #{dir => Src, match => ~"**/*.term", load => fun load_term/1}}.
 
 load_term(File) ->
     {ok, [Bindings]} = file:consult(File),

@@ -2751,8 +2751,9 @@ process, or WebSocket (built on `arizona_render:render_view_to_iolist/2`).
 
 - `generate/2,3(OutDir, Specs[, DefaultOpts])` -- renders each spec under `OutDir`, writes the
   HTML files, and returns `{Written, Failed}` (the paths plus `{Spec, Reason}` for any spec that
-  failed -- a `mount`/`render` crash, a non-map `Opts`, or a write error; one failure does not
-  stop the batch). A spec is `{Handler, Outfile}` or `{Handler, Outfile, Opts}`; `Outfile` is
+  failed -- a `mount`/`render` crash, a non-map `Opts`, a collection's file or directory that does
+  not load, a file the batch already wrote, or a write error; one failure does not stop the batch).
+  A spec is `{Handler, Outfile}` or `{Handler, Outfile, Opts}`; `Outfile` is
   joined onto `OutDir` (an absolute `Outfile` bypasses it and `..` segments are honoured: it is the
   caller's own path, not untrusted input). In place of `Outfile`, a collection
   (`#{dir, match, load}`) renders one page per file of `dir`, a path or an `asset` route's
