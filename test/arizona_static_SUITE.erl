@@ -35,6 +35,7 @@
 -export([shell_hash_tells_where_the_view_sits/1]).
 -export([shell_hash_covers_all_but_the_head/1]).
 -export([page_without_one_view_carries_no_shell/1]).
+-export([page_with_an_unmarked_root_carries_no_shell/1]).
 -export([target_without_embed_static_page_gets_the_document/1]).
 -export([leaves_the_collector_disarmed/1]).
 -export([names_are_the_bodys_last_child/1]).
@@ -100,6 +101,7 @@ groups() ->
             shell_hash_tells_where_the_view_sits,
             shell_hash_covers_all_but_the_head,
             page_without_one_view_carries_no_shell,
+            page_with_an_unmarked_root_carries_no_shell,
             target_without_embed_static_page_gets_the_document,
             leaves_the_collector_disarmed,
             names_are_the_bodys_last_child,
@@ -457,7 +459,8 @@ shell_hash_tells_where_the_view_sits(Config) when is_list(Config) ->
 %% Only what is surely the document's head is left out.
 shell_hash_covers_all_but_the_head(Config) when is_list(Config) ->
     Around = fun(Before, After) ->
-        shell(iolist_to_binary(arizona_html:embed_static_page({Before, ~"v", After}, [])))
+        View = ~"<p az=\"0\" az-view id=\"v\"></p>",
+        shell(iolist_to_binary(arizona_html:embed_static_page({Before, View, After}, [])))
     end,
     ?assertNotEqual(Around(~"<main>", ~"</main>a"), Around(~"<main>", ~"</main>b")),
     Shell = fun(Before) -> Around(Before, ~"</body>") end,
@@ -498,6 +501,23 @@ page_without_one_view_carries_no_shell(Config) when is_list(Config) ->
     ],
     Bare = generate_in(Config, "bare", arizona_counter, []),
     ?assertMatch(<<_:32/binary>>, shell(Bare)).
+
+%% The client swaps the element marked `az-view`. A root a local helper returns is not
+%% marked, though a child in it is: that page must load.
+page_with_an_unmarked_root_carries_no_shell(Config) when is_list(Config) ->
+    Dir = subdir(Config, "unmarked"),
+    {[Helper, Nodiff], []} = arizona_static:generate(Dir, [
+        {arizona_static_helper_page, ~"helper.html"},
+        {arizona_static_nodiff_page, ~"nodiff.html"}
+    ]),
+    Content = read(Helper),
+    ?assertMatch({_, _}, binary:match(Content, ~"az-view")),
+    ?assertEqual(nomatch, binary:match(Content, ~"data-shell")),
+    ?assertMatch(<<_:32/binary>>, shell(read(Nodiff))),
+    %% Text naming the marker is no marker.
+    Fake = ~"<p title=\" az-view \"><i az-view></i></p>",
+    Embedded = iolist_to_binary(arizona_html:embed_static_page({<<>>, Fake, <<>>}, [])),
+    ?assertEqual(nomatch, binary:match(Embedded, ~"data-shell")).
 
 %% A target may embed names and know no swap: its callback gets the whole document.
 target_without_embed_static_page_gets_the_document(Config) when is_list(Config) ->

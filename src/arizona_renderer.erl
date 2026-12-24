@@ -539,7 +539,8 @@ what they rendered after it.
 around its view. A target whose static client swaps one page's view for another's
 also embeds what identifies `Before` and `After`, so the client swaps only between
 pages with the same markup around the view. What a swap brings along by itself is
-the target's to leave out: HTML hashes everything but the `<head>`. Optional: a
+the target's to leave out: HTML hashes everything but the `<head>`, and hashes nothing
+for a view whose root is not marked as one. Optional: a
 target without it gets the whole document in `embed_attrs/2`, as does a page whose
 layouts dropped or repeated the view.
 """.

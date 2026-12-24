@@ -588,12 +588,24 @@ embed_attrs(Doc, Names) ->
     embed_attrs(Doc, Names, <<>>).
 
 %% The client compares the hash alone, so the zero byte keeps two layouts that put
-%% the view at different places of the same markup apart.
+%% the view at different places of the same markup apart. It swaps the element marked
+%% `az-view`: a root written in a helper carries none, and one of its children may.
 -spec embed_static_page(arizona_renderer:page_parts(), [binary()]) -> iodata().
 embed_static_page({Before, View, After}, Names) ->
-    Hash = crypto:hash(sha256, [without_head(iolist_to_binary(Before)), 0, After]),
-    Shell = binary:encode_hex(binary:part(Hash, 0, 16), lowercase),
-    embed_attrs([Before, View, After], Names, [~" data-shell=\"", Shell, ~"\""]).
+    Doc = [Before, View, After],
+    case is_marked_root(iolist_to_binary(View)) of
+        true ->
+            Hash = crypto:hash(sha256, [without_head(iolist_to_binary(Before)), 0, After]),
+            Shell = binary:encode_hex(binary:part(Hash, 0, 16), lowercase),
+            embed_attrs(Doc, Names, [~" data-shell=\"", Shell, ~"\""]);
+        false ->
+            embed_attrs(Doc, Names)
+    end.
+
+%% The parse transform writes its own attributes ahead of the author's.
+is_marked_root(View) ->
+    Root = ~"^<[^\\s>]+(?: az(?:-[a-z]+)?(?:=\"[^\"]*\")?)*? az-view[\\s>]",
+    re:run(View, Root, [{capture, none}]) =:= match.
 
 %% Cuts at the first `</head>`, and only behind an opening it recognises: a head read
 %% wrong stays in the hash, whose worst case is a page loaded rather than swapped.
