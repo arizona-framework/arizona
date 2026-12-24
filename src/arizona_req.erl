@@ -78,6 +78,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([location_kind/1]).
 -export([put_resp_header/3]).
 -export([delete_resp_header/2]).
+-export([is_header/2]).
 -export([put_resp_cookie/4]).
 -export([put_resp_status/2]).
 -export([resp_headers/1]).
@@ -712,13 +713,27 @@ rather than going out beside it.
     Request :: request(),
     Name :: binary().
 delete_resp_header(Req, Name) when is_binary(Name) ->
-    Lower = string:lowercase(Name),
+    Lower = ascii_lowercase(Name),
     Headers = [
         Header
-     || {HeaderName, _Value} = Header <:- maps:get(resp_headers, Req, []),
-        string:lowercase(HeaderName) =/= Lower
+     || Header <- maps:get(resp_headers, Req, []),
+        not is_header(Header, Lower)
     ],
     Req#{resp_headers => Headers}.
+
+-doc """
+Whether `Header` is a `{Name, Value}` pair whose `Name` is `Lower` (a lowercase
+name), compared ASCII case-insensitively, byte by byte: it never raises, whatever
+the pair holds, so a filter built on it cannot fail a response on a malformed
+header.
+""".
+-spec is_header(Header, Lower) -> boolean() when
+    Header :: term(),
+    Lower :: binary().
+is_header({Name, _Value}, Lower) when is_binary(Name), byte_size(Name) =:= byte_size(Lower) ->
+    ascii_lowercase(Name) =:= Lower;
+is_header(_Header, _Lower) ->
+    false.
 
 -doc """
 Stashes a response cookie on `Request`, serialized by the transport when the
@@ -1445,6 +1460,12 @@ is_decimal(<<>>) ->
     true;
 is_decimal(_Bin) ->
     false.
+
+ascii_lowercase(Bin) ->
+    <<<<(ascii_lower(C))>> || <<C>> <= Bin>>.
+
+ascii_lower(C) when C >= $A, C =< $Z -> C + 32;
+ascii_lower(C) -> C.
 
 %% --------------------------------------------------------------------
 %% Format error

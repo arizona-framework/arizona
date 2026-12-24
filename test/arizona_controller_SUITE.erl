@@ -283,7 +283,17 @@ unsupported_reply_names_kind_and_adapter(Config) when is_list(Config) ->
 %% name: the response names exactly one, the ID the request was served under.
 dispatch_replaces_an_action_request_id(Config) when is_list(Config) ->
     {{200, Headers, ~"body"}, _} = dispatch(arizona_own_request_id_controller, handle, #{}, []),
-    ?assertEqual([{~"x-request-id", ~"test-request"}, {~"x-app", ~"1"}], Headers).
+    ?assertEqual([{~"x-request-id", ~"test-request"}, {~"x-app", ~"1"}], Headers),
+    {{stream, 200, Streamed, _Fun}, _} =
+        dispatch(arizona_own_request_id_controller, stream, #{}, []),
+    ?assertEqual(
+        [{~"x-request-id", ~"test-request"}, {~"content-type", ~"text/plain"}], Streamed
+    ),
+    %% A name that is not UTF-8 fails no comparison: it passes through untouched.
+    {{200, Odd, ~"body"}, _} = dispatch(arizona_own_request_id_controller, odd, #{}, []),
+    ?assertEqual(
+        [{<<255>>, ~"s"}, {~"x-request-id", ~"test-request"}, {<<255, 254>>, ~"v"}], Odd
+    ).
 
 dispatch(Handler, Action, State, Middlewares) ->
     arizona_controller:dispatch(

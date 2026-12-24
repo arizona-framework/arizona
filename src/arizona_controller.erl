@@ -178,7 +178,8 @@ dispatch(#{middlewares := Middlewares} = Route, ArzReq, Adapter) ->
             %% reply the adapter cannot send must not leave a write behind.
             ok = check_reply(Handler, Reply),
             ok = check_supported(Reply, Adapter),
-            {with_flush(Reply, arizona_req:flush(ArzReq3)), ArzReq3}
+            Own = without_request_id(Reply),
+            {with_flush(Own, arizona_req:flush(ArzReq3)), ArzReq3}
     end.
 
 -doc """
@@ -368,16 +369,23 @@ check_supported(_Buffered, _Adapter) ->
     ok.
 
 %% The flushed lines go ahead of the action's own headers, every reply kind.
+with_flush({Status, Headers, Body}, Flush) when is_integer(Status) ->
+    {Status, Flush ++ Headers, Body};
+with_flush({Kind, Status, Headers, Payload}, Flush) ->
+    {Kind, Status, Flush ++ Headers, Payload}.
+
 %% `x-request-id` is the framework's, so one in the action's own headers is left
 %% out, as one it stashed is (`arizona_req:flush/1`): the response names exactly
-%% the ID its log lines carry.
-with_flush({Status, Headers, Body}, Flush) when is_integer(Status) ->
-    {Status, Flush ++ without_request_id(Headers), Body};
-with_flush({Kind, Status, Headers, Payload}, Flush) ->
-    {Kind, Status, Flush ++ without_request_id(Headers), Payload}.
+%% the ID its log lines carry. Done before the flush commits a written session,
+%% and with a comparison that raises on no header, so nothing here can fail after
+%% the store write.
+without_request_id({Status, Headers, Body}) when is_integer(Status) ->
+    {Status, drop_request_id(Headers), Body};
+without_request_id({Kind, Status, Headers, Payload}) ->
+    {Kind, Status, drop_request_id(Headers), Payload}.
 
-without_request_id(Headers) ->
-    [Header || {Name, _Value} = Header <:- Headers, string:lowercase(Name) =/= ~"x-request-id"].
+drop_request_id(Headers) ->
+    [Header || Header <- Headers, not arizona_req:is_header(Header, ~"x-request-id")].
 
 %% A reply kind the adapter lacks: the controller fails where it asked for it
 %% instead of the client receiving something else.
