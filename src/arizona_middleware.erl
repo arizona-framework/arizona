@@ -416,7 +416,8 @@ so an origin listed here must also be in `csrf_origins` (or the route sets
 then a `403`.
 
 A request header the browser does not safelist is allowed only when listed in
-`headers` (default `[]`). An `arizona_js:fetch/2` under `on_repeat => latest`
+`headers` (default `[]`), or by `headers => reflect`, which allows whatever the
+preflight asks for. An `arizona_js:fetch/2` under `on_repeat => latest`
 sends `az-fetch-seq`, so a cross-origin endpoint it reaches lists
 `~"az-fetch-seq"` there; otherwise every preflight fails and the request runs
 its `on_error`.
@@ -426,6 +427,14 @@ script only when listed in `expose` (default `[]`), sent as
 `Access-Control-Expose-Headers` on the actual response (never the preflight):
 `expose => [~"x-total-count"]` lets a cross-origin `fetch` read a header the action
 set.
+
+A header among these that the response already carries (an action set its own
+`Access-Control-Expose-Headers`) is the action's: only the ones it lacks are added.
+The policy is checked when the routes compile, on every adapter: `origins` (`any`,
+a list of binaries, or a 1-arity fun), `methods` and `expose` (lists of binaries),
+`headers` (a list of binaries or `reflect`), `credentials` (a boolean) and `max_age`
+(seconds, a non-negative integer); anything else fails route compilation with
+`{invalid_cors_opt, Key, Value}`.
 """.
 -spec cors(Config) -> http_transform() when
     Config :: map().

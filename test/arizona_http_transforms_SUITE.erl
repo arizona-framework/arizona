@@ -7,6 +7,7 @@
 -export([compress_honours_quality_values/1]).
 -export([cors_grants_only_allowed_origins/1]).
 -export([cors_preflight_answers_with_the_policy/1]).
+-export([cors_keeps_the_headers_an_action_set/1]).
 -export([security_headers_take_overrides_and_hsts_over_https/1]).
 -export([stream_bodies_get_header_transforms_only/1]).
 
@@ -16,6 +17,7 @@ all() ->
         compress_honours_quality_values,
         cors_grants_only_allowed_origins,
         cors_preflight_answers_with_the_policy,
+        cors_keeps_the_headers_an_action_set,
         security_headers_take_overrides_and_hsts_over_https,
         stream_bodies_get_header_transforms_only
     ].
@@ -113,7 +115,30 @@ cors_preflight_answers_with_the_policy(Config) when is_list(Config) ->
         })
     ),
     ?assertEqual(none, arizona_http_transforms:preflight(Transforms, ~"POST", Preflight)),
-    ?assertEqual(none, arizona_http_transforms:preflight([], ~"OPTIONS", Preflight)).
+    ?assertEqual(none, arizona_http_transforms:preflight([], ~"OPTIONS", Preflight)),
+    %% `reflect` allows what the preflight asks for.
+    Reflect = [arizona_middleware:cors(#{origins => any, headers => reflect})],
+    {204, Reflected, <<>>} = arizona_http_transforms:preflight(Reflect, ~"OPTIONS", Preflight#{
+        ~"access-control-request-headers" => ~"az-fetch-seq, x-a"
+    }),
+    ?assertEqual(
+        ~"az-fetch-seq, x-a", proplists:get_value(~"access-control-allow-headers", Reflected)
+    ),
+    {204, NoneAsked, <<>>} = arizona_http_transforms:preflight(Reflect, ~"OPTIONS", Preflight),
+    ?assertNot(lists:keymember(~"access-control-allow-headers", 1, NoneAsked)).
+
+%% A CORS header the response already carries is the action's: the transform adds
+%% only the ones it lacks, any case of the name, so the two never go out together.
+cors_keeps_the_headers_an_action_set(Config) when is_list(Config) ->
+    Cors = [arizona_middleware:cors(#{origins => any, expose => [~"x-a"]})],
+    {200, Headers, _} = wrap(Cors, ~"GET", #{~"origin" => ~"https://a.example"}, {
+        200, [{~"Access-Control-Expose-Headers", ~"x-mine"}], <<>>
+    }),
+    ?assertEqual(
+        [~"x-mine"],
+        [V || {N, V} <- Headers, string:lowercase(N) =:= ~"access-control-expose-headers"]
+    ),
+    ?assertEqual(~"*", proplists:get_value(~"access-control-allow-origin", Headers)).
 
 security_headers_take_overrides_and_hsts_over_https(Config) when is_list(Config) ->
     Default = [arizona_middleware:security_headers()],
