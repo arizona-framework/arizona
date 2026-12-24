@@ -4,8 +4,6 @@ import { expect, test } from '@playwright/test';
 // Entries that share one would leave the loaded page on screen on Back and Forward
 // when it runs no client: nothing there answers the popstate.
 
-const OP_RELOAD = 15;
-
 const heading = (page) => page.locator('h1').first();
 
 const wsReady = (page) =>
@@ -71,24 +69,21 @@ for (const [name, href, shows] of [
     });
 }
 
-test('a reload answered with a page that has no client leaves Back and Forward right', async ({
+test('a load answering a navigate to the page on screen leaves the pages behind it right', async ({
     page,
 }) => {
     await page.goto('/');
     await wsReady(page);
-    await follow(page, '/about');
-    await expect(heading(page)).toHaveText('About');
-    await servePlain(page, '**/about');
-    await page.evaluate(async (op) => {
-        const { applyEffects } = await import('/priv/arizona.min.js');
-        applyEffects([[op]]);
-    }, OP_RELOAD);
+    // Crashes as a navigate leaves it, one to itself included: answered with a load.
+    await follow(page, '/crash-nav-leave');
+    await expect(page.locator('#crash_nav')).toBeVisible();
+    await servePlain(page, '**/crash-nav-leave');
+    await follow(page, '/crash-nav-leave');
     await expect(heading(page)).toHaveText('Plain');
-    expect(page.url()).toMatch(/\/about$/);
-    await back(page);
+    expect(page.url()).toMatch(/\/crash-nav-leave$/);
+    await page.evaluate(() => history.go(-2)).catch(() => {});
+    await expect.poll(path(page)).toBe('/');
     await expect(heading(page)).toHaveText('Welcome');
-    await forward(page);
-    await expect(heading(page)).toHaveText('Plain');
 });
 
 test('Back while disconnected to a page that has no client leaves Forward right', async ({

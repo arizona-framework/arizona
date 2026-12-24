@@ -761,6 +761,26 @@ describe('a navigation and a crash', () => {
         expect(expectEntryLoad(l, '/next')._azIdx).toBe(1);
     });
 
+    it('one whose entry state cannot be handed over reloads the entry, which keeps it', async () => {
+        await connected();
+        navigate('/next');
+        const ref = mock.navs()[0][2];
+        const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new Error('denied');
+        });
+        try {
+            const l = await loads(() =>
+                mock.frame(null, [[JS_NAVIGATE, '/next', { full: true }]], false, ref),
+            );
+            expect(l.reload).toHaveBeenCalledOnce();
+            expect(l.count).toBe(1);
+        } finally {
+            set.mockRestore();
+        }
+        expect(location.pathname).toBe('/next');
+        expect(history.state._azIdx).toBe(1);
+    });
+
     it('a full load answering a navigation to page#fragment loads its entry too', async () => {
         // The frame carries no fragment, so the answer names the page without it: the
         // entry keeps it and the loaded page scrolls there.
@@ -2969,59 +2989,5 @@ describe('the state handed over to the page loaded in its entry', () => {
         sessionStorage.setItem(KEY, '{');
         await load();
         expect(history.state).toBe(null);
-    });
-});
-
-describe('a reload of the page on screen', () => {
-    afterEach(() => sessionStorage.clear());
-
-    /** The loads a `reload` command makes. */
-    async function reloaded() {
-        const l = { reload: vi.fn(), replace: vi.fn() };
-        const { origin, href, pathname, search, hash } = window.location;
-        vi.stubGlobal('location', { ...l, origin, href, pathname, search, hash });
-        mod.applyEffects([[JS_RELOAD]]);
-        await Promise.resolve();
-        vi.unstubAllGlobals();
-        return l;
-    }
-
-    it('is a plain reload where no SPA navigation led', async () => {
-        await connected();
-        const l = await reloaded();
-        expect(l.reload).toHaveBeenCalledOnce();
-        expect(l.replace).not.toHaveBeenCalled();
-    });
-
-    it('loads an entry an SPA navigation left or reached, with its scroll', async () => {
-        await connected();
-        navigate('/next');
-        mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, mock.navs()[0][2]);
-        const state = expectEntryLoad(await reloaded(), '/next', '/next?');
-        expect(state).toEqual({ _azIdx: 1, _azScroll: { x: 0, y: 0 } });
-    });
-
-    it('is a plain reload while a navigation is owed its reply', async () => {
-        await connected();
-        navigate('/next');
-        const l = await reloaded();
-        expect(l.reload).toHaveBeenCalledOnce();
-        expect(location.pathname).toBe('/next');
-    });
-
-    it('is a plain reload when the state cannot be handed over', async () => {
-        history.replaceState({ _azIdx: 1 }, '', '/start');
-        await connected();
-        const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-            throw new Error('denied');
-        });
-        try {
-            const l = await reloaded();
-            expect(l.reload).toHaveBeenCalledOnce();
-            expect(l.replace).not.toHaveBeenCalled();
-        } finally {
-            set.mockRestore();
-        }
-        expect(location.href).toBe('http://localhost:3000/start');
     });
 });

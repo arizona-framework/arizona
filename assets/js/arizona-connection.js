@@ -159,7 +159,7 @@ function scheduleMountReload() {
         } catch {
             /* sessionStorage unavailable -- reload anyway */
         }
-        reloadEntry();
+        location.reload();
     }, delay);
     return delay;
 }
@@ -746,32 +746,6 @@ function saveCurrentScroll(navKind, own = null) {
     if (navKind === 'patch') next._azNav = 'patch';
     if (own) next._azTransitionNext = own;
     history.replaceState(next, '', location.href);
-}
-
-/**
- * Stamp the scroll onto the entry being left, so a full-document return to
- * it (reload, Back without bfcache) can restore it at connect -- 'manual'
- * scrollRestoration stops the browser doing it. One write per unload, not
- * per scroll. Both events: Chromium snapshots a reloading entry's state
- * before `pagehide` runs, so only a `beforeunload` write survives a reload,
- * while `pagehide` is the one that fires on every unload (iOS Safari skips
- * `beforeunload`) and sees the last scroll, but may not always write (see
- * _leavingState). Neither listener kept a page out of Chromium's bfcache
- * (checked with its own eligibility report); other engines unverified. A
- * throw (Safari's history-write rate limit) only loses the restore, so it
- * is swallowed rather than allowed to abort the `pagehide` teardown.
- * Only onto the entry of the page on screen: while a navigation's reply is
- * in flight or pending (an outage), the address bar already names the
- * destination, and its entry must not keep the old page's scroll for a
- * reload of it to restore.
- */
-function stampUnloadScroll() {
-    if (_unloadingToOtherPage) return;
-    if (_shownHref && !isSamePage(location, new URL(_shownHref))) return;
-    try {
-        const st = history.state || {};
-        history.replaceState({ ...st, _azScroll: { x: window.scrollX, y: window.scrollY } }, '');
-    } catch {}
 }
 
 /**
@@ -1763,6 +1737,8 @@ function loadEntry() {
     const { href } = location;
     const { state, length } = history;
     let shown = (_shownHref || href).split('#')[0];
+    // The page on screen itself (a navigate to it the server failed): the entries of
+    // other pages behind it share its document too, so it needs another spelling.
     if (shown === href.split('#')[0]) shown += shown.includes('?') ? '&' : '?';
     try {
         sessionStorage.setItem(ENTRY_KEY, JSON.stringify({ href, state, length }));
@@ -1774,23 +1750,6 @@ function loadEntry() {
     }
     _unloadingToOtherPage = false;
     location.replace(href);
-}
-
-/**
- * Reload the page on screen. An entry that may share its document with other pages'
- * is loaded in one of its own (`loadEntry`): every SPA navigation stamps both of its
- * ends with an index. Not while the address names another page (a navigation is owed
- * or pending): its reply still puts that page on screen if this load is cancelled.
- */
-function reloadEntry() {
-    const shared = typeof history.state?._azIdx === 'number' || _historyIdx !== 0;
-    const settled = _navOwed.size === 0 && _pendingNav === null;
-    if (shared && settled && _shownHref && isSamePage(location, new URL(_shownHref))) {
-        stampUnloadScroll();
-        loadEntry();
-    } else {
-        location.reload();
-    }
 }
 
 /**
@@ -2874,6 +2833,32 @@ export function connect(endpoint, params = {}) {
         };
     }
 
+    // Stamp the scroll onto the entry being left, so a full-document return to
+    // it (reload, Back without bfcache) can restore it at connect -- 'manual'
+    // scrollRestoration stops the browser doing it. One write per unload, not
+    // per scroll. Both events: Chromium snapshots a reloading entry's state
+    // before `pagehide` runs, so only a `beforeunload` write survives a reload,
+    // while `pagehide` is the one that fires on every unload (iOS Safari skips
+    // `beforeunload`) and sees the last scroll, but may not always write (see
+    // _leavingState). Neither listener kept a page out of Chromium's bfcache
+    // (checked with its own eligibility report); other engines unverified. A
+    // throw (Safari's history-write rate limit) only loses the restore, so it
+    // is swallowed rather than allowed to abort the `pagehide` teardown.
+    // Only onto the entry of the page on screen: while a navigation's reply is
+    // in flight or pending (an outage), the address bar already names the
+    // destination, and its entry must not keep the old page's scroll for a
+    // reload of it to restore.
+    const stampUnloadScroll = () => {
+        if (_unloadingToOtherPage) return;
+        if (_shownHref && !isSamePage(location, new URL(_shownHref))) return;
+        try {
+            const st = history.state || {};
+            history.replaceState(
+                { ...st, _azScroll: { x: window.scrollX, y: window.scrollY } },
+                '',
+            );
+        } catch {}
+    };
     window.addEventListener(
         'beforeunload',
         () => {
@@ -3027,7 +3012,6 @@ setHost({
     ctlEvent,
     navigate: navigateEffect,
     leavePage,
-    reload: () => reloadPage(reloadEntry),
     newPage: () => {
         _navEpoch++;
     },

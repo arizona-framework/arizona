@@ -3001,8 +3001,7 @@ cancelled `beforeunload` prompt, a download, a `204`) is under its own address, 
 spelling of it (a trailing `?` or `&`) when the entry was that page's already. The entry's state
 crosses the load in `sessionStorage` (`arizona:entry`), as JSON, and `connect` puts it back; a loaded
 page with no client leaves it there, for the next `connect` in the tab to drop. The same load serves
-a Back or Forward with no socket to carry it, and an `arizona_js:reload/0` or a mount-failure reload
-of a page an SPA navigation led to or left. It is a GET under the ordinary cache rules, so it never
+a Back or Forward with no socket to carry it. It is a GET under the ordinary cache rules, so it never
 posts a form again, and a page sent with a `max-age` may come from the browser's cache, where a
 reload would revalidate it.
 

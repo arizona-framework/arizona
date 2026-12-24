@@ -10,6 +10,7 @@ import {
     formControls,
     isForm,
     pageUrl,
+    reloadPage,
     reportCaught,
     reportCaughtOnce,
     resetForm,
@@ -1837,7 +1838,7 @@ function execOne(el, event, cmd, prefix = '', index = 0) {
             document.title = cmd[1];
             break;
         case JS_RELOAD:
-            host.reload();
+            reloadPage();
             break;
         case JS_ON_KEY: {
             const f = cmd[1];
