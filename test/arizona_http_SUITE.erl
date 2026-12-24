@@ -54,7 +54,6 @@ groups() ->
             reply_turns_a_halt_into_its_halt_reply,
             reply_redirects_to_the_declared_path,
             reply_serves_a_path_it_must_not_redirect,
-            reply_redirect_leaves_session_and_flash,
             reply_requires_the_declared_ending,
             render_threads_cookie,
             render_answers_the_targets_content_type,
@@ -75,21 +74,24 @@ groups() ->
             report_without_a_backend_answers_the_crash_text,
             listener_template_is_handed_the_crash,
             listener_template_answers_in_its_own_target,
-            template_answer_is_checked,
-            crashing_template_answers_plain_text,
             report_hands_a_backend_the_crash,
             backend_without_the_callback_answers_plain_text,
             middleware_crash_answers_the_500,
             error_reply_is_never_cached,
             flush_crash_answers_a_bare_500,
             halt_flush_crash_answers_a_bare_500,
-            render_crash_commits_the_middleware_session,
-            crash_log_carries_the_request_id,
             format_error_names_a_unicode_template
         ]},
-        %% Sequential and last: these set node-wide state (the reloader's
-        %% persistent terms) that a render on a reload listener elsewhere would read.
+        %% Sequential and last: these set node-wide state (the reloader's persistent
+        %% terms, the app env) that another case would read, or capture the log.
+        %% Before OTP 29.2 `logger:remove_handler/1` can drop a handler another
+        %% process is adding at that moment, so parallel captures miss events.
         {node_wide, [], [
+            template_answer_is_checked,
+            crashing_template_answers_plain_text,
+            crash_log_carries_the_request_id,
+            reply_redirect_leaves_session_and_flash,
+            render_crash_commits_the_middleware_session,
             reloader_is_per_listener,
             compile_error_answers_only_on_a_reload_listener
         ]}
@@ -730,7 +732,7 @@ with_logs(Fun) ->
     {Events, Result} = with_events(Fun),
     {[event_text(E) || E <- Events], Result}.
 
-%% Only this process's events: the cases run in parallel.
+%% Only this process's events: a handler hears the whole node.
 drain_events() ->
     Self = self(),
     receive
