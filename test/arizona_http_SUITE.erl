@@ -7,6 +7,10 @@
 -export([halt_keeps_redirect_and_cookie/1]).
 -export([reply_sends_flush_lines_then_content_type/1]).
 -export([reply_turns_a_halt_into_its_halt_reply/1]).
+-export([reply_redirects_to_the_declared_path/1]).
+-export([reply_serves_a_path_it_must_not_redirect/1]).
+-export([reply_redirect_leaves_session_and_flash/1]).
+-export([reply_requires_the_declared_ending/1]).
 -export([render_threads_cookie/1]).
 -export([render_answers_the_targets_content_type/1]).
 -export([render_refuses_a_cross_target_layout/1]).
@@ -48,6 +52,10 @@ groups() ->
             halt_keeps_redirect_and_cookie,
             reply_sends_flush_lines_then_content_type,
             reply_turns_a_halt_into_its_halt_reply,
+            reply_redirects_to_the_declared_path,
+            reply_serves_a_path_it_must_not_redirect,
+            reply_redirect_leaves_session_and_flash,
+            reply_requires_the_declared_ending,
             render_threads_cookie,
             render_answers_the_targets_content_type,
             render_refuses_a_cross_target_layout,
@@ -117,7 +125,7 @@ reply_sends_flush_lines_then_content_type(Config) when is_list(Config) ->
             {cont, arizona_req:put_resp_cookie(R, ~"theme", ~"dark", #{path => ~"/"}), B}
         end
     ],
-    {200, Headers, Body, _Req} = arizona_http:reply(
+    {200, Headers, Body, _Req} = reply(
         arizona_about, arizona_req_test_adapter:new(#{}), #{middlewares => Mw}
     ),
     ?assertEqual(
@@ -134,8 +142,108 @@ reply_turns_a_halt_into_its_halt_reply(Config) when is_list(Config) ->
     Mw = [fun(R, _B) -> {halt, arizona_req:redirect(R, 303, ~"/login")} end],
     ?assertMatch(
         {303, [{~"x-request-id", ~"test-request"}, {~"location", ~"/login"}], <<>>, _},
-        arizona_http:reply(arizona_about, arizona_req_test_adapter:new(#{}), #{middlewares => Mw})
+        reply(arizona_about, arizona_req_test_adapter:new(#{}), #{middlewares => Mw})
     ).
+
+%% The declared ending wins, and repeated slashes always go. The query string goes
+%% along byte for byte, and no middleware runs: it does on the request that follows.
+reply_redirects_to_the_declared_path(Config) when is_list(Config) ->
+    Mw = [fun(_Req, _Bindings) -> error(ran) end],
+    [
+        ?assertMatch(
+            {Ending, Path,
+                {308,
+                    [
+                        {~"cache-control", ~"no-cache"},
+                        {~"x-request-id", _},
+                        {~"location", Location}
+                    ],
+                    <<>>, _}},
+            {Ending, Path, reply_path(Path, Qs, #{trailing_slash => Ending, middlewares => Mw})}
+        )
+     || {Ending, Path, Qs, Location} <:- [
+            {never, ~"/docs/", <<>>, ~"/docs"},
+            {never, ~"//docs", <<>>, ~"/docs"},
+            {never, ~"//docs//", <<>>, ~"/docs"},
+            {never, ~"///docs///intro//", <<>>, ~"/docs/intro"},
+            {always, ~"/docs", <<>>, ~"/docs/"},
+            {always, ~"//docs", <<>>, ~"/docs/"},
+            {always, ~"//docs//", <<>>, ~"/docs/"},
+            {always, ~"/docs/intro", <<>>, ~"/docs/intro/"},
+            {as_sent, ~"//w", <<>>, ~"/w"},
+            {as_sent, ~"/w//", <<>>, ~"/w/"},
+            {as_sent, ~"/w//a/", <<>>, ~"/w/a/"},
+            {as_sent, ~"//w/a", <<>>, ~"/w/a"},
+            {never, ~"//", <<>>, ~"/"},
+            {as_sent, ~"//", <<>>, ~"/"},
+            {never, ~"/docs/", ~"a=%2F/&b&a=//", ~"/docs?a=%2F/&b&a=//"},
+            {always, ~"/docs", ~"x=/", ~"/docs/?x=/"},
+            {never, ~"//a%2Fb/%FF/%G1/", <<>>, ~"/a%2Fb/%FF/%G1"},
+            {never, <<"//", 255, "/...">>, <<>>, <<"/", 255, "/...">>},
+            %% Not a redirect to that host.
+            {never, ~"//evil.example/x", <<>>, ~"/evil.example/x"}
+        ]
+    ].
+
+%% The other half: a path in the declared form is served, whatever its query holds,
+%% and so is one a client given it as a location would read as another path or host.
+reply_serves_a_path_it_must_not_redirect(Config) when is_list(Config) ->
+    [
+        ?assertMatch(
+            {Ending, Path, {200, _, _, _}},
+            {Ending, Path, reply_path(Path, ~"x=//y/", #{trailing_slash => Ending})}
+        )
+     || {Endings, Path} <:- [
+            {[always, never, as_sent], ~"/"},
+            {[never, as_sent], ~"/docs"},
+            {[always, as_sent], ~"/docs/"},
+            {[never, as_sent], ~"/a%2F%2Fb"},
+            {[always, never, as_sent], ~"//\\evil.example"},
+            {[always, never, as_sent], ~"//\t/evil.example"},
+            {[always, never, as_sent], ~"//\n/evil.example"},
+            {[always, never, as_sent], ~"//\r/evil.example"},
+            {[always, never, as_sent], ~"//docs/a b"},
+            {[always, never, as_sent], ~"//docs/#x"},
+            {[always, never, as_sent], ~"/docs//../x"},
+            {[always, never, as_sent], ~"/docs//."},
+            {[always, never, as_sent], ~"/docs//%2e%2E/x/"},
+            {[always, never, as_sent], ~"/docs//.%2E/x"},
+            {[always, never, as_sent], ~"/docs//%2e"}
+        ],
+        Ending <- Endings
+    ].
+
+%% A redirect writes nothing: the cookies the request carries stay as they are.
+reply_redirect_leaves_session_and_flash(Config) when is_list(Config) ->
+    ok = application:set_env(arizona, secret_key, binary:copy(~"k", 32)),
+    try
+        Session = arizona_session:encode(#{~"user" => 1}),
+        Raw = #{
+            path => ~"/docs/",
+            cookies => [{~"az_session", Session}, {~"az_flash", ~"unread"}]
+        },
+        {308, Headers, <<>>, _} = reply(
+            arizona_about, arizona_req_test_adapter:new(Raw), #{}
+        ),
+        ?assertNot(lists:keymember(~"set-cookie", 1, Headers))
+    after
+        application:unset_env(arizona, secret_key)
+    end.
+
+%% An adapter that builds its options by hand must say how the path was declared:
+%% a guess would redirect to the wrong form.
+reply_requires_the_declared_ending(Config) when is_list(Config) ->
+    Opts = maps:without([trailing_slash], #{trailing_slash => never}),
+    ?assertError(function_clause, reply_path(~"/docs", <<>>, Opts)).
+
+reply_path(Path, Qs, Opts) ->
+    arizona_http:reply(
+        arizona_about, arizona_req_test_adapter:new(#{path => Path, qs => Qs}), Opts
+    ).
+
+%% On a route declared without a trailing slash.
+reply(Handler, Req, Opts) ->
+    arizona_http:reply(Handler, Req, Opts#{trailing_slash => never}).
 
 %% A middleware that stashes a cookie then continues. The rendered result threads
 %% the request out so the transport can flush the cookie onto the page response.
@@ -475,7 +583,7 @@ reloader_is_per_listener(Config) when is_list(Config) ->
 %% adapter's.
 middleware_crash_answers_the_500(Config) when is_list(Config) ->
     Opts = #{middlewares => [fun(_Req, _Bindings) -> erlang:error(middleware_broke) end]},
-    {500, Headers, Body, _} = arizona_http:reply(arizona_about, req(~"abc123"), Opts),
+    {500, Headers, Body, _} = reply(arizona_about, req(~"abc123"), Opts),
     ?assertEqual(
         [
             {~"cache-control", ~"no-store"},
@@ -497,7 +605,7 @@ error_reply_is_never_cached(Config) when is_list(Config) ->
     Opts = (crash_opts())#{middlewares => [Mw]},
     {_, _, Req} = render_crash(arizona_crashable, Opts),
     ?assertEqual([{~"cache-control", ~"no-store"}], arizona_req:resp_headers(Req)),
-    {500, Headers, _Body, _} = arizona_http:reply(arizona_crashable, req(~"abc123"), Opts),
+    {500, Headers, _Body, _} = reply(arizona_crashable, req(~"abc123"), Opts),
     ?assertEqual(
         [{~"cache-control", ~"no-store"}],
         [H || {Name, _} = H <- Headers, string:lowercase(Name) =:= ~"cache-control"]
@@ -508,7 +616,7 @@ error_reply_is_never_cached(Config) when is_list(Config) ->
 %% request's stash, since the flush that would send it is what failed.
 flush_crash_answers_a_bare_500(Config) when is_list(Config) ->
     Mw = fun(R, B) -> {cont, arizona_req:put_resp_cookie(R, ~"bad name", ~"v", #{}), B} end,
-    {500, Headers, Body, _} = arizona_http:reply(
+    {500, Headers, Body, _} = reply(
         arizona_about, req(~"abc123"), #{middlewares => [Mw]}
     ),
     ?assertEqual(
@@ -535,7 +643,7 @@ halt_flush_crash_answers_a_bare_500(Config) when is_list(Config) ->
                 {~"x-request-id", ~"abc123"}
             ],
             _, _},
-        arizona_http:reply(arizona_about, req(~"abc123"), #{middlewares => [Mw]})
+        reply(arizona_about, req(~"abc123"), #{middlewares => [Mw]})
     ).
 
 %% A session a middleware wrote is committed with the 500 when the render
@@ -545,7 +653,7 @@ render_crash_commits_the_middleware_session(Config) when is_list(Config) ->
     try
         Mw = fun(R, B) -> {cont, arizona_req:put_session(R, ~"user", ~"u1"), B} end,
         Req = arizona_req_test_adapter:new(#{request_id => ~"abc123", cookies => []}),
-        {500, Headers, _, _} = arizona_http:reply(
+        {500, Headers, _, _} = reply(
             arizona_crashable, Req, (crash_opts())#{middlewares => [Mw]}
         ),
         ?assertMatch([<<"az_session=", _/binary>>], [V || {~"set-cookie", V} <- Headers])

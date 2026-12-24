@@ -13,6 +13,9 @@ transport's native reply shape.
 
 ## Flow
 
+`reply/3` first redirects a path spelled another way than its route was declared.
+`render/3` never does; it is the rest:
+
 1. Run `arizona_middleware:apply_middlewares/3` with the route's `bindings`.
 2. On `{halt, HaltReq}` -- return `{halt, HaltReq}` unchanged; the
    caller decodes the stashed redirect (`arizona_req:halted_redirect/1`)
@@ -154,33 +157,26 @@ render(Handler, ArzReq, Opts) ->
 gets `arizona_req:flush/1`'s lines then its `content-type`. Either way the
 session is committed and the header lines are in send order, so the adapter
 only adds its own framing (a `content-length`) and replies.
+
+A request whose path has repeated slashes, or ends in a slash when the route was
+declared without one or the reverse, is answered with a `308` to the form without
+them, its query string kept, before any middleware runs. `Opts` must hold the
+`trailing_slash` of `arizona_route:live/2`; a route ending in a `*name` declares no
+ending, so there only repeated slashes redirect.
 """.
 -spec reply(Handler, ArzReq, Opts) -> reply() when
     Handler :: module(),
     ArzReq :: arizona_req:request(),
     Opts :: arizona_live:route_opts().
 reply(Handler, ArzReq, Opts) ->
-    %% Both flushes commit the session, which can raise (a store failure, a
-    %% session too large for its cookie): that is a page crash too.
-    case render(Handler, ArzReq, Opts) of
-        {halt, HaltReq} ->
-            flushed(
-                fun() ->
-                    {Status, Headers} = arizona_req:halt_reply(HaltReq),
-                    {Status, Headers, <<>>, HaltReq}
-                end,
-                {Handler, HaltReq},
-                Opts
-            );
-        {Outcome, Status, ContentType, Body, ArzReq1} when Outcome =:= ok; Outcome =:= error ->
-            flushed(
-                fun() ->
-                    Lines = arizona_req:flush(ArzReq1),
-                    {Status, Lines ++ [{~"content-type", ContentType}], Body, ArzReq1}
-                end,
-                {Handler, ArzReq1},
-                Opts
-            )
+    case standard_location(ArzReq, Opts) of
+        standard ->
+            serve(Handler, ArzReq, Opts);
+        {redirect, Location} ->
+            %% Not reused unchecked: a browser that kept it would loop once the route is
+            %% declared the other way.
+            Fresh = arizona_req:put_resp_header(ArzReq, ~"cache-control", ~"no-cache"),
+            halted(Handler, arizona_req:redirect(Fresh, 308, Location), Opts)
     end.
 
 -doc """
@@ -205,6 +201,88 @@ format_error({error_template_bad_return, {Mod, Fun}, Value}, _Stacktrace) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+%% The segments are the router's (`arizona_route_table`), so the target matches the
+%% same route.
+standard_location(ArzReq, #{trailing_slash := Ending}) ->
+    Path = arizona_req:path(ArzReq),
+    case is_standard(Path, Ending) of
+        true ->
+            standard;
+        false ->
+            Segments = binary:split(Path, ~"/", [global, trim_all]),
+            case is_read_as_sent(Path, Segments) of
+                true ->
+                    {redirect, with_qs(location(Path, Segments, Ending), arizona_req:qs(ArzReq))};
+                false ->
+                    standard
+            end
+    end.
+
+is_standard(~"/", _Ending) -> true;
+is_standard(<<>>, _Ending) -> true;
+is_standard(Path, Ending) -> ends_as(Path, Ending) andalso binary:match(Path, ~"//") =:= nomatch.
+
+ends_as(_Path, as_sent) -> true;
+ends_as(Path, always) -> binary:last(Path) =:= $/;
+ends_as(Path, never) -> binary:last(Path) =/= $/.
+
+location(_Path, [], _Ending) ->
+    ~"/";
+location(Path, Segments, Ending) ->
+    Slash =
+        case Ending of
+            always -> ~"/";
+            never -> <<>>;
+            as_sent -> [$/ || binary:last(Path) =:= $/]
+        end,
+    iolist_to_binary([[[$/, Segment] || Segment <- Segments], Slash]).
+
+%% Whether a client given these segments as a location asks for them. It resolves a
+%% dot segment, reads a backslash as a slash (`/\host` is another host), drops tabs and
+%% newlines and ends the path at a `#`, so such a path, which no browser sends, is
+%% served where it is.
+is_read_as_sent(Path, Segments) ->
+    not lists:any(fun is_dot_segment/1, Segments) andalso
+        <<<<C>> || <<C>> <= Path, C =< 32 orelse C =:= $\\ orelse C =:= $#>> =:= <<>>.
+
+%% Bytes, not characters: a path need not be UTF-8.
+is_dot_segment(Segment) -> dots(Segment, 0).
+
+dots(<<>>, Count) -> Count =< 2;
+dots(<<$., Rest/binary>>, Count) -> dots(Rest, Count + 1);
+dots(<<"%2", E, Rest/binary>>, Count) when E =:= $e; E =:= $E -> dots(Rest, Count + 1);
+dots(_Segment, _Count) -> false.
+
+with_qs(Location, <<>>) -> Location;
+with_qs(Location, Qs) -> <<Location/binary, "?", Qs/binary>>.
+
+serve(Handler, ArzReq, Opts) ->
+    %% Both flushes commit the session, which can raise (a store failure, a
+    %% session too large for its cookie): that is a page crash too.
+    case render(Handler, ArzReq, Opts) of
+        {halt, HaltReq} ->
+            halted(Handler, HaltReq, Opts);
+        {Outcome, Status, ContentType, Body, ArzReq1} when Outcome =:= ok; Outcome =:= error ->
+            flushed(
+                fun() ->
+                    Lines = arizona_req:flush(ArzReq1),
+                    {Status, Lines ++ [{~"content-type", ContentType}], Body, ArzReq1}
+                end,
+                {Handler, ArzReq1},
+                Opts
+            )
+    end.
+
+halted(Handler, HaltReq, Opts) ->
+    flushed(
+        fun() ->
+            {Status, Headers} = arizona_req:halt_reply(HaltReq),
+            {Status, Headers, <<>>, HaltReq}
+        end,
+        {Handler, HaltReq},
+        Opts
+    ).
 
 %% Whether the listener serves a `{reload, Path, _}` route:
 %% `arizona_route:build_opts/2` baked its path into the route's opts, so it is

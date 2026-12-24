@@ -20,7 +20,7 @@
 | `src/arizona_os.erl`                      | Native-shell (OS) capability command builders -- typed sugars (`set_title`, `focus`, `notify`, ...) plus the `command/2` escape hatch, all funnelled through the single `?EFFECT_OS` op   |
 | `src/arizona_stream.erl`                  | Pure stream data structure -- create, insert, delete, update, move, sort, reset, `clear_stream_pending/2`, `stream_keys/1`, drain marks (`drain_mark/1`, `undrained_ops/2`)               |
 | `src/arizona_stateful.erl`                | Behaviour for all live handlers (route-page roots + embedded `?stateful`) -- `mount`/`render`/`handle_*`/`unmount` callbacks, the `call_*` dispatchers, and `format_error/2`              |
-| `src/arizona_req.erl`                     | Opaque request -- eager `method`/`path`, lazy `bindings`/`params`/`cookies`/`headers`/`body`/`user_agent`, `redirect`/`halted_redirect`                                                   |
+| `src/arizona_req.erl`                     | Opaque request -- eager `method`/`path`/`qs`, lazy `bindings`/`params`/`cookies`/`headers`/`body`/`user_agent`, `redirect`/`halted_redirect`                                              |
 | `src/arizona_middleware.erl`              | Request-to-bindings middleware pipeline -- `apply_middlewares/3` runner, built-in steps (`extract/1`, `check_origin/2`, ...) + the HTTP response transform constructors (`etag/0`, ...)   |
 | `src/arizona_origin.erl`                  | CSRF Origin check -- `check/3` (same-origin authority+scheme, or `csrf_origins` allowlist; missing Origin ok); default-on `check_origin/2` step                                           |
 | `src/arizona_crypto.erl`                  | Signed/encrypted value primitives -- `sign/2,3`+`verify/2` (HMAC-SHA256) and `encrypt/2,3`+`decrypt/2` (AES-256-GCM), domain-separated by `Purpose`, optional `#{ttl}`                    |
@@ -2398,8 +2398,8 @@ option, and leaves the events unchecked.
 ## API -- `arizona_req.erl`
 
 Opaque request abstraction backed by the transport adapter. Constructed via
-`new/3(Adapter, Raw, #{method := ..., path := ...})`; other fields are lazy-loaded via the
-adapter's behaviour callbacks on first access and cached in the returned request.
+`new/3(Adapter, Raw, #{method := ..., path := ..., qs := ..., request_id := ...})`; other fields are
+lazy-loaded via the adapter's behaviour callbacks on first access and cached in the returned request.
 
 **Accessors** (eager):
 
@@ -2407,6 +2407,7 @@ adapter's behaviour callbacks on first access and cached in the returned request
 - `path/1` -- the logical route path, no query string. On a WebSocket SPA-navigate or upgrade
   this is the resolved route path (from `_az_path`), **not** the `/ws` transport path -- so it
   matches a plain HTTP GET to the same route on both transports
+- `qs/1` -- the raw query string of that URL, without its `?`; `params/1` is the parsed form
 - `scheme/1` -- the connection's own scheme (`https` only on TLS); what `check_origin/2` compares
   the `Origin` against, after folding in `X-Forwarded-Proto`
 - `request_id/1` -- the ID the adapter generated for the request, in the logger metadata as
@@ -2590,11 +2591,12 @@ middleware of the server itself) cannot guard a live page:
   (`/ws?_az_path=/admin/settings`), and a client on a public page can send a navigate frame for
   `/admin/settings`. The rule sees a request for `/ws`, or no request at all.
 - **One route answers several paths.** Empty segments and a trailing slash are ignored, so
-  `//admin/settings`, `/admin//settings` and `/admin/settings/` are all `/admin/settings`.
+  `//admin/settings`, `/admin//settings` and `/admin/settings/` are all `/admin/settings`. A page
+  load is redirected to the declared form, but a navigate frame is not.
 
-The second point holds for controller and asset routes too, and for a step that compares
-`arizona_req:path/1`, which is the path as the client sent it. Attach the gate to the routes it
-protects instead of testing the path:
+The second point holds for controller and asset routes too, which redirect nothing, and for a step
+that compares `arizona_req:path/1`, which is the path as the client sent it. Attach the gate to the
+routes it protects instead of testing the path:
 
 ```erlang
 Admin = #{middlewares => [{my_auth, require_admin}]},
@@ -2647,6 +2649,48 @@ followed by an unclosed `<!--` (or a raw-text or RCDATA element left unclosed, e
 with scripting on), which swallows the real one, so the forged set is the last match. Under a
 strict CSP that blocks the injected markup's own scripts, the allowed client then runs its
 `az-*` data as commands. A `?json` page has nowhere to embed and waits for the connect frame.
+
+**One URL per page.** The router ignores repeated slashes and a trailing slash, so `/docs`,
+`/docs/` and `//docs` all match one route. The form the route is declared with is the page's URL,
+and `reply/3` answers a page load on another one with a `308` to it, the query string kept as sent,
+before the route's middlewares run:
+
+| Declared | `/docs` | `/docs/` | `//docs` |
+| -------- | ------- | -------- | -------- |
+| `/docs` | served | to `/docs` | to `/docs` |
+| `/docs/` | to `/docs/` | served | to `/docs/` |
+| `/docs/*rest` | served | served | to `/docs` |
+
+A `*name` stands for any path, so such a route declares no ending: its pages answer with the slash
+and without, and only repeated slashes redirect. For one URL there, name it in a `<link
+rel="canonical">`.
+
+Only a page load is redirected. Controllers, assets, `mcp` and `reload` routes, navigates and
+patches answer on every spelling, and `render/3` never redirects. The redirect carries
+`cache-control: no-cache`, since a browser that reused it unchecked would loop once the route is
+declared the other way. A path holding a dot segment, a backslash, a `#`, a space or a control
+character, which no browser sends, is served where it is, because a client would read it
+differently as a location.
+
+What to watch for:
+
+- **A proxy that wants the other ending loops.** nginx with `location /docs/ { proxy_pass
+  http://app; }` redirects `/docs` to `/docs/`: declare the route `/docs/`. The same goes for a
+  proxy that rewrites the path to add a slash and for a middleware that redirects to add one.
+- **A proxy that doubles the first slash loops on every page.** `proxy_pass
+  http://app/$request_uri;` sends `//docs` for `/docs`. No route can fix it: write
+  `http://app$request_uri`.
+- **A proxy that strips a prefix** (`location /app/ { proxy_pass http://app/; }`) sends the page
+  without it, so a redirect leaves the prefix. A live page does not connect there either: the
+  socket asks for the browser's path, which names no route.
+- **A site that used to redirect to the slash** may have left that `301` in a visitor's browser,
+  which then loops with a route declared without one. Declare it with the slash.
+- **Relative links** resolve against the URL on screen: `intro` is `/docs/intro` on `/docs/` and
+  `/intro` on `/docs`. Write in-app links in the declared form: a navigate serves any spelling and
+  leaves it in the address bar. Reloading such an entry goes through the redirect, which drops its
+  history state.
+- **While a deploy that changes a route's ending rolls out**, a visitor can bounce between old and
+  new nodes until it ends.
 
 - `render/3(Handler, Req, Opts)` -- returns one of (each threads the request back so the
   transport can flush any middleware-stashed response headers/cookies):
@@ -2726,7 +2770,7 @@ process, or WebSocket (built on `arizona_render:render_view_to_iolist/2`).
 ## Roadrunner handlers
 
 - `arizona_roadrunner_http.erl` -- thin HTTP handler. Delegates the pipeline to
-  `arizona_http:render/3` and translates its result into roadrunner's `{Response, Req}` reply shape
+  `arizona_http:reply/3` and translates its result into roadrunner's `{Response, Req}` reply shape
 - `arizona_roadrunner_ws.erl` -- thin WebSocket handler. Delegates the upgrade to
   `arizona_ws:prepare/3`, flushes the middlewares' stash onto the 101, and forwards
   frames to `arizona_socket`. Translates `arizona_socket:result()` to roadrunner
@@ -2734,8 +2778,9 @@ process, or WebSocket (built on `arizona_render:render_view_to_iolist/2`).
 
 ## Data flow
 
-**SSR (HTTP):** `arizona_roadrunner_http:handle/1` delegates to `arizona_http:render/3`, which wraps
-the native req in an `arizona_req:request()`, runs any route middlewares
+**SSR (HTTP):** `arizona_roadrunner_http:handle/1` wraps the native req in an
+`arizona_req:request()` and delegates to `arizona_http:reply/3`, which redirects a path not in the
+declared form (see "One URL per page") and otherwise calls `render/3`: it runs any route middlewares
 (`arizona_middleware:apply_middlewares/3`), then calls `arizona_render:render_view(Handler, Opts)`
 where Opts may contain `layouts => [{Mod, Fun}]`, `bindings => map()`, and `on_mount => [...]`.
 `render_view/2` mounts the page via `arizona_stateful:call_mount/2`, applies `on_mount` hooks,
@@ -2926,20 +2971,21 @@ navigation's reply effects, the app's own included (a patch's `handle_update/3` 
 path and query the frame carried, compared as the frame carried them rather than as URL text (a link
 to `/x?` asks for `qs: ''`, and the server answers with `/x`), and no fragment of its own (the frame
 carries none). The entry keeps its history state, its URL as the link wrote it and its fragment,
-which the reloaded page scrolls to, and Back and Forward stay right. A load the reply runs inside a
-`transition`, in the transition's update callback after the reply has been applied, still answers
-the navigation: it reloads the entry the same way and is bounded as the reply's own load. A recovery
-load of the address bar's own URL with a fragment (a pending navigation's fallback, the resync of a
-view the page does not hold) cannot go by URL, which would only scroll: an entry the client stamped
-(`_azIdx`/`_azScroll` in its state) reloads with its fragment, an unstamped one loads without it,
-since it may be a form POST's. Any other load (a URL that differs, a fragment of the page on screen
-included, an app's `full` navigate outside a navigation's reply, a `fetch` response's load, which is
-also unbounded) goes by URL, as the browser takes it. Cancelled in a `beforeunload` prompt, the
-navigation is settled: the `4500` reconnects the page on screen, which stays live under the address
-of the page asked for, as after any cancelled full load, and nothing asks again. A navigate queued
-behind a crashing event did not run, so it goes out again once the page on screen is live: two pages
-that crash and navigate to each other on connect loop over the socket under the worker's backoff,
-loading nothing.
+which the reloaded page scrolls to, and Back and Forward stay right; one whose path is not in the form
+its route declares is redirected as it reloads, which drops its state. A load the reply runs inside
+a `transition`, in the transition's update callback after the reply has been applied, still answers
+the navigation: it reloads the entry the same way and is bounded as the reply's own load. A
+recovery load of the address bar's own URL with a fragment (a pending navigation's fallback, the
+resync of a view the page does not hold) cannot go by URL, which would only scroll: an entry the
+client stamped (`_azIdx`/`_azScroll` in its state) reloads with its fragment, an unstamped one
+loads without it, since it may be a form POST's. Any other load (a URL that differs, a fragment of
+the page on screen included, an app's `full` navigate outside a navigation's reply, a `fetch`
+response's load, which is also unbounded) goes by URL, as the browser takes it. Cancelled in a
+`beforeunload` prompt, the navigation is settled: the `4500` reconnects the page on screen, which
+stays live under the address of the page asked for, as after any cancelled full load, and nothing
+asks again. A navigate queued behind a crashing event did not run, so it goes out again once the
+page on screen is live: two pages that crash and navigate to each other on connect loop over the
+socket under the worker's backoff, loading nothing.
 
 Newer wins: the reply to a navigation older than the last one issued runs no navigation it carries
 (a halt redirect, the full load the server answered it with), since replies keep frame order and it

@@ -29,7 +29,7 @@ recovers the adapter via `arizona_req:adapter/1` for navigate.
 
 ## Lazy loading
 
-Fields other than `method` and `path` are populated on first access and
+Fields other than `method`, `path` and `qs` are populated on first access and
 cached. Accessors return `{Value, Request1}` -- the updated request
 carries the cached value. Callers thread the returned request forward.
 The one exception is `body/1`, whose read can fail: it returns
@@ -58,6 +58,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([adapter/1]).
 -export([method/1]).
 -export([path/1]).
+-export([qs/1]).
 -export([scheme/1]).
 -export([peer/1]).
 -export([client_scheme/1]).
@@ -186,7 +187,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
     raw := raw(),
     method := method(),
     path := path(),
-    qs => qs(),
+    qs := qs(),
     request_id := binary(),
     bindings => bindings(),
     params => params(),
@@ -337,15 +338,15 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -doc """
 Creates a request backed by `Adapter` wrapping `Raw`.
 
-`Opts` must contain `method`, `path` and `request_id`: an ID the server
+`Opts` must contain `method`, `path`, `qs` (the raw query string, without its
+`?`) and `request_id`: an ID the server
 generates for each request, never one copied from the client (a header such as
 `X-Request-Id`), so a client cannot make its request's log lines read as
 another's. It is 1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`, a token safe
 unescaped in a log line, a header or a page; any other value raises
 `{bad_request_id, Value}`. Any of
 `bindings | params | cookies | headers | body` may be pre-populated to
-skip their adapter callbacks on first access. An adapter also gives `qs`, the raw
-query string without its `?`.
+skip their adapter callbacks on first access.
 """.
 -spec new(Adapter, Raw, Opts) -> request() when
     Adapter :: adapter(),
@@ -353,7 +354,7 @@ query string without its `?`.
     Opts :: #{
         method := method(),
         path := path(),
-        qs => qs(),
+        qs := qs(),
         request_id := binary(),
         bindings => bindings(),
         params => params(),
@@ -361,12 +362,12 @@ query string without its `?`.
         headers => headers(),
         body => body()
     }.
-new(Adapter, Raw, #{method := Method, path := Path, request_id := Id} = Opts) when
+new(Adapter, Raw, #{method := Method, path := Path, qs := Qs, request_id := Id} = Opts) when
     is_atom(Adapter)
 ->
     ok = check_request_id(Id),
-    Base = #{adapter => Adapter, raw => Raw, method => Method, path => Path},
-    maps:merge(Base, maps:without([method, path], Opts)).
+    Base = #{adapter => Adapter, raw => Raw, method => Method, path => Path, qs => Qs},
+    maps:merge(Base, maps:without([method, path, qs], Opts)).
 
 -doc "Returns the adapter module that backs the request.".
 -spec adapter(request()) -> adapter().
@@ -379,6 +380,13 @@ method(#{method := Method}) -> Method.
 -doc "Returns the request path (no query string).".
 -spec path(request()) -> path().
 path(#{path := Path}) -> Path.
+
+-doc """
+Returns the query string as the client sent it, without its `?`, empty when the URL
+has none. `params/1` is the parsed form.
+""".
+-spec qs(request()) -> qs().
+qs(#{qs := Qs}) -> Qs.
 
 -doc """
 Returns the scheme of the connection the request arrived on (`http` | `https`),

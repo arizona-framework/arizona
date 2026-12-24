@@ -6,7 +6,7 @@
 -export([init_per_suite/1]).
 -export([end_per_suite/1]).
 
--export([new_stores_adapter_method_and_path/1]).
+-export([new_stores_method_path_and_qs/1]).
 -export([new_accepts_prepopulated_fields/1]).
 -export([new_refuses_a_bad_request_id/1]).
 -export([client_scheme_from_a_scheme_and_headers/1]).
@@ -56,7 +56,7 @@ all() ->
 groups() ->
     [
         {accessors, [parallel], [
-            new_stores_adapter_method_and_path,
+            new_stores_method_path_and_qs,
             new_accepts_prepopulated_fields,
             new_refuses_a_bad_request_id,
             client_scheme_from_a_scheme_and_headers,
@@ -116,12 +116,13 @@ end_per_suite(_Config) ->
 %% Accessor cases
 %% --------------------------------------------------------------------
 
-new_stores_adapter_method_and_path(Config) when is_list(Config) ->
+new_stores_method_path_and_qs(Config) when is_list(Config) ->
     Req = arizona_req:new(arizona_req_test_adapter, #{}, #{
-        method => ~"POST", path => ~"/items", request_id => ~"r1"
+        method => ~"POST", path => ~"/items", qs => ~"a=1&b", request_id => ~"r1"
     }),
     ?assertEqual(~"POST", arizona_req:method(Req)),
-    ?assertEqual(~"/items", arizona_req:path(Req)).
+    ?assertEqual(~"/items", arizona_req:path(Req)),
+    ?assertEqual(~"a=1&b", arizona_req:qs(Req)).
 
 %% The ID must be a token safe unescaped in a log line, a header or a page, so an
 %% adapter's ID outside 1..64 bytes of [A-Za-z0-9_-] fails at once, in its own
@@ -129,7 +130,7 @@ new_stores_adapter_method_and_path(Config) when is_list(Config) ->
 new_refuses_a_bad_request_id(Config) when is_list(Config) ->
     New = fun(Id) ->
         arizona_req:new(arizona_req_test_adapter, #{}, #{
-            method => ~"GET", path => ~"/", request_id => Id
+            method => ~"GET", path => ~"/", qs => <<>>, request_id => Id
         })
     end,
     [
@@ -181,6 +182,7 @@ new_accepts_prepopulated_fields(Config) when is_list(Config) ->
     Req = arizona_req:new(arizona_req_test_adapter, Raw, #{
         method => ~"GET",
         path => ~"/",
+        qs => <<>>,
         request_id => ~"r1",
         bindings => #{~"id" => ~"from_opts"},
         params => [{~"x", ~"from_opts"}]

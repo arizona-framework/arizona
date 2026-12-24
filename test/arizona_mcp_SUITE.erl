@@ -714,7 +714,7 @@ handle_body_error_status(_Config) ->
         Req = arizona_req:new(
             arizona_req_test_adapter,
             #{headers => #{}, body_error => Reason},
-            #{method => ~"POST", path => ~"/mcp", request_id => ~"r1"}
+            #{method => ~"POST", path => ~"/mcp", qs => <<>>, request_id => ~"r1"}
         ),
         {Resp, _Req} = arizona_mcp_handler:handle(Req, #{state => Opts, bindings => #{}}),
         status(Resp)

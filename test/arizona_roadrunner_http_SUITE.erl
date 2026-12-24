@@ -260,7 +260,8 @@ framed_body_req(Declared, Buffered, Max, Handler, Bindings) ->
             arizona => #{
                 handler => Handler,
                 bindings => Bindings,
-                middlewares => [arizona_middleware:extract([body])]
+                middlewares => [arizona_middleware:extract([body])],
+                trailing_slash => never
             }
         }
     }.

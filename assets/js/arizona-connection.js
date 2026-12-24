@@ -1653,7 +1653,8 @@ function loadPendingNav() {
  * -- the server answering the client's own navigate frame with a full load, its
  * entry pushed before asking -- so it must not add a second entry. One that loads
  * the very page that navigation asked for reloads the entry instead, keeping its
- * state (`isOwnPage`). A load the server answered a navigation with is bounded
+ * state (`isOwnPage`), unless the path is not in the form its route declares: the
+ * server redirects that reload. A load the server answered a navigation with is bounded
  * (`navLoadDelay`). The URL is resolved now, as
  * `loadPage` resolves it, so a load waiting out the bound goes where it named when
  * asked for, wherever the address bar has moved since.
