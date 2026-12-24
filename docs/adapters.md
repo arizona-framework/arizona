@@ -150,7 +150,8 @@ Compile from `arizona_route` rather than restating its rules:
 - `live/2`, `controller/1`, `asset_dir/1` -- what each kind is served with. `resolve_route/3` returns
   `live/2`'s whole map minus `handler` as the route options, never a list of keys picked from it: a
   dropped `on_event` leaves the page's events unchecked. `kind/1` refuses `on_event` on a route that
-  is not `live`, and `live/2` a malformed one, so call both while compiling.
+  is not `live` and a middleware step on a route that runs none, and `live/2` a malformed
+  `on_event`, so call both while compiling, `kind/1` on every core route.
 
 The router must behave as follows. Most servers' routers do not (no method dimension, no `Allow`
 union), and for those core has the whole matcher: `arizona_route_table:compile(Routes, BuildOpts,
@@ -168,6 +169,8 @@ A server whose router already expresses the rules (roadrunner) may compile to it
   written, none of its escapes decoded (`a%41%G1` stays `a%41%G1`), over HTTP, on a navigate and
   in a WebSocket upgrade's `_az_path` alike: it is a path to match, not a bad request. Literals
   match the raw bytes, case-sensitively. Empty segments and a trailing slash are ignored.
+  A check on the raw request path ahead of the adapter can therefore be passed by another spelling
+  of the path; see "Guarding a page" in [architecture.md](architecture.md).
 - Several routes may share a path with different methods. A path that matches but whose method
   no matching route allows gets `405` with an `Allow` header listing the methods of **every**
   route matching that URL, across different patterns.

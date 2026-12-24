@@ -27,6 +27,12 @@ back by itself. A halt with `408`, `429` or a `5xx`, or one while the session st
 not be read, is no refusal there: the page stays and the client keeps retrying. So a gate
 that will let the page in again (maintenance mode) must halt with `503`, never redirect.
 
+Guard a page here, not with a rule on the request path outside Arizona (a reverse
+proxy, a server middleware): the WebSocket reaches every live route through its own
+endpoint, so such a rule never sees an upgrade's or a navigate's page. Attach the gate
+to each route it protects rather than comparing `arizona_req:path/1`, which is the path
+as sent: `//admin/` matches the route `/admin`.
+
 ## Built-in steps
 
 - `extract/1` -- copy selected request data (path bindings, params,

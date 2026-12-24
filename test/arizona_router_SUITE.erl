@@ -600,12 +600,18 @@ compile_routes_http_transforms(Config) when is_list(Config) ->
             }}
         ])
     ),
-    ?assertError(
-        {asset_middleware_not_transform, [{my_mod, my_step}]},
-        Router:routes([
-            {asset, ~"/a", {dir, "/tmp"}, #{middlewares => [{my_mod, my_step}]}}
-        ])
-    ),
+    %% The same on the WebSocket endpoint and an MCP route.
+    [
+        ?assertError(
+            {steps_not_run, Kind, ~"/a", [{my_mod, my_step}]},
+            Router:routes([Route])
+        )
+     || {Kind, Route} <:- [
+            {asset, {asset, ~"/a", {dir, "/tmp"}, #{middlewares => [{my_mod, my_step}]}}},
+            {ws, {ws, ~"/a", #{middlewares => [{my_mod, my_step}]}}},
+            {mcp, {mcp, ~"/a", my_server, #{middlewares => [{my_mod, my_step}]}}}
+        ]
+    ],
     %% A transform reaching the Arizona pipeline anyway (a custom
     %% resolve_route result) is inert, not a crash: the step after it still
     %% runs and the pipeline conts.
@@ -622,7 +628,7 @@ compile_routes_http_transforms(Config) when is_list(Config) ->
 compile_routes_http_transform_errors(Config) when is_list(Config) ->
     %% A typo'd hand-spelled transform (the sys.config hazard) fails route
     %% compilation with a named error, and format_error/2 renders a message
-    %% naming the valid set -- same convention as the asset guard below.
+    %% naming the valid set.
     Router = ?config(router, Config),
     ?assertError(
         {unknown_http_transform, etga},
@@ -633,9 +639,6 @@ compile_routes_http_transform_errors(Config) when is_list(Config) ->
         arizona_route:format_error({unknown_http_transform, etga}, Stack),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(UnknownMsg), ~"etga")),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(UnknownMsg), ~"etag")),
-    #{general := AssetMsg} =
-        arizona_route:format_error({asset_middleware_not_transform, [{my_mod, my_step}]}, Stack),
-    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(AssetMsg), ~"my_mod")),
     #{general := WildcardMsg} = arizona_route:format_error(wildcard_in_method_list, Stack),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(WildcardMsg), ~"'*'")).
 

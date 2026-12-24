@@ -38,7 +38,9 @@ every adapter's router compiles from them rather than restating them:
 - `live/2`, `controller/1`, `asset_dir/1` -- what each kind is served with.
 
 Only a `live` route has events, so only it takes `on_event`: `kind/1` refuses the
-key on any other, and `live/2` a value that is no list of hooks.
+key on any other, and `live/2` a value that is no list of hooks. Only `live` and
+`controller` routes run a pipeline, so `kind/1` refuses a step among the
+`middlewares` of any other.
 """.
 
 %% --------------------------------------------------------------------
@@ -176,13 +178,16 @@ route: a route list is plain data a `sys.config` can spell by hand, so a typo
 lands here rather than at a constructor.
 
 Raises `{on_event_not_live, Kind, Path}` for an `on_event` option on a route that
-is not `live`: nothing would run those hooks.
+is not `live`: nothing would run those hooks. Raises `{steps_not_run, Kind, Path,
+Steps}` for steps among the `middlewares` of a route that is neither `live` nor
+`controller`, for the same reason: an access check there would never happen.
 """.
 -spec kind(Route) -> kind() when
     Route :: term().
 kind(Route) ->
     Kind = shape(Route),
     ok = check_on_event_kind(Kind, Route),
+    ok = check_steps_kind(Kind, Route),
     Kind.
 
 shape({live, Path, _Handler, _Opts}) when is_binary(Path) ->
@@ -253,9 +258,6 @@ a hand-spelled typo. Compression is outermost wherever it is written, so an
 etag always hashes the uncompressed body; a `live` or `asset` route also gets
 it by default unless `BuildOpts` sets `compress => false` (an explicit
 `arizona_middleware:compress()` on the route still applies).
-
-An `asset` route runs no pipeline, so a step among its `middlewares` would
-never run: it raises `{asset_middleware_not_transform, Steps}`.
 """.
 -spec transforms(Route, BuildOpts) -> [arizona_middleware:http_transform()] when
     Route :: route(),
@@ -263,7 +265,6 @@ never run: it raises `{asset_middleware_not_transform, Steps}`.
 transforms(Route, BuildOpts) ->
     Kind = kind(Route),
     Middlewares = maps:get(middlewares, opts(Route), []),
-    ok = check_asset_steps(Kind, Middlewares),
     Transforms = [check_transform(M) || M <- Middlewares, is_transform(M)],
     Compress = {http_transform, compress},
     Others = [T || T <- Transforms, T =/= Compress],
@@ -413,14 +414,12 @@ format_error({unknown_http_transform, Unknown}, _ST) ->
             [Unknown]
         )
     };
-format_error({asset_middleware_not_transform, Steps}, _ST) ->
+format_error({steps_not_run, Kind, Path, Steps}, _ST) ->
     #{
         general => io_lib:format(
-            "an asset route runs no Arizona middleware pipeline, so these "
-            "`middlewares` entries would never run: ~tp. Asset routes accept "
-            "HTTP response transforms only (arizona_middleware:cors/1, "
-            "security_headers/0,1, ...).",
-            [Steps]
+            "the ~s route ~ts runs no middleware steps, so these `middlewares` "
+            "entries would never run: ~0tp. ~s",
+            [Kind, Path, Steps, steps_advice(Kind)]
         )
     };
 format_error({bad_on_event, OnEvent}, _ST) ->
@@ -488,6 +487,36 @@ on_event_advice(controller) ->
 on_event_advice(_Kind) ->
     "This route has no events: drop the option.".
 
+%% Only a page and a controller run steps; anywhere else a login gate would be
+%% accepted and never called.
+check_steps_kind(Kind, _Route) when Kind =:= live; Kind =:= controller ->
+    ok;
+check_steps_kind(Kind, Route) ->
+    case element(tuple_size(Route), Route) of
+        #{middlewares := Middlewares} ->
+            case [M || M <- Middlewares, not is_transform(M)] of
+                [] ->
+                    ok;
+                Steps ->
+                    erlang:error({steps_not_run, Kind, route_path(Kind, Route), Steps}, none, [
+                        {error_info, #{module => ?MODULE}}
+                    ])
+            end;
+        _Opts ->
+            ok
+    end.
+
+steps_advice(ws) ->
+    "The WebSocket runs the steps of the live routes it serves: set them there.";
+steps_advice(asset) ->
+    "It takes HTTP response transforms ({http_transform, _}) only: serve files that "
+    "need a check from a controller route.";
+steps_advice(mcp) ->
+    "It takes HTTP response transforms ({http_transform, _}) only: check its requests "
+    "with the route's auth option.";
+steps_advice(reload) ->
+    "It takes HTTP response transforms ({http_transform, _}) only: drop the entries.".
+
 check_on_event(OnEvent) ->
     case is_hook_list(OnEvent) of
         true ->
@@ -554,18 +583,6 @@ check_transform({http_transform, {security_headers, _Config}} = Transform) ->
     Transform;
 check_transform({http_transform, Unknown}) ->
     erlang:error({unknown_http_transform, Unknown}, none, [{error_info, #{module => ?MODULE}}]).
-
-check_asset_steps(asset, Middlewares) ->
-    case [M || M <- Middlewares, not is_transform(M)] of
-        [] ->
-            ok;
-        Steps ->
-            erlang:error({asset_middleware_not_transform, Steps}, none, [
-                {error_info, #{module => ?MODULE}}
-            ])
-    end;
-check_asset_steps(_Kind, _Middlewares) ->
-    ok.
 
 %% Pages and assets are what compression pays off on; a controller, a
 %% WebSocket upgrade, and the event streams are left alone.

@@ -48,6 +48,7 @@ internal state.
 -export([wildcard_matches_zero_and_many_segments/1]).
 -export([fully_shadowed_route_fails_to_start/1]).
 -export([bad_on_event_fails_to_start/1]).
+-export([steps_on_a_route_that_runs_none_fail_to_start/1]).
 -export([duplicate_start_keeps_the_running_listener/1]).
 -export([capability_routes_are_served_or_refused/1]).
 %% Assets
@@ -216,6 +217,7 @@ groups() ->
                 wildcard_matches_zero_and_many_segments,
                 fully_shadowed_route_fails_to_start,
                 bad_on_event_fails_to_start,
+                steps_on_a_route_that_runs_none_fail_to_start,
                 duplicate_start_keeps_the_running_listener,
                 capability_routes_are_served_or_refused
             ]},
@@ -882,6 +884,30 @@ bad_on_event_fails_to_start(Config) ->
             {asset, ~"/p", {dir, "."}, #{on_event => Hooks}},
             {ws, ~"/p", #{on_event => Hooks}}
         ]
+    ].
+
+%% A login gate on a route that runs no steps would be accepted and never called.
+steps_on_a_route_that_runs_none_fail_to_start(Config) ->
+    Driver = ?config(driver, Config),
+    Opts = #{middlewares => [{my_auth, require_admin}]},
+    [
+        ?assertEqual(
+            refused,
+            try
+                arizona_conformance_driver:start(
+                    Driver, conformance_steps_not_run, [Route], #{}
+                )
+            of
+                {ok, _Port} ->
+                    ok = arizona_conformance_driver:stop(Driver, conformance_steps_not_run),
+                    {accepted, Route};
+                {error, _} ->
+                    refused
+            catch
+                error:{steps_not_run, _, _, _} -> refused
+            end
+        )
+     || Route <- [{ws, ~"/p", Opts}, {asset, ~"/p", {dir, "."}, Opts}]
     ].
 
 %% An `mcp` or `reload` route is served by an adapter that has the kind and
