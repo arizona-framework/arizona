@@ -368,10 +368,16 @@ check_supported(_Buffered, _Adapter) ->
     ok.
 
 %% The flushed lines go ahead of the action's own headers, every reply kind.
+%% `x-request-id` is the framework's, so one in the action's own headers is left
+%% out, as one it stashed is (`arizona_req:flush/1`): the response names exactly
+%% the ID its log lines carry.
 with_flush({Status, Headers, Body}, Flush) when is_integer(Status) ->
-    {Status, Flush ++ Headers, Body};
+    {Status, Flush ++ without_request_id(Headers), Body};
 with_flush({Kind, Status, Headers, Payload}, Flush) ->
-    {Kind, Status, Flush ++ Headers, Payload}.
+    {Kind, Status, Flush ++ without_request_id(Headers), Payload}.
+
+without_request_id(Headers) ->
+    [Header || {Name, _Value} = Header <:- Headers, string:lowercase(Name) =/= ~"x-request-id"].
 
 %% A reply kind the adapter lacks: the controller fails where it asked for it
 %% instead of the client receiving something else.

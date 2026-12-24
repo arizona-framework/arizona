@@ -1043,11 +1043,12 @@ bare_halt_is_forbidden_on_every_dispatcher(Config) ->
     %% on a page, 400 on a controller and on the WS upgrade. One default now: 403,
     %% the RFC 9110 status for a refusal with no reason disclosed.
     Port = proplists:get_value(port, Config),
+    %% Status lines matched whole: the response's `x-request-id`, random hex, may
+    %% hold any three digits.
     PageResp = http_get(Config, "/bare_halt", []),
-    ?assertNotEqual(nomatch, binary:match(PageResp, <<"403">>)),
-    ?assertEqual(nomatch, binary:match(PageResp, <<"204">>)),
+    ?assertMatch(<<"HTTP/1.1 403 ", _/binary>>, PageResp),
     CtrlResp = http_get(Config, "/_test/bare-halt", []),
-    ?assertNotEqual(nomatch, binary:match(CtrlResp, <<"403">>)),
+    ?assertMatch(<<"HTTP/1.1 403 ", _/binary>>, CtrlResp),
     ?assertEqual(nomatch, binary:match(CtrlResp, <<"STATE_OK">>)),
     ?assertEqual(403, ws_upgrade_status_qs(Port, [~"_az_path=/bare_halt"])).
 

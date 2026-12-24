@@ -55,10 +55,13 @@ naming the request ID (see the `arizona_http` moduledoc).
   upgrade's ID, so a WebSocket session has one.
 
 Core puts the ID on every response it builds, as an `x-request-id` header `arizona_req:flush/1`
-adds last (replacing one a middleware stashed), so an adapter that sends `flush/1`'s lines as they
-are sends it with no code of its own. Responses no Arizona request is behind carry none: the
-router's own answers (a 404, a 405, an `OPTIONS` 204), an asset, and the adapter's own 500 for a
-crash in a controller action or a WebSocket upgrade's middleware. A WebSocket session names its ID
+adds last (replacing one a middleware stashed; `arizona_controller:dispatch/3` also drops one an
+action's reply set), so an adapter that sends `flush/1`'s lines as they are sends it with no code
+of its own. Responses no Arizona request is behind carry none: the router's own answers (a 404, a
+405, an `OPTIONS` 204), an asset, a WebSocket upgrade whose `_az_path` is no live route (its
+`404`), and the adapter's own 500 for a crash in a controller action or a WebSocket upgrade's
+middleware. A cross-origin `fetch` reads the header only when the route's
+`arizona_middleware:cors/1` lists `~"x-request-id"` in `expose`. A WebSocket session names its ID
 on its connect frame (`i`) and in a crash's or a refusal's close reason.
 
 Core puts the ID in the logger metadata (`request_id`) of the process it runs in, at its own entry

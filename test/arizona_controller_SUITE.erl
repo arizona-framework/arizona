@@ -16,6 +16,7 @@
 -export([dispatch_halt_skips_the_action/1]).
 -export([dispatch_puts_the_request_id_in_logger_metadata/1]).
 -export([dispatch_flushes_the_returned_request/1]).
+-export([dispatch_replaces_an_action_request_id/1]).
 -export([dispatch_refuses_a_bad_reply_before_committing/1]).
 -export([dispatch_refuses_a_loop_without_handle_info/1]).
 -export([dispatch_names_a_missing_action/1]).
@@ -44,6 +45,7 @@ groups() ->
             dispatch_halt_skips_the_action,
             dispatch_puts_the_request_id_in_logger_metadata,
             dispatch_flushes_the_returned_request,
+            dispatch_replaces_an_action_request_id,
             dispatch_refuses_a_bad_reply_before_committing,
             dispatch_refuses_a_loop_without_handle_info,
             dispatch_names_a_missing_action,
@@ -276,6 +278,12 @@ unsupported_reply_names_kind_and_adapter(Config) when is_list(Config) ->
     ?assertNotEqual(
         nomatch, binary:match(Message, ~"arizona_fake_server server adapter cannot send a loop")
     ).
+
+%% A request ID in the action's own reply headers is replaced, any case of the
+%% name: the response names exactly one, the ID the request was served under.
+dispatch_replaces_an_action_request_id(Config) when is_list(Config) ->
+    {{200, Headers, ~"body"}, _} = dispatch(arizona_own_request_id_controller, handle, #{}, []),
+    ?assertEqual([{~"x-request-id", ~"test-request"}, {~"x-app", ~"1"}], Headers).
 
 dispatch(Handler, Action, State, Middlewares) ->
     arizona_controller:dispatch(

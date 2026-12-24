@@ -516,6 +516,20 @@ describe('arizona-worker', () => {
         expect(slf.posted).toEqual([[2, 4500, false, 'sock-3', 'sock-3']]);
     });
 
+    it('a connect frame that is read but cannot be applied still names its socket', () => {
+        slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
+        const socket = ws.latest();
+        socket.simulateOpen();
+        slf.posted.length = 0;
+        const frame = JSON.stringify({
+            o: [[0, '0', { f: 'nope', d: ['x'] }]],
+            a: [],
+            i: 'sock-1',
+        });
+        expect(() => socket.simulateMessage(frame)).toThrow();
+        expect(slf.posted).toEqual([[2, 4500, true, '', 'sock-1']]);
+    });
+
     it('an unreadable frame after the connect frame still names the socket', () => {
         slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
         const socket = ws.latest();
