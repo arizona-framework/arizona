@@ -140,7 +140,8 @@ Compile from `arizona_route` rather than restating its rules:
 - `live/2`, `controller/1`, `asset_dir/1` -- what each kind is served with. `resolve_route/3` returns
   `live/2`'s whole map minus `handler` as the route options, never a list of keys picked from it: a
   dropped `on_event` leaves the page's events unchecked. `kind/1` refuses `on_event` on a route that
-  is not `live`, and `live/2` a malformed one, so call both while compiling.
+  is not `live` and a middleware step on a route that runs none, and `live/2` a malformed
+  `on_event`, so call both while compiling, `kind/1` on every route.
 
 The router must behave as follows. Most servers' routers do not (no method dimension, no `Allow`
 union), and for those core has the whole matcher: `arizona_route_table:compile(Routes, BuildOpts,

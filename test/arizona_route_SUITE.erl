@@ -164,7 +164,13 @@ steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
                 fun(Part) ->
                     ?assertNotEqual({Kind, nomatch}, {Kind, binary:match(Text, Part)})
                 end,
-                [atom_to_binary(Kind), ~"/x", ~"my_step", steps_advice(Kind)]
+                [
+                    atom_to_binary(Kind),
+                    ~"/x",
+                    ~"[{my_mod,my_step}]",
+                    ~"http_transform",
+                    steps_advice(Kind)
+                ]
             )
         end
      || {Kind, Route} <:- Routes([Etag, Step])

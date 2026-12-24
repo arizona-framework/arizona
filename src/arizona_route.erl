@@ -418,7 +418,8 @@ format_error({steps_not_run, Kind, Path, Steps}, _ST) ->
     #{
         general => io_lib:format(
             "the ~s route ~ts runs no middleware steps, so these `middlewares` "
-            "entries would never run: ~tp. ~s",
+            "entries would never run: ~0tp. Only HTTP response transforms "
+            "({http_transform, _}) are accepted here. ~s",
             [Kind, Path, Steps, steps_advice(Kind)]
         )
     };
