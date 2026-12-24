@@ -1881,11 +1881,14 @@ matters because the JS worker treats **any non-1000 code as reconnectable**:
 | a failure to mount the page on screen (its connect or a reconnect's resync) | `?CLOSE_MOUNT_FAILED` (4501) | **Reconnects**, and reloads the page after a random 5-10 s delay (the page may be stale, e.g. after a deploy); a mount that succeeds first cancels the reload. Consecutive reloads of one path are counted per tab, in one `sessionStorage` key holding `{path, count}` (a reload of another path starts over), so a failing path, which may carry a secret, never outlives the tab; only a successful mount removes it (`pagehide` and `disconnect()` just cancel the pending reload); from the 10th on the delay is 30 s, logged once per page load, and retrying never stops. Form fields saved on the close are lost by the reload, unless a reconnect mounts first and restores them. Never resets the backoff. A navigation never closes 4501 |
 | none: the route refused the upgrade, and the client asked to be told (`_az_refusal=1`) | `?CLOSE_REFUSED` (4502) | Loads the page, so the refusal's own answer shows (see [A refused reconnect](#a-refused-reconnect)). No live process ever started. The worker's next attempt is at the backoff's cap, for a load that leaves the page on screen |
 
-A crash close (`4500` from the server, `4501`) carries the upgrade request's ID
-(`arizona_req:request_id/1`) as its whole reason, the ID its log line names in its text and every
-process of the session carries in its logger metadata; the web client hands it to
-`arizona:disconnected` as `requestId`, and the reference JSON client to its `ondisconnect`. Every
-other close's reason is empty, but a `4502`'s, which is `refused`. A crash during the upgrade
+Every socket's first frame, its connect frame, carries the upgrade request's ID
+(`arizona_req:request_id/1`) as `i`: the ID every log line of the session names, in its text
+for a crash and in the logger metadata of every process of the session. A crash close (`4500` from
+the server, `4501`) and a refusal (`4502`) carry it too, as their whole reason, since a mount that
+fails on connect and a refused upgrade close before any frame. The web client hands the closed
+socket's ID to `arizona:disconnected` as `requestId`, and the reference JSON client to its
+`ondisconnect`, on any close of a socket that connected. Every other close's reason is empty. A
+crash during the upgrade
 itself (its middlewares, its flush) is the server's HTTP answer, so the browser sees a failed
 handshake (`1006`) with no ID; a raise in an adapter's own WebSocket glue closes with no ID either
 (`1011`, or a bare `1006`, depending on the adapter);
@@ -2402,8 +2405,8 @@ adapter's behaviour callbacks on first access and cached in the returned request
 - `scheme/1` -- the connection's own scheme (`https` only on TLS); what `check_origin/2` compares
   the `Origin` against, after folding in `X-Forwarded-Proto`
 - `request_id/1` -- the ID the adapter generated for the request, in the logger metadata as
-  `request_id` and in the line logging a page crash (see "The request ID" in
-  [adapters.md](adapters.md))
+  `request_id`, in the line logging a page crash, and in the `x-request-id` header `flush/1`
+  adds to every response (see "The request ID" in [adapters.md](adapters.md))
 - `adapter/1` -- the `arizona_req` adapter module backing this request
 - `raw/1` -- the native transport value the adapter wraps
 
@@ -3259,11 +3262,14 @@ as `arizona:fetch-error`. They are for client code the server cannot reach while
 down -- a hooked widget, an embedded component, a status badge:
 
 - **`arizona:disconnected`**, detail `{code, reloadInMs, willReconnect, requestId}` -- the page is
-  not live. `requestId` is a server crash's (`4500`/`4501`) close reason, the upgrade request's ID,
-  which the crash's log line names in its text: show it so a user's report finds that line. It is
-  `null` for any other close, a `4502`'s `refused` reason included, and for a `4500` the client
-  makes itself. Fired **once per outage, and again when a page reload gets scheduled during it,
-  `willReconnect` changes, or a close names a request**: the first close of a live (or not yet live)
+  not live. `requestId` is the closed socket's upgrade request ID, the one every log line of its
+  session names: show it so a user's report finds those lines. It is a server crash's (`4500`/`4501`)
+  or a refusal's (`4502`) close reason, else the ID the socket's connect frame named, so a deliberate
+  end, a drain, a network drop and a `4500` the client makes itself name it too; `null` only when
+  the socket never delivered a frame (the upgrade failed, the worker never started). It is the page's
+  only handle on the ID: a script cannot read its own document's response headers. Fired **once per
+  outage, and again when a page reload gets scheduled during it, `willReconnect` changes, or the
+  server crashed**: the first close of a live (or not yet live)
   page announces the outage, and the worker's reconnect attempts that fail while the server is still
   down report closes of their own, which announce nothing until a mount has ended the outage --
   unless one is a `4501` or a `4502` that schedules a page load, the moment a widget has to save its

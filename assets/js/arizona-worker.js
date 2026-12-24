@@ -168,6 +168,11 @@ let _ws = null;
 /** @type {string|null} */
 let _wsUrl = null;
 
+// The current socket's upgrade request ID, from its connect frame (`i`): every
+// server log line of the session names it, so its close can name it too.
+/** @type {string|null} */
+let _requestId = null;
+
 /** @type {boolean} */
 let _reconnecting = false;
 
@@ -464,12 +469,12 @@ function socketGone(ws, code, unreadable = false, reason = '') {
     // The navigations it still owed a reply are the main thread's to send again.
     _navTargets.clear();
     _closes++;
-    // The server's close reason (a crash's is the request's ID) rides last, only
-    // when there is one, so a reasonless close keeps its short shape.
-    /** @type {Array<number|boolean|string>} */
-    const msg = [2, code];
-    if (unreadable || reason) msg.push(unreadable);
-    if (reason) msg.push(reason);
+    // The server's close reason (a crash's or a refusal's is the request's ID), then
+    // the socket's own ID from its connect frame; trailing empties are left off,
+    // so a close with neither keeps the short `[2, code]`.
+    /** @type {Array<number|boolean|string|null>} */
+    const msg = [2, code, unreadable, reason, _requestId];
+    while (msg.length > 2 && !msg[msg.length - 1]) msg.pop();
     postMessage(msg);
 
     if (code === 1000) return;
@@ -500,6 +505,9 @@ function socketGone(ws, code, unreadable = false, reason = '') {
  */
 function readFrame(data) {
     const msg = JSON.parse(data);
+    // Read before anything that may throw, so a close on an unreadable frame that
+    // follows still names its socket.
+    if (typeof msg.i === 'string' && msg.i !== '') _requestId = msg.i;
     const ops = msg.o || null;
     const effects = msg.e || null;
     // The `az-*` attribute names this frame proves the app can render: the
@@ -547,6 +555,7 @@ function openSocket() {
     _reconnectTimer = null;
     _fpsSent = false;
     _mountedAt = null;
+    _requestId = null;
     _pings = [];
     // A reconnect open promises the `cached_fps` announcement as its first
     // frame (`_az_fps_follow=1` below), so the server defers the full-page

@@ -52,7 +52,13 @@ test('a page whose worker cannot read a frame reconnects and stays usable', asyn
         .toEqual([
             [
                 'arizona:disconnected',
-                { code: 4500, reloadInMs: null, willReconnect: true, requestId: null },
+                // The socket's own ID, from its connect frame: the close is the client's.
+                {
+                    code: 4500,
+                    reloadInMs: null,
+                    willReconnect: true,
+                    requestId: expect.stringMatching(/^[0-9a-f]{16}$/),
+                },
             ],
             ['arizona:connected', { reconnect: expect.any(Boolean) }],
         ]);

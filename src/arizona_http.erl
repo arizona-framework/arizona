@@ -283,8 +283,13 @@ flushed(Reply, {Handler, ArzReq}, Opts) ->
             Bindings = maps:get(bindings, Opts, #{}),
             {error, 500, ErrorType, ErrorBody, _NoStore} =
                 crashed(Class, Reason, Stacktrace, {Handler, Bindings, ArzReq}, Opts),
-            {500, [{~"cache-control", ~"no-store"}, {~"content-type", ErrorType}], ErrorBody,
-                ArzReq}
+            {500,
+                [
+                    {~"cache-control", ~"no-store"},
+                    {~"content-type", ErrorType},
+                    {~"x-request-id", arizona_req:request_id(ArzReq)}
+                ],
+                ErrorBody, ArzReq}
     end.
 
 log_crash(ArzReq, Class, Reason, Stacktrace) ->

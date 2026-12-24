@@ -44,8 +44,8 @@ naming the request ID (see the `arizona_http` moduledoc).
 `arizona_req:new/3` takes a `request_id` the adapter generates for each request:
 
 - **Server-generated**, never copied from the client (an `X-Request-Id` header), so a client cannot
-  make its request's log lines read as another's; the default 500 a page crash answers shows it, so
-  the user can quote it.
+  make its request's log lines read as another's; the 500 a page crash answers shows it, so the
+  user can quote it.
 - **1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`**, a token safe unescaped in a log line, a
   header or a page; `new/3` raises `{bad_request_id, Value}` on anything else. 16
   lowercase hex characters from `crypto:strong_rand_bytes(8)` is a good choice (roadrunner's own,
@@ -53,6 +53,16 @@ naming the request ID (see the `arizona_http` moduledoc).
   hex reads aloud unambiguously.
 - **Kept across a navigate**: the request an adapter rebuilds in `resolve_route/3` carries the
   upgrade's ID, so a WebSocket session has one.
+
+Core puts the ID on every response it builds, as an `x-request-id` header `arizona_req:flush/1`
+adds last (replacing one a middleware stashed; `arizona_controller:dispatch/3` also drops one an
+action's reply set), so an adapter that sends `flush/1`'s lines as they are sends it with no code
+of its own. Responses no Arizona request is behind carry none: the router's own answers (a 404, a
+405, an `OPTIONS` 204), an asset, a WebSocket upgrade whose `_az_path` is no live route (its
+`404`), and the adapter's own 500 for a crash in a controller action or a WebSocket upgrade's
+middleware. A cross-origin `fetch` reads the header only when the route's
+`arizona_middleware:cors/1` lists `~"x-request-id"` in `expose`. A WebSocket session names its ID
+on its connect frame (`i`) and in a crash's or a refusal's close reason.
 
 Core puts the ID in the logger metadata (`request_id`) of the process it runs in, at its own entry
 points, so the adapter need not, whatever process layout it has. A process the adapter **reuses

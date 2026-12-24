@@ -30,6 +30,7 @@
 -export([put_resp_status_stashes/1]).
 -export([resp_stash_defaults_empty/1]).
 -export([flush_returns_lines_in_send_order/1]).
+-export([flush_replaces_a_stashed_request_id/1]).
 -export([halt_reply_redirects_with_a_location/1]).
 -export([halt_reply_uses_a_stashed_status/1]).
 -export([halt_reply_without_reason_is_403/1]).
@@ -79,6 +80,7 @@ groups() ->
             put_resp_status_stashes,
             resp_stash_defaults_empty,
             flush_returns_lines_in_send_order,
+            flush_replaces_a_stashed_request_id,
             halt_reply_redirects_with_a_location,
             halt_reply_uses_a_stashed_status,
             halt_reply_without_reason_is_403,
@@ -347,7 +349,7 @@ resp_stash_defaults_empty(Config) when is_list(Config) ->
 %% twice goes out with its latest value last -- the one a browser keeps.
 flush_returns_lines_in_send_order(Config) when is_list(Config) ->
     Req0 = arizona_req_test_adapter:new(#{}),
-    ?assertEqual([], arizona_req:flush(Req0)),
+    ?assertEqual([{~"x-request-id", ~"test-request"}], arizona_req:flush(Req0)),
     Req1 = arizona_req:put_resp_header(Req0, ~"x-a", [~"1", ~"0"]),
     Req2 = arizona_req:put_resp_header(Req1, ~"x-b", ~"2"),
     Req3 = arizona_req:put_resp_cookie(Req2, ~"theme", ~"dark", #{path => ~"/"}),
@@ -357,17 +359,30 @@ flush_returns_lines_in_send_order(Config) when is_list(Config) ->
             {~"set-cookie", ~"theme=dark; Path=/"},
             {~"set-cookie", ~"theme=light; Path=/"},
             {~"x-a", ~"10"},
-            {~"x-b", ~"2"}
+            {~"x-b", ~"2"},
+            {~"x-request-id", ~"test-request"}
         ],
         arizona_req:flush(Req4)
     ).
+
+%% `x-request-id` is the framework's: one a middleware stashed, any case of the
+%% name, is replaced, so the response names exactly the ID its log lines carry.
+flush_replaces_a_stashed_request_id(Config) when is_list(Config) ->
+    Req0 = arizona_req_test_adapter:new(#{request_id => ~"real-id"}),
+    Req1 = arizona_req:put_resp_header(Req0, ~"X-Request-Id", ~"forged"),
+    Req2 = arizona_req:put_resp_header(Req1, ~"x-request-id", ~"forged-too"),
+    ?assertEqual([{~"x-request-id", ~"real-id"}], arizona_req:flush(Req2)).
 
 halt_reply_redirects_with_a_location(Config) when is_list(Config) ->
     Req0 = arizona_req_test_adapter:new(#{}),
     Req1 = arizona_req:put_resp_cookie(Req0, ~"gate", ~"seen", #{}),
     Req2 = arizona_req:redirect(Req1, 303, ~"/login"),
     ?assertEqual(
-        {303, [{~"set-cookie", ~"gate=seen"}, {~"location", ~"/login"}]},
+        {303, [
+            {~"set-cookie", ~"gate=seen"},
+            {~"x-request-id", ~"test-request"},
+            {~"location", ~"/login"}
+        ]},
         arizona_req:halt_reply(Req2)
     ).
 
@@ -375,12 +390,15 @@ halt_reply_uses_a_stashed_status(Config) when is_list(Config) ->
     Req0 = arizona_req_test_adapter:new(#{}),
     Req1 = arizona_req:put_resp_header(Req0, ~"www-authenticate", ~"Basic"),
     ?assertEqual(
-        {401, [{~"www-authenticate", ~"Basic"}]},
+        {401, [{~"www-authenticate", ~"Basic"}, {~"x-request-id", ~"test-request"}]},
         arizona_req:halt_reply(arizona_req:put_resp_status(Req1, 401))
     ).
 
 halt_reply_without_reason_is_403(Config) when is_list(Config) ->
-    ?assertEqual({403, []}, arizona_req:halt_reply(arizona_req_test_adapter:new(#{}))).
+    ?assertEqual(
+        {403, [{~"x-request-id", ~"test-request"}]},
+        arizona_req:halt_reply(arizona_req_test_adapter:new(#{}))
+    ).
 
 put_flash_serializes_into_resp_cookies(Config) when is_list(Config) ->
     Req0 = arizona_req_test_adapter:new(#{}),

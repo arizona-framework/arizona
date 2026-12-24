@@ -488,6 +488,58 @@ describe('arizona-worker', () => {
         expect(slf.posted).toEqual([[2, 4500, false, 'abc123']]);
     });
 
+    it("names the socket's request ID, from its connect frame, on any close", () => {
+        slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
+        ws.latest().simulateOpen();
+        ws.latest().simulateMessage(JSON.stringify({ a: [], i: 'sock-1' }));
+        slf.posted.length = 0;
+        ws.latest().close(1001);
+        expect(slf.posted).toEqual([[2, 1001, false, '', 'sock-1']]);
+    });
+
+    it('a reconnect names its own socket, and none before its connect frame', () => {
+        slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
+        ws.latest().simulateOpen();
+        ws.latest().simulateMessage(JSON.stringify({ a: [], i: 'sock-1' }));
+        ws.latest().close(1006);
+        vi.advanceTimersByTime(1200);
+        ws.latest().simulateOpen();
+        slf.posted.length = 0;
+        // This socket delivered no connect frame yet: the old ID is not carried over.
+        ws.latest().close(1006);
+        expect(slf.posted).toEqual([[2, 1006]]);
+        vi.advanceTimersByTime(10000);
+        ws.latest().simulateOpen();
+        ws.latest().simulateMessage(JSON.stringify({ a: [], i: 'sock-3' }));
+        slf.posted.length = 0;
+        ws.latest().close(4500, 'sock-3');
+        expect(slf.posted).toEqual([[2, 4500, false, 'sock-3', 'sock-3']]);
+    });
+
+    it('a connect frame that is read but cannot be applied still names its socket', () => {
+        slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
+        const socket = ws.latest();
+        socket.simulateOpen();
+        slf.posted.length = 0;
+        const frame = JSON.stringify({
+            o: [[0, '0', { f: 'nope', d: ['x'] }]],
+            a: [],
+            i: 'sock-1',
+        });
+        expect(() => socket.simulateMessage(frame)).toThrow();
+        expect(slf.posted).toEqual([[2, 4500, true, '', 'sock-1']]);
+    });
+
+    it('an unreadable frame after the connect frame still names the socket', () => {
+        slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
+        const socket = ws.latest();
+        socket.simulateOpen();
+        socket.simulateMessage(JSON.stringify({ a: [], i: 'sock-1' }));
+        slf.posted.length = 0;
+        expect(() => socket.simulateMessage('{"o":[[0,')).toThrow();
+        expect(slf.posted).toEqual([[2, 4500, true, '', 'sock-1']]);
+    });
+
     it('a crash (4500) reports its code alone and dials the page on screen', () => {
         // A navigation still owed a reply at a close is not one the server failed (it
         // answers one it could not complete): main sends it again once the page on screen is

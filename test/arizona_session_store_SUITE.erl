@@ -320,7 +320,7 @@ req_dropped_write_sends_no_cookie(Config) when is_list(Config) ->
     Req0 = arizona_req:put_session(req_with_session(Id), theme, ~"dark"),
     Req1 = arizona_req:put_resp_header(Req0, ~"x-kept", ~"1"),
     ok = arizona_session_store_ets:delete(Id),
-    ?assertEqual([{~"x-kept", ~"1"}], arizona_req:flush(Req1)).
+    ?assertMatch([{~"x-kept", ~"1"}, {~"x-request-id", _}], arizona_req:flush(Req1)).
 
 %% One tab rotates the login while a request of another is under way. The browser keeps the
 %% last cookie it gets, so the late answer must not name the replaced session.
@@ -330,8 +330,8 @@ req_dropped_write_keeps_a_rotated_login(Config) when is_list(Config) ->
     Rotated = arizona_req:put_session(
         arizona_req:clear_session(req_with_session(Id)), user_id, ~"7"
     ),
-    ?assertMatch([{~"set-cookie", _}], arizona_req:flush(Rotated)),
-    ?assertEqual([], arizona_req:flush(Late)),
+    ?assertMatch([{~"set-cookie", _}, {~"x-request-id", _}], arizona_req:flush(Rotated)),
+    ?assertMatch([{~"x-request-id", _}], arizona_req:flush(Late)),
     ?assertEqual(
         {ok, #{~"user_id" => ~"7"}},
         arizona_session_store_ets:get(arizona_req:session_id(Rotated))
@@ -354,7 +354,7 @@ req_write_during_store_outage_leaves_the_session_alone(Config) when is_list(Conf
     Login = arizona_req:put_session(
         arizona_req:clear_session(req_with_session(Id)), user_id, ~"8"
     ),
-    ?assertMatch([{~"set-cookie", _}], arizona_req:flush(Login)),
+    ?assertMatch([{~"set-cookie", _}, {~"x-request-id", _}], arizona_req:flush(Login)),
     ?assertEqual(no_session, arizona_session_store_ets:get(Id)),
     ?assertEqual(
         {ok, #{~"user_id" => ~"8"}},
@@ -369,13 +369,14 @@ req_emptying_a_revoked_session_sends_no_cookie(Config) when is_list(Config) ->
     end,
     Live = stored_session(#{~"theme" => ~"dark"}),
     ?assertMatch(
-        [{~"set-cookie", <<"az_session=;", _/binary>>}], arizona_req:flush(Emptied(Live))
+        [{~"set-cookie", <<"az_session=;", _/binary>>}, {~"x-request-id", _}],
+        arizona_req:flush(Emptied(Live))
     ),
     ?assertEqual(no_session, arizona_session_store_ets:get(Live)),
     Revoked = stored_session(#{~"theme" => ~"dark"}),
     Req = Emptied(Revoked),
     ok = arizona_session_store_ets:delete(Revoked),
-    ?assertEqual([], arizona_req:flush(Req)),
+    ?assertMatch([{~"x-request-id", _}], arizona_req:flush(Req)),
     ?assertEqual(no_session, arizona_session_store_ets:get(Revoked)).
 
 req_unread_write_error_names_the_remedy(Config) when is_list(Config) ->

@@ -958,14 +958,14 @@ controller_rejects_cross_origin(Config) ->
     %% The default check_origin middleware runs on controllers too: a cross-origin
     %% request is refused with 403 before the handler is reached.
     Resp = http_get(Config, "/_test/state-echo", ["Origin: https://evil.example\r\n"]),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"403">>)),
+    ?assertMatch(<<"HTTP/1.1 403 ", _/binary>>, Resp),
     ?assertEqual(nomatch, binary:match(Resp, <<"STATE_OK">>)).
 
 controller_rejects_disallowed_method(Config) ->
     %% The state-echo route is GET-only; a POST gets 405 with an Allow header
     %% (GET implies HEAD), decided by roadrunner's match before any middleware runs.
     Resp = http_req(Config, "POST", "/_test/state-echo", []),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"405">>)),
+    ?assertMatch(<<"HTTP/1.1 405 ", _/binary>>, Resp),
     ?assertNotEqual(nomatch, binary:match(Resp, <<"GET, HEAD">>)),
     ?assertEqual(nomatch, binary:match(Resp, <<"STATE_OK">>)).
 
@@ -982,7 +982,7 @@ controller_missing_action_errors(Config) ->
     %% request (500) rather than dispatching; the dispatcher re-tags it as a
     %% clear missing_action error.
     Resp = http_req(Config, "GET", "/_test/bad-action", []),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"500">>)).
+    ?assertMatch(<<"HTTP/1.1 500 ", _/binary>>, Resp).
 
 controller_returned_req_commits_cookie_mode_session_write(Config) ->
     %% Cookie mode -- the default, and the mode the store-mode group's tests
@@ -1043,11 +1043,12 @@ bare_halt_is_forbidden_on_every_dispatcher(Config) ->
     %% on a page, 400 on a controller and on the WS upgrade. One default now: 403,
     %% the RFC 9110 status for a refusal with no reason disclosed.
     Port = proplists:get_value(port, Config),
+    %% Status lines matched whole: the response's `x-request-id`, random hex, may
+    %% hold any three digits.
     PageResp = http_get(Config, "/bare_halt", []),
-    ?assertNotEqual(nomatch, binary:match(PageResp, <<"403">>)),
-    ?assertEqual(nomatch, binary:match(PageResp, <<"204">>)),
+    ?assertMatch(<<"HTTP/1.1 403 ", _/binary>>, PageResp),
     CtrlResp = http_get(Config, "/_test/bare-halt", []),
-    ?assertNotEqual(nomatch, binary:match(CtrlResp, <<"403">>)),
+    ?assertMatch(<<"HTTP/1.1 403 ", _/binary>>, CtrlResp),
     ?assertEqual(nomatch, binary:match(CtrlResp, <<"STATE_OK">>)),
     ?assertEqual(403, ws_upgrade_status_qs(Port, [~"_az_path=/bare_halt"])).
 
@@ -1256,7 +1257,7 @@ middleware_halt_redirects(Config) ->
     ok = gen_tcp:send(Sock, Req),
     {ok, Resp} = gen_tcp:recv(Sock, 0, 5000),
     gen_tcp:close(Sock),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"302">>)),
+    ?assertMatch(<<"HTTP/1.1 302 ", _/binary>>, Resp),
     ?assertNotEqual(nomatch, binary:match(Resp, <<"/login">>)).
 
 http_halt_sets_cookie(Config) ->
@@ -1275,7 +1276,7 @@ http_halt_sets_cookie(Config) ->
     ok = gen_tcp:send(Sock, Req),
     {ok, Resp} = gen_tcp:recv(Sock, 0, 5000),
     gen_tcp:close(Sock),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"303">>)),
+    ?assertMatch(<<"HTTP/1.1 303 ", _/binary>>, Resp),
     ?assertNotEqual(nomatch, binary:match(Resp, <<"session=abc">>)).
 
 http_render_sets_cookie(Config) ->
@@ -1293,7 +1294,7 @@ http_render_sets_cookie(Config) ->
     ok = gen_tcp:send(Sock, Req),
     {ok, Resp} = gen_tcp:recv(Sock, 0, 5000),
     gen_tcp:close(Sock),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"200">>)),
+    ?assertMatch(<<"HTTP/1.1 200 ", _/binary>>, Resp),
     ?assertNotEqual(nomatch, binary:match(Resp, <<"theme=dark">>)).
 
 http_render_sets_status(Config) ->
@@ -1408,9 +1409,9 @@ middleware_halt_rejects_ws(Config) ->
     ok = gen_tcp:send(Sock, Req),
     {ok, Resp} = gen_tcp:recv(Sock, 0, 5000),
     gen_tcp:close(Sock),
-    %% Should NOT get 101 Switching Protocols -- should get 302
-    ?assertEqual(nomatch, binary:match(Resp, <<"101">>)),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"302">>)).
+    %% Should NOT get 101 Switching Protocols -- should get 302. The status line
+    %% is matched whole: the response's `x-request-id`, random hex, may hold "101".
+    ?assertMatch(<<"HTTP/1.1 302 ", _/binary>>, Resp).
 
 middleware_pipeline_runs_in_order(Config) ->
     %% HTTP: two middlewares run in order, second sees first's changes
@@ -1525,7 +1526,7 @@ http_halt_redirect_via_req(Config) ->
     ok = gen_tcp:send(Sock, Req),
     {ok, Resp} = gen_tcp:recv(Sock, 0, 5000),
     gen_tcp:close(Sock),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"302">>)),
+    ?assertMatch(<<"HTTP/1.1 302 ", _/binary>>, Resp),
     ?assertNotEqual(nomatch, binary:match(Resp, <<"location: /login">>)).
 
 http_render_crash_emits_error_page(Config) ->
@@ -1541,7 +1542,7 @@ http_render_crash_emits_error_page(Config) ->
     ok = gen_tcp:send(Sock, Req),
     {ok, Resp} = gen_tcp:recv(Sock, 0, 5000),
     gen_tcp:close(Sock),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"500">>)),
+    ?assertMatch(<<"HTTP/1.1 500 ", _/binary>>, Resp),
     ?assertNotEqual(nomatch, binary:match(Resp, <<"crash_on_mount">>)).
 
 static_asset_served(Config) ->
@@ -1646,7 +1647,7 @@ static_asset_missing_returns_404(Config) ->
     ok = gen_tcp:send(Sock, Req),
     {ok, Resp} = gen_tcp:recv(Sock, 0, 5000),
     gen_tcp:close(Sock),
-    ?assertNotEqual(nomatch, binary:match(Resp, <<"404">>)).
+    ?assertMatch(<<"HTTP/1.1 404 ", _/binary>>, Resp).
 
 http_preserves_duplicate_qs_keys(Config) ->
     %% HTTP: query-string parsing preserves duplicate keys in order; the

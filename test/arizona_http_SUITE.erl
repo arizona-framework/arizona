@@ -121,7 +121,11 @@ reply_sends_flush_lines_then_content_type(Config) when is_list(Config) ->
         arizona_about, arizona_req_test_adapter:new(#{}), #{middlewares => Mw}
     ),
     ?assertEqual(
-        [{~"set-cookie", ~"theme=dark; Path=/"}, {~"content-type", arizona_html:content_type()}],
+        [
+            {~"set-cookie", ~"theme=dark; Path=/"},
+            {~"x-request-id", ~"test-request"},
+            {~"content-type", arizona_html:content_type()}
+        ],
         Headers
     ),
     ?assertNotEqual(<<>>, iolist_to_binary(Body)).
@@ -129,7 +133,7 @@ reply_sends_flush_lines_then_content_type(Config) when is_list(Config) ->
 reply_turns_a_halt_into_its_halt_reply(Config) when is_list(Config) ->
     Mw = [fun(R, _B) -> {halt, arizona_req:redirect(R, 303, ~"/login")} end],
     ?assertMatch(
-        {303, [{~"location", ~"/login"}], <<>>, _},
+        {303, [{~"x-request-id", ~"test-request"}, {~"location", ~"/login"}], <<>>, _},
         arizona_http:reply(arizona_about, arizona_req_test_adapter:new(#{}), #{middlewares => Mw})
     ).
 
@@ -473,7 +477,12 @@ middleware_crash_answers_the_500(Config) when is_list(Config) ->
     Opts = #{middlewares => [fun(_Req, _Bindings) -> erlang:error(middleware_broke) end]},
     {500, Headers, Body, _} = arizona_http:reply(arizona_about, req(~"abc123"), Opts),
     ?assertEqual(
-        [{~"cache-control", ~"no-store"}, {~"content-type", ~"text/plain; charset=utf-8"}], Headers
+        [
+            {~"cache-control", ~"no-store"},
+            {~"x-request-id", ~"abc123"},
+            {~"content-type", ~"text/plain; charset=utf-8"}
+        ],
+        Headers
     ),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Body), ~"abc123")),
     ?assertEqual(nomatch, binary:match(iolist_to_binary(Body), ~"middleware_broke")).
@@ -503,7 +512,12 @@ flush_crash_answers_a_bare_500(Config) when is_list(Config) ->
         arizona_about, req(~"abc123"), #{middlewares => [Mw]}
     ),
     ?assertEqual(
-        [{~"cache-control", ~"no-store"}, {~"content-type", ~"text/plain; charset=utf-8"}], Headers
+        [
+            {~"cache-control", ~"no-store"},
+            {~"content-type", ~"text/plain; charset=utf-8"},
+            {~"x-request-id", ~"abc123"}
+        ],
+        Headers
     ),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Body), ~"abc123")).
 
@@ -514,8 +528,13 @@ halt_flush_crash_answers_a_bare_500(Config) when is_list(Config) ->
         {halt, arizona_req:redirect(R1, 303, ~"/")}
     end,
     ?assertMatch(
-        {500, [{~"cache-control", ~"no-store"}, {~"content-type", ~"text/plain; charset=utf-8"}], _,
-            _},
+        {500,
+            [
+                {~"cache-control", ~"no-store"},
+                {~"content-type", ~"text/plain; charset=utf-8"},
+                {~"x-request-id", ~"abc123"}
+            ],
+            _, _},
         arizona_http:reply(arizona_about, req(~"abc123"), #{middlewares => [Mw]})
     ).
 

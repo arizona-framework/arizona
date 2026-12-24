@@ -16,6 +16,7 @@
 -export([dispatch_halt_skips_the_action/1]).
 -export([dispatch_puts_the_request_id_in_logger_metadata/1]).
 -export([dispatch_flushes_the_returned_request/1]).
+-export([dispatch_replaces_an_action_request_id/1]).
 -export([dispatch_refuses_a_bad_reply_before_committing/1]).
 -export([dispatch_refuses_a_loop_without_handle_info/1]).
 -export([dispatch_names_a_missing_action/1]).
@@ -44,6 +45,7 @@ groups() ->
             dispatch_halt_skips_the_action,
             dispatch_puts_the_request_id_in_logger_metadata,
             dispatch_flushes_the_returned_request,
+            dispatch_replaces_an_action_request_id,
             dispatch_refuses_a_bad_reply_before_committing,
             dispatch_refuses_a_loop_without_handle_info,
             dispatch_names_a_missing_action,
@@ -192,7 +194,11 @@ reply_redirect_refuses_unsafe_scheme(Config) when is_list(Config) ->
 dispatch_sends_flushed_lines_ahead_of_the_reply(Config) when is_list(Config) ->
     {{200, Headers, _Body}, _Req} = dispatch(arizona_fetch_push_controller, handle, #{}, []),
     ?assertMatch(
-        [{~"set-cookie", <<"pushed=1; ", _/binary>>}, {~"content-type", ~"application/json"}],
+        [
+            {~"set-cookie", <<"pushed=1; ", _/binary>>},
+            {~"x-request-id", ~"test-request"},
+            {~"content-type", ~"application/json"}
+        ],
         Headers
     ).
 
@@ -210,7 +216,7 @@ dispatch_hands_the_action_state_and_bindings(Config) when is_list(Config) ->
 dispatch_halt_skips_the_action(Config) when is_list(Config) ->
     Gate = fun(R, _B) -> {halt, arizona_req:redirect(R, 303, ~"/login")} end,
     ?assertMatch(
-        {{303, [{~"location", ~"/login"}], <<>>}, _},
+        {{303, [{~"x-request-id", ~"test-request"}, {~"location", ~"/login"}], <<>>}, _},
         dispatch(arizona_fetch_push_controller, handle, #{}, [Gate])
     ).
 
@@ -237,7 +243,9 @@ dispatch_flushes_the_returned_request(Config) when is_list(Config) ->
     Req = arizona_req_test_adapter:new(#{cookies => [{~"az_session", Session}]}),
     Route = route(arizona_logout_controller, handle_dropped, #{}, []),
     {{200, Dropped, _}, _} = arizona_controller:dispatch(Route, Req, arizona_roadrunner_server),
-    ?assertEqual([{~"content-type", ~"application/json"}], Dropped).
+    ?assertEqual(
+        [{~"x-request-id", ~"test-request"}, {~"content-type", ~"application/json"}], Dropped
+    ).
 
 %% A reply no adapter could send is refused before the flush commits anything.
 dispatch_refuses_a_bad_reply_before_committing(Config) when is_list(Config) ->
@@ -269,6 +277,22 @@ unsupported_reply_names_kind_and_adapter(Config) when is_list(Config) ->
     Message = iolist_to_binary(erl_error:format_exception(error, Reason, ST)),
     ?assertNotEqual(
         nomatch, binary:match(Message, ~"arizona_fake_server server adapter cannot send a loop")
+    ).
+
+%% A request ID in the action's own reply headers is replaced, any case of the
+%% name: the response names exactly one, the ID the request was served under.
+dispatch_replaces_an_action_request_id(Config) when is_list(Config) ->
+    {{200, Headers, ~"body"}, _} = dispatch(arizona_own_request_id_controller, handle, #{}, []),
+    ?assertEqual([{~"x-request-id", ~"test-request"}, {~"x-app", ~"1"}], Headers),
+    {{stream, 200, Streamed, _Fun}, _} =
+        dispatch(arizona_own_request_id_controller, stream, #{}, []),
+    ?assertEqual(
+        [{~"x-request-id", ~"test-request"}, {~"content-type", ~"text/plain"}], Streamed
+    ),
+    %% A name that is not UTF-8 fails no comparison: it passes through untouched.
+    {{200, Odd, ~"body"}, _} = dispatch(arizona_own_request_id_controller, odd, #{}, []),
+    ?assertEqual(
+        [{<<255>>, ~"s"}, {~"x-request-id", ~"test-request"}, {<<255, 254>>, ~"v"}], Odd
     ).
 
 dispatch(Handler, Action, State, Middlewares) ->

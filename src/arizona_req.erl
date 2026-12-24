@@ -78,6 +78,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([location_kind/1]).
 -export([put_resp_header/3]).
 -export([delete_resp_header/2]).
+-export([is_header/2]).
 -export([put_resp_cookie/4]).
 -export([put_resp_status/2]).
 -export([resp_headers/1]).
@@ -712,13 +713,27 @@ rather than going out beside it.
     Request :: request(),
     Name :: binary().
 delete_resp_header(Req, Name) when is_binary(Name) ->
-    Lower = string:lowercase(Name),
+    Lower = ascii_lowercase(Name),
     Headers = [
         Header
-     || {HeaderName, _Value} = Header <:- maps:get(resp_headers, Req, []),
-        string:lowercase(HeaderName) =/= Lower
+     || Header <- maps:get(resp_headers, Req, []),
+        not is_header(Header, Lower)
     ],
     Req#{resp_headers => Headers}.
+
+%% Internal use only -- whether `Header` is a `{Name, Value}` pair whose `Name` is
+%% `Lower`, compared ASCII case-insensitively, byte by byte (`Lower` must already be
+%% lowercase, or nothing matches). It never raises, whatever the pair holds, so a
+%% filter built on it (`delete_resp_header/2`, `arizona_controller:dispatch/3`)
+%% cannot fail a response on a malformed header.
+-doc false.
+-spec is_header(Header, Lower) -> boolean() when
+    Header :: term(),
+    Lower :: binary().
+is_header({Name, _Value}, Lower) when is_binary(Name), byte_size(Name) =:= byte_size(Lower) ->
+    ascii_lowercase(Name) =:= Lower;
+is_header(_Header, _Lower) ->
+    false.
 
 -doc """
 Stashes a response cookie on `Request`, serialized by the transport when the
@@ -870,7 +885,11 @@ Ends the request: commits a written session (`commit_session/1`) and returns
 the header lines to add to the response, **in the order they must be sent**:
 one `set-cookie` line per `resp_cookies/1` entry (serialized by
 `arizona_cookie:serialize/3`), then the stashed headers (`put_resp_header/3`),
-each oldest first. Values are binaries.
+each oldest first, then `x-request-id` naming `request_id/1`. Values are binaries.
+
+`x-request-id` is the framework's: it replaces one a middleware or action stashed,
+any case of the name, since the log lines carry this ID and a different value would
+point nowhere.
 
 The order is part of the contract: the stash is newest first, and a browser
 keeps the **last** `Set-Cookie` for a name, so a cookie written twice must
@@ -914,12 +933,14 @@ check_request_id(Id) ->
 bad_request_id(Id) ->
     erlang:error({bad_request_id, Id}, none, [{error_info, #{module => ?MODULE}}]).
 
-flush_lines(Req) ->
+flush_lines(Req0) ->
+    Req = delete_resp_header(Req0, ~"x-request-id"),
     [
         {~"set-cookie", arizona_cookie:serialize(Name, Value, Opts)}
      || {Name, Value, Opts} <- lists:reverse(resp_cookies(Req))
     ] ++
-        [{Name, iolist_to_binary(Value)} || {Name, Value} <- lists:reverse(resp_headers(Req))].
+        [{Name, iolist_to_binary(Value)} || {Name, Value} <- lists:reverse(resp_headers(Req))] ++
+        [{~"x-request-id", request_id(Req)}].
 
 -doc """
 The response to a middleware `{halt, Request}`: its status, and its header
@@ -1439,6 +1460,12 @@ is_decimal(<<>>) ->
     true;
 is_decimal(_Bin) ->
     false.
+
+ascii_lowercase(Bin) ->
+    <<<<(ascii_lower(C))>> || <<C>> <= Bin>>.
+
+ascii_lower(C) when C >= $A, C =< $Z -> C + 32;
+ascii_lower(C) -> C.
 
 %% --------------------------------------------------------------------
 %% Format error

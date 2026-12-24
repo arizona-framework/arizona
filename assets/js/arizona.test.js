@@ -123,13 +123,13 @@ function setupMockWorker(mod, names = TEST_ATTRS) {
             open = true;
             mockWorkerInstance.onmessage({ data: [1, isReconnect] });
         },
-        /** Simulate Worker close message [2, code] -- sets _connected=false */
-        simulateClose(code = 1006, reason = undefined) {
+        /** Simulate Worker close message [2, code, unreadable?, reason?, socketId?] -- sets _connected=false */
+        simulateClose(code = 1006, reason = undefined, socketId = null, unreadable = false) {
             open = false;
             navRefs.clear();
-            mockWorkerInstance.onmessage({
-                data: reason === undefined ? [2, code] : [2, code, false, reason],
-            });
+            const data = [2, code, unreadable, reason ?? '', socketId];
+            while (data.length > 2 && !data[data.length - 1]) data.pop();
+            mockWorkerInstance.onmessage({ data });
         },
         /** Simulate Worker resolved message [0, ops, effects, firstAfterReconnect, azAttrs, ref, shown] */
         simulateMessage(ops, effects, firstAfterReconnect = false, ref = null) {
@@ -6533,6 +6533,44 @@ describe('connection events', () => {
         m.simulateOpen();
         m.simulateClose(1001, 'going away');
         expect(events.at(-1)[1].requestId).toBe(null);
+    });
+
+    it("names the socket's request, from its connect frame, on any other close", async () => {
+        const m = await start();
+        m.simulateOpen();
+        m.simulateClose(1001, undefined, 'sock-1');
+        expect(events).toEqual([
+            [
+                'arizona:disconnected',
+                { code: 1001, reloadInMs: null, willReconnect: true, requestId: 'sock-1' },
+            ],
+        ]);
+    });
+
+    it('names the socket on a 4500 the client made itself, whatever its reason', async () => {
+        const m = await start();
+        m.simulateOpen();
+        m.simulateClose(4500, undefined, 'sock-1', true);
+        expect(events.at(-1)[1].requestId).toBe('sock-1');
+    });
+
+    it("names a refusal's request, its close reason", async () => {
+        const m = await start();
+        m.simulateOpen();
+        m.simulateMessage(null, null);
+        m.simulateClose(4502, 'rid-9');
+        expect(events.at(-1)[1]).toMatchObject({ code: 4502, requestId: 'rid-9' });
+    });
+
+    it('announces nothing for a socket-named close inside an outage', async () => {
+        const m = await start();
+        m.simulateOpen();
+        m.simulateClose(1006);
+        expect(events).toHaveLength(1);
+        // A reconnect that opened and dropped names its socket, but is no crash.
+        m.simulateOpen();
+        m.simulateClose(1006, undefined, 'sock-2');
+        expect(events).toHaveLength(1);
     });
 
     it("announces a crash's request even inside an outage", async () => {
