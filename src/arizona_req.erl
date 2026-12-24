@@ -1421,14 +1421,32 @@ ensure_session_id(Req) ->
 
 %% `X-Forwarded-Proto` is a comma-separated chain when several proxies append to
 %% it; the client-facing hop is the first entry.
+%% Compared byte by byte: the header is the client's bytes, and `string:trim/1` or
+%% `string:equal/3` would raise on bytes that are not UTF-8, failing the Origin check,
+%% and so the request, with a 500. Setting bit 5 lowercases an ASCII letter and maps
+%% no other byte onto one, so the comparison is exact.
 forwarded_scheme(#{~"x-forwarded-proto" := Proto}) ->
     [First | _] = binary:split(iolist_to_binary(Proto), ~","),
-    case string:equal(string:trim(First), ~"https", true) of
-        true -> https;
-        false -> http
+    case <<<<(C bor 32)>> || <<C>> <= forwarded_token(First)>> of
+        ~"https" -> https;
+        _Other -> http
     end;
 forwarded_scheme(#{}) ->
     http.
+
+%% The entry with its surrounding spaces and tabs left off.
+forwarded_token(<<C, Rest/binary>>) when C =:= $\s; C =:= $\t ->
+    forwarded_token(Rest);
+forwarded_token(Bin) ->
+    forwarded_token_end(Bin, byte_size(Bin)).
+
+forwarded_token_end(Bin, Size) when Size > 0 ->
+    case binary:at(Bin, Size - 1) of
+        C when C =:= $\s; C =:= $\t -> forwarded_token_end(Bin, Size - 1);
+        _ -> binary:part(Bin, 0, Size)
+    end;
+forwarded_token_end(_Bin, 0) ->
+    <<>>.
 
 %% `<page>:<n>`, as `fetch_seq/1` documents it.
 parse_fetch_seq(<<Page:22/binary, $:, Seq/binary>>) when byte_size(Seq) =< 16 ->

@@ -170,7 +170,7 @@ revalidate(IfNoneMatch, Tag, Headers, Body) ->
     end.
 
 weak(Tag) ->
-    case string:trim(Tag) of
+    case trim_ows(Tag) of
         <<"W/", Opaque/binary>> -> Opaque;
         Opaque -> Opaque
     end.
@@ -180,13 +180,36 @@ weak(Tag) ->
 accepts_gzip(AcceptEncoding) ->
     lists:any(
         fun(Coding) ->
-            case [string:trim(P) || P <- binary:split(Coding, ~";", [global])] of
+            case [trim_ows(P) || P <- binary:split(Coding, ~";", [global])] of
                 [Name | Params] when Name =:= ~"gzip"; Name =:= ~"*" -> nonzero_quality(Params);
                 _Other -> false
             end
         end,
-        binary:split(string:lowercase(AcceptEncoding), ~",", [global])
+        binary:split(ascii_lowercase(AcceptEncoding), ~",", [global])
     ).
+
+%% A request header is the client's bytes, UTF-8 or not, so these work on bytes:
+%% `string:trim/1` and `string:lowercase/1` raise `badarg` on bytes that are not
+%% UTF-8, which would turn any such header into a 500. The tokens compared here
+%% are ASCII, and the whitespace around them is space or tab (RFC 9110 OWS).
+trim_ows(<<C, Rest/binary>>) when C =:= $\s; C =:= $\t ->
+    trim_ows(Rest);
+trim_ows(Bin) ->
+    trim_trailing_ows(Bin, byte_size(Bin)).
+
+trim_trailing_ows(Bin, Size) when Size > 0 ->
+    case binary:at(Bin, Size - 1) of
+        C when C =:= $\s; C =:= $\t -> trim_trailing_ows(Bin, Size - 1);
+        _ -> binary:part(Bin, 0, Size)
+    end;
+trim_trailing_ows(_Bin, 0) ->
+    <<>>.
+
+ascii_lowercase(Bin) ->
+    <<<<(ascii_lower(C))>> || <<C>> <= Bin>>.
+
+ascii_lower(C) when C >= $A, C =< $Z -> C + 32;
+ascii_lower(C) -> C.
 
 nonzero_quality(Params) ->
     case [Q || <<"q=", Q/binary>> <- Params] of

@@ -134,6 +134,8 @@ internal state.
 -export([crash_keeps_security_headers_and_framing/1]).
 -export([request_id_is_server_generated_per_request/1]).
 -export([every_response_names_its_request_id/1]).
+
+-export([non_utf8_request_headers_fail_nothing/1]).
 -export([json_page_is_json/1]).
 %% Drain
 -export([drain_runs_handle_drain_then_closes_1001/1]).
@@ -320,6 +322,7 @@ groups() ->
                 crash_keeps_security_headers_and_framing,
                 request_id_is_server_generated_per_request,
                 every_response_names_its_request_id,
+                non_utf8_request_headers_fail_nothing,
                 json_page_is_json
             ]},
             %% Its own listener: a drain stops it.
@@ -1752,6 +1755,17 @@ every_response_names_its_request_id(Config) ->
     {500, CrashHeaders, CrashBody} = req(Config, ~"GET", ~"/crash_on_mount", []),
     {match, [Named]} = re:run(CrashBody, ~"Request ID: ([A-Za-z0-9_-]+)", [{capture, [1], binary}]),
     ?assertEqual([Named], Ids(CrashHeaders)).
+
+%% The headers a page's pipeline reads (the Origin check's `X-Forwarded-Proto`, the
+%% etag's `If-None-Match`) are the client's bytes, UTF-8 or not: a value that is not
+%% is no match, never a 500.
+non_utf8_request_headers_fail_nothing(Config) ->
+    ?assertMatch(
+        {200, _, _},
+        req(Config, ~"GET", ~"/etag_page", [
+            {~"x-forwarded-proto", <<255>>}, {~"if-none-match", <<255>>}
+        ])
+    ).
 
 json_page_is_json(Config) ->
     {200, Headers, Body} = req(Config, ~"GET", ~"/json_page", []),
