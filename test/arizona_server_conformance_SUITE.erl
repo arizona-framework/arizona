@@ -454,7 +454,10 @@ main_routes(AssetDir) ->
         {live, ~"/octets/:raw", arizona_crashable, #{}},
         {live, ~"/slash/:item_id/", arizona_crashable, Extract},
         {live, ~"/slash_secured/", arizona_crashable, #{
-            middlewares => [arizona_middleware:security_headers()]
+            middlewares => [
+                arizona_middleware:security_headers(),
+                arizona_middleware:cors(#{origins => [?TRUSTED]})
+            ]
         }},
         {live, ~"/tail/*rest", arizona_crashable, #{}},
         {get, ~"/first/me", arizona_state_echo_controller, Echo(~"FIRST_LITERAL")},
@@ -884,6 +887,7 @@ page_load_is_redirected_to_the_declared_path(Config) ->
 only_a_page_load_is_redirected(Config) ->
     ?assertMatch({200, _, ~"ECHO_GET"}, req(Config, ~"GET", ~"//echo/", [])),
     ?assertMatch({405, _, _}, req(Config, ~"POST", ~"/items/x/", [])),
+    ?assertMatch({204, _, <<>>}, req(Config, ~"OPTIONS", ~"/slash_secured", [])),
     ?assertMatch({200, _, ~"asset-bytes"}, req(Config, ~"GET", ~"//files//app.txt", [])).
 
 %% `/first/me` is declared before `/first/:id`; both match `/first/me`.
@@ -992,7 +996,10 @@ capability_routes_are_served_or_refused(Config) ->
     Driver = ?config(driver, Config),
     Cases = [
         {reload, [{reload, ~"/cap/reload", #{}}], ~"/cap/reload"},
-        {mcp, [arizona_dev_mcp:route(~"/cap/mcp")], {mcp, ~"/cap/mcp"}}
+        {mcp, [arizona_dev_mcp:route(~"/cap/mcp")], {mcp, ~"/cap/mcp"}},
+        %% Only a page load is redirected to the declared path.
+        {reload, [{reload, ~"/cap/reload", #{}}], ~"//cap/reload/"},
+        {mcp, [arizona_dev_mcp:route(~"/cap/mcp")], {mcp, ~"//cap/mcp/"}}
     ],
     [capability_route(Driver, Kind, Routes, Probe) || {Kind, Routes, Probe} <- Cases],
     ok.
@@ -1381,6 +1388,9 @@ flash_round_trips_through_a_redirect(Config) ->
     [SetCookie] = cookies(~"az_flash", Headers),
     [Pair | _] = binary:split(SetCookie, ~";"),
     ?assertNotEqual(~"az_flash=", Pair),
+    %% A redirect to the declared path leaves the message for the page.
+    {308, Moved, _} = req(Config, ~"GET", ~"/show_flash/", [{~"cookie", Pair}]),
+    ?assertEqual([], cookies(~"az_flash", Moved)),
     {200, _, Body} = req(Config, ~"GET", ~"/show_flash", [{~"cookie", Pair}]),
     ?assertEqual(~"flashed", rendered(~"Status", Body)),
     {200, _, Plain} = req(Config, ~"GET", ~"/show_flash", []),

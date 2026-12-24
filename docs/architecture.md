@@ -2668,8 +2668,9 @@ rel="canonical">`.
 Only a page load is redirected. Controllers, assets, `mcp` and `reload` routes, navigates and
 patches answer on every spelling, and `render/3` never redirects. The redirect carries
 `cache-control: no-cache`, since a browser that reused it unchecked would loop once the route is
-declared the other way. A path holding a dot segment, a backslash or a control character, which no
-browser sends, is served where it is, because a client would read it differently as a location.
+declared the other way. A path holding a dot segment, a backslash, a `#`, a space or a control
+character, which no browser sends, is served where it is, because a client would read it
+differently as a location.
 
 What to watch for:
 
@@ -2769,7 +2770,7 @@ process, or WebSocket (built on `arizona_render:render_view_to_iolist/2`).
 ## Roadrunner handlers
 
 - `arizona_roadrunner_http.erl` -- thin HTTP handler. Delegates the pipeline to
-  `arizona_http:render/3` and translates its result into roadrunner's `{Response, Req}` reply shape
+  `arizona_http:reply/3` and translates its result into roadrunner's `{Response, Req}` reply shape
 - `arizona_roadrunner_ws.erl` -- thin WebSocket handler. Delegates the upgrade to
   `arizona_ws:prepare/3`, flushes the middlewares' stash onto the 101, and forwards
   frames to `arizona_socket`. Translates `arizona_socket:result()` to roadrunner
@@ -2777,8 +2778,9 @@ process, or WebSocket (built on `arizona_render:render_view_to_iolist/2`).
 
 ## Data flow
 
-**SSR (HTTP):** `arizona_roadrunner_http:handle/1` delegates to `arizona_http:render/3`, which wraps
-the native req in an `arizona_req:request()`, runs any route middlewares
+**SSR (HTTP):** `arizona_roadrunner_http:handle/1` wraps the native req in an
+`arizona_req:request()` and delegates to `arizona_http:reply/3`, which redirects a path not in the
+declared form (see "One URL per page") and otherwise calls `render/3`: it runs any route middlewares
 (`arizona_middleware:apply_middlewares/3`), then calls `arizona_render:render_view(Handler, Opts)`
 where Opts may contain `layouts => [{Mod, Fun}]`, `bindings => map()`, and `on_mount => [...]`.
 `render_view/2` mounts the page via `arizona_stateful:call_mount/2`, applies `on_mount` hooks,

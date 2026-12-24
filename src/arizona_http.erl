@@ -239,11 +239,12 @@ location(Path, Segments, Ending) ->
     iolist_to_binary([[[$/, Segment] || Segment <- Segments], Slash]).
 
 %% Whether a client given these segments as a location asks for them. It resolves a
-%% dot segment, reads a backslash as a slash (`/\host` is another host) and drops tabs
-%% and newlines, so such a path, which no browser sends, is served where it is.
+%% dot segment, reads a backslash as a slash (`/\host` is another host), drops tabs and
+%% newlines and ends the path at a `#`, so such a path, which no browser sends, is
+%% served where it is.
 is_read_as_sent(Path, Segments) ->
     not lists:any(fun is_dot_segment/1, Segments) andalso
-        <<<<C>> || <<C>> <= Path, C =< 32 orelse C =:= $\\>> =:= <<>>.
+        <<<<C>> || <<C>> <= Path, C =< 32 orelse C =:= $\\ orelse C =:= $#>> =:= <<>>.
 
 %% Bytes, not characters: a path need not be UTF-8.
 is_dot_segment(Segment) -> dots(Segment, 0).
