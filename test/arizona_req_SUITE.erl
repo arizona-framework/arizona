@@ -149,7 +149,14 @@ client_scheme_from_a_scheme_and_headers(Config) when is_list(Config) ->
         https, arizona_req:client_scheme(http, #{~"x-forwarded-proto" => ~" HTTPS , http"})
     ),
     ?assertEqual(http, arizona_req:client_scheme(http, #{~"x-forwarded-proto" => ~"http, https"})),
-    ?assertEqual(http, arizona_req:client_scheme(http, #{})).
+    ?assertEqual(http, arizona_req:client_scheme(http, #{})),
+    %% Spaces inside the entry still disqualify it, as before.
+    ?assertEqual(http, arizona_req:client_scheme(http, #{~"x-forwarded-proto" => ~"https x"})),
+    %% The client's bytes need not be UTF-8: compared byte by byte, they never raise.
+    [
+        ?assertEqual(http, arizona_req:client_scheme(http, #{~"x-forwarded-proto" => Bad}))
+     || Bad <- [<<255>>, <<" ", 255>>, <<"https", 255>>, <<255, ", https">>]
+    ].
 
 %% Every stashed header of the name goes, whatever its case; the others stay.
 delete_resp_header_ignores_case(Config) when is_list(Config) ->

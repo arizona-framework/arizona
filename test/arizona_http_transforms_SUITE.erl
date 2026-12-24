@@ -33,6 +33,14 @@ etag_revalidates_safe_requests_only(Config) when is_list(Config) ->
     ?assertMatch(
         {304, _, <<>>}, wrap(Etag, ~"GET", #{~"if-none-match" => Strong}, {200, [], ~"body"})
     ),
+    %% The client's bytes need not be UTF-8: compared byte by byte, they match no
+    %% tag and never raise.
+    [
+        ?assertMatch(
+            {200, _, ~"body"}, wrap(Etag, ~"GET", #{~"if-none-match" => Bad}, {200, [], ~"body"})
+        )
+     || Bad <- [<<255>>, <<"W/", 255>>, <<"a, ", 255, " ">>]
+    ],
     %% A conditional POST still runs: no validator, no 304.
     ?assertEqual(
         {200, [], ~"body"}, wrap(Etag, ~"POST", #{~"if-none-match" => Tag}, {200, [], ~"body"})
@@ -53,6 +61,10 @@ compress_honours_quality_values(Config) when is_list(Config) ->
     ?assertNot(Gzipped(~"gzip;q=0")),
     ?assertNot(Gzipped(~"gzip;q=0.0, br")),
     ?assertNot(Gzipped(~"identity")),
+    %% The client's bytes need not be UTF-8: compared byte by byte, they never raise.
+    ?assertNot(Gzipped(<<255>>)),
+    ?assert(Gzipped(<<255, ", gzip">>)),
+    ?assert(Gzipped(<<" GZIP ;q=1, ", 255>>)),
     %% Too small to pay for the encoding.
     ?assertEqual(
         {200, [], ~"tiny"},
