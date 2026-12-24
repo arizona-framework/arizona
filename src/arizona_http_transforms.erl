@@ -62,7 +62,11 @@ The CORS preflight answer, when the request is one (`OPTIONS` with `Origin` and
     Transforms :: [arizona_middleware:http_transform()],
     Method :: binary(),
     RequestHeaders :: #{binary() => binary()}.
-preflight(Transforms, ~"OPTIONS", #{~"origin" := Origin, ~"access-control-request-method" := _}) ->
+preflight(
+    Transforms,
+    ~"OPTIONS",
+    #{~"origin" := Origin, ~"access-control-request-method" := _} = RequestHeaders
+) ->
     case [Config || {http_transform, {cors, Config}} <- Transforms] of
         [Config | _] ->
             Allowed =
@@ -76,7 +80,7 @@ preflight(Transforms, ~"OPTIONS", #{~"origin" := Origin, ~"access-control-reques
                                     join(maps:get(methods, Config, [~"GET", ~"HEAD", ~"POST"]))
                                 }
                             ] ++
-                            allow_headers(Config) ++ max_age(Config);
+                            allow_headers(Config, RequestHeaders) ++ max_age(Config);
                     false ->
                         []
                 end,
@@ -141,7 +145,7 @@ transform({http_transform, {cors, Config}}, #{headers := #{~"origin" := Origin}}
             false ->
                 []
         end,
-    {S, H ++ Allowed ++ [{~"vary", ~"origin"}], B};
+    {S, H ++ unset(Allowed, H) ++ [{~"vary", ~"origin"}], B};
 transform({http_transform, security_headers}, Request, Response) ->
     transform({http_transform, {security_headers, #{}}}, Request, Response);
 transform({http_transform, {security_headers, Config}}, #{scheme := Scheme}, {S, H, B}) ->
@@ -213,10 +217,20 @@ allowed_origin(Origin, #{origins := Allow}) when is_function(Allow, 1) ->
 credentials(#{credentials := true}) -> [{~"access-control-allow-credentials", ~"true"}];
 credentials(_Config) -> [].
 
-allow_headers(#{headers := [_ | _] = Headers}) ->
+%% `reflect` mirrors what the preflight asks for, so any header the page sends is
+%% allowed.
+allow_headers(#{headers := reflect}, #{~"access-control-request-headers" := Requested}) ->
+    [{~"access-control-allow-headers", Requested}];
+allow_headers(#{headers := [_ | _] = Headers}, _RequestHeaders) ->
     [{~"access-control-allow-headers", join(Headers)}];
-allow_headers(_Config) ->
+allow_headers(_Config, _RequestHeaders) ->
     [].
+
+%% A CORS header the response already carries (an action set it) is the action's:
+%% only the ones it lacks are added, so the two never go out side by side.
+unset(Added, Headers) ->
+    Present = [ascii_lowercase(Name) || {Name, _Value} <- Headers, is_binary(Name)],
+    [Header || {Name, _Value} = Header <- Added, not lists:member(Name, Present)].
 
 %% The response headers a cross-origin script may read beyond the safelisted
 %% ones; only on the actual response, which a preflight is not.

@@ -460,7 +460,10 @@ main_routes(AssetDir) ->
             check_origin => false,
             middlewares => [
                 arizona_middleware:cors(#{
-                    origins => [?TRUSTED], methods => [~"POST"], expose => [~"x-probe", ~"x-other"]
+                    origins => [?TRUSTED],
+                    methods => [~"POST"],
+                    expose => [~"x-probe", ~"x-other"],
+                    headers => reflect
                 })
             ]
         }},
@@ -1158,6 +1161,13 @@ cors_preflight_is_204_with_allow_origin(Config) ->
         {~"origin", ?TRUSTED}, {~"access-control-request-method", ~"POST"}
     ]),
     ?assertEqual(?TRUSTED, header(~"access-control-allow-origin", Headers)),
+    %% `headers => reflect` allows the request headers the preflight asks for.
+    {204, Reflected, <<>>} = req(Config, ~"OPTIONS", ~"/cors_api", [
+        {~"origin", ?TRUSTED},
+        {~"access-control-request-method", ~"POST"},
+        {~"access-control-request-headers", ~"az-fetch-seq"}
+    ]),
+    ?assertEqual(~"az-fetch-seq", header(~"access-control-allow-headers", Reflected)),
     %% An origin the transform does not serve gets no grant.
     {204, Denied, <<>>} = req(Config, ~"OPTIONS", ~"/cors_api", [
         {~"origin", ?EVIL}, {~"access-control-request-method", ~"POST"}

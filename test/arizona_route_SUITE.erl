@@ -13,6 +13,7 @@
 -export([transforms_put_compression_outermost/1]).
 -export([transforms_refuse_typos/1]).
 -export([steps_are_refused_on_a_route_that_runs_none/1]).
+-export([transforms_refuse_a_bad_cors_policy/1]).
 -export([live_and_controller_name_what_they_run/1]).
 -export([build_opts_derive_from_the_listener/1]).
 -export([malformed_on_event_is_refused/1]).
@@ -30,6 +31,7 @@ all() ->
         transforms_put_compression_outermost,
         transforms_refuse_typos,
         steps_are_refused_on_a_route_that_runs_none,
+        transforms_refuse_a_bad_cors_policy,
         live_and_controller_name_what_they_run,
         build_opts_derive_from_the_listener,
         malformed_on_event_is_refused,
@@ -117,6 +119,42 @@ steps_put_check_origin_first_unless_opted_out(Config) when is_list(Config) ->
         [Step],
         arizona_route:steps({live, ~"/", page, #{middlewares => Mws, check_origin => false}})
     ).
+
+%% A cors policy is checked when the routes compile, on every adapter, with the
+%% error roadrunner's own CORS middleware raises: a bad value fails once, loudly,
+%% not quietly on each request.
+transforms_refuse_a_bad_cors_policy(Config) when is_list(Config) ->
+    Route = fun(Policy) ->
+        {post, ~"/c", ctrl, #{middlewares => [{http_transform, {cors, Policy}}]}}
+    end,
+    Good = #{
+        origins => [~"https://a.example"],
+        methods => [~"POST"],
+        headers => reflect,
+        expose => [~"x-request-id"],
+        credentials => true,
+        max_age => 600
+    },
+    ?assertMatch([_ | _], arizona_route:transforms(Route(Good), #{})),
+    ?assertMatch([_ | _], arizona_route:transforms(Route(#{origins => any}), #{})),
+    ?assertMatch(
+        [_ | _], arizona_route:transforms(Route(#{origins => fun(_) -> true end}), #{})
+    ),
+    [
+        ?assertError(
+            {invalid_cors_opt, Key, _},
+            arizona_route:transforms(Route(maps:merge(#{origins => any}, Bad)), #{})
+        )
+     || {Key, Bad} <- [
+            {origins, #{origins => ~"https://a.example"}},
+            {methods, #{methods => ~"POST"}},
+            {headers, #{headers => [x_a]}},
+            {expose, #{expose => "x-a"}},
+            {credentials, #{credentials => yes}},
+            {max_age, #{max_age => -1}}
+        ]
+    ],
+    ?assertError({invalid_cors_opt, origins, undefined}, arizona_route:transforms(Route(#{}), #{})).
 
 transforms_put_compression_outermost(Config) when is_list(Config) ->
     Etag = arizona_middleware:etag(),
