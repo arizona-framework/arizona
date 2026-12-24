@@ -39,14 +39,47 @@ that).
 `priv/static/assets/js/arizona-static.min.js` (a second Vite pass, `ARIZONA_BUILD_PASS=static`) and
 exported as `./static`. It imports only the shared modules and installs its own `host`: `ready` is
 always true, `sendEvent` warns and drops (`push_event "<name>" dropped: this page has no server`),
-`navigate`/`leavePage` load the URL as a page (`loadPage`, http(s) only), and a transition waits for
-no reply. It exports `start`, `executeJS`, `exitPip`, `requestPip`, `mountHooks`, `hooks`, `get`,
+`leavePage` loads the URL as a page (`loadPage`, http(s) only), and `navigate` swaps the page in or
+loads it (below). It exports `start`, `executeJS`, `exitPip`, `requestPip`, `mountHooks`, `hooks`, `get`,
 `set`, `setAll`. `start({attrs}?)` binds delegation, notes the event names (`attrs`, else the JSON
-list `arizona_static` embedded in `#arizona-attrs`, read by the shared `embeddedAttrs`), mounts hooks, and returns an idempotent `stop`
+list `arizona_static` embedded in `#arizona-attrs`, read by the shared `embeddedAttrs`), answers navigations, mounts hooks, and returns an idempotent `stop`
 (unbinds, closes PiP windows, destroys hooks); a second `start()` stops the first. The host member
 `ready` -- whether delegated commands run now -- is the socket being open on a live page. The static
 bundle must never grow a Worker or a socket: anything it needs from the live side goes through
 `host`.
+
+**Static navigation** (`arizona-static-nav.js`) is one `navigate` listener of the Navigation API,
+which keeps the entries, each one's scroll, fragments, focus, modified clicks and `target`, and
+aborts a navigation a newer one overtakes (`e.signal`, checked after every wait). Things to keep:
+
+- **The page is fetched before the navigation starts** (`fetchFirst`), since the browser shows the
+  tab as loading until a handler settles: a link's own event is cancelled, and
+  `navigation.navigate` runs once the page is here, with it in `info`. After `PATIENCE` it runs
+  anyway and its handler awaits the same fetch, so a slow page shows the new address and the
+  loading tab. A page that cannot be swapped in and has no entry yet is an ordinary
+  `location.assign`/`replace`. Back and Forward cannot be held back, so they fetch in the handler.
+- **Any newer navigation gives up a page still waited for** (`stopWaiting`): a link of any kind, a
+  form, a fragment, a reload, Back, a command, the page being left. An entry app code writes
+  (`pushState`) and a download do not, as they take the user nowhere. The browser's Stop button
+  reaches the client only once the navigation started.
+- **The address moves before the page does.** `_shown` is the page on screen and `_ahead` says the
+  address is not it. A fragment clicked while ahead belongs to the page on its way, so it is
+  answered too; otherwise same-document navigations are the browser's.
+- **An entry made while a page is on screen is that page's** (`_pageOf`, by entry key): a fragment,
+  or app code's `pushState`/`replaceState`. Back and Forward among them fetch nothing; from another
+  page they fetch the entry's URL.
+- **A fallback with an entry already made replaces, never reloads** (`leaveFor`): `history.replaceState` to `_shown`, then
+  `location.replace`. After a `location.reload()` the entry would share its document with the ones
+  before it, and Back would only change the URL. `onPageShow` runs it too, for a page kept for Back
+  that was left while its address was ahead.
+- **The fetched page is parsed with scripting off** (`DOMParser`), so a `<noscript>` holds elements
+  there: it is emptied before the head and the view are read.
+- **The first page's head is read before any hook mounts**, since a hook may add a style to it.
+- `swap` follows `OP_REPLACE`'s order, `host.newPage()` included: the epoch is what drops a
+  debounced event, or the answer of a fetch, the old page raised. `swapping` stays false, as the
+  page on screen may still stay.
+- A transition command runs its navigate under `info.transition`: `awaitsReply` (`canSwap`) keeps
+  it from wrapping the click, when the page has yet to come.
 
 Exports (the full list, alphabetical as in the module): `applyEffects`, `applyOps`, `connect`, `executeJS`, `exitPip`, `get`, `hooks`, `mountHooks`, `OP`, `pushEvent`, `pushEventTo`, `requestPip`, `resolveEl`, `restoreFormState`, `saveFormState`, `set`, `setAll`.
 
