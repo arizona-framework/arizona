@@ -134,7 +134,6 @@ internal state.
 -export([crash_keeps_security_headers_and_framing/1]).
 -export([request_id_is_server_generated_per_request/1]).
 -export([every_response_names_its_request_id/1]).
-
 -export([non_utf8_request_headers_fail_nothing/1]).
 -export([json_page_is_json/1]).
 %% Drain

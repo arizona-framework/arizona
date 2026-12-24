@@ -713,7 +713,7 @@ rather than going out beside it.
     Request :: request(),
     Name :: binary().
 delete_resp_header(Req, Name) when is_binary(Name) ->
-    Lower = ascii_lowercase(Name),
+    Lower = arizona_http_bytes:lowercase(Name),
     Headers = [
         Header
      || Header <- maps:get(resp_headers, Req, []),
@@ -731,7 +731,7 @@ delete_resp_header(Req, Name) when is_binary(Name) ->
     Header :: term(),
     Lower :: binary().
 is_header({Name, _Value}, Lower) when is_binary(Name), byte_size(Name) =:= byte_size(Lower) ->
-    ascii_lowercase(Name) =:= Lower;
+    arizona_http_bytes:lowercase(Name) =:= Lower;
 is_header(_Header, _Lower) ->
     false.
 
@@ -1463,12 +1463,6 @@ is_decimal(<<>>) ->
     true;
 is_decimal(_Bin) ->
     false.
-
-ascii_lowercase(Bin) ->
-    <<<<(ascii_lower(C))>> || <<C>> <= Bin>>.
-
-ascii_lower(C) when C >= $A, C =< $Z -> C + 32;
-ascii_lower(C) -> C.
 
 %% --------------------------------------------------------------------
 %% Format error
