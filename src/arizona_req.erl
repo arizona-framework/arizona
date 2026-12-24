@@ -713,7 +713,7 @@ rather than going out beside it.
     Request :: request(),
     Name :: binary().
 delete_resp_header(Req, Name) when is_binary(Name) ->
-    Lower = ascii_lowercase(Name),
+    Lower = arizona_ascii:lowercase(Name),
     Headers = [
         Header
      || Header <- maps:get(resp_headers, Req, []),
@@ -731,7 +731,7 @@ delete_resp_header(Req, Name) when is_binary(Name) ->
     Header :: term(),
     Lower :: binary().
 is_header({Name, _Value}, Lower) when is_binary(Name), byte_size(Name) =:= byte_size(Lower) ->
-    ascii_lowercase(Name) =:= Lower;
+    arizona_ascii:lowercase(Name) =:= Lower;
 is_header(_Header, _Lower) ->
     false.
 
@@ -1421,11 +1421,14 @@ ensure_session_id(Req) ->
 
 %% `X-Forwarded-Proto` is a comma-separated chain when several proxies append to
 %% it; the client-facing hop is the first entry.
+%% Compared byte by byte (`arizona_ascii`): the header is the client's bytes, and
+%% `string:trim/1` or `string:equal/3` would raise on bytes that are not UTF-8,
+%% failing the Origin check, and so the request, with a 500.
 forwarded_scheme(#{~"x-forwarded-proto" := Proto}) ->
     [First | _] = binary:split(iolist_to_binary(Proto), ~","),
-    case string:equal(string:trim(First), ~"https", true) of
-        true -> https;
-        false -> http
+    case arizona_ascii:lowercase(arizona_ascii:trim(First)) of
+        ~"https" -> https;
+        _Other -> http
     end;
 forwarded_scheme(#{}) ->
     http.
@@ -1460,12 +1463,6 @@ is_decimal(<<>>) ->
     true;
 is_decimal(_Bin) ->
     false.
-
-ascii_lowercase(Bin) ->
-    <<<<(ascii_lower(C))>> || <<C>> <= Bin>>.
-
-ascii_lower(C) when C >= $A, C =< $Z -> C + 32;
-ascii_lower(C) -> C.
 
 %% --------------------------------------------------------------------
 %% Format error

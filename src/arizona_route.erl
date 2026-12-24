@@ -403,6 +403,25 @@ format_error({unknown_route, Route}, [{_M, _F, _Args, _Info} | _]) ->
             [Route]
         )
     };
+format_error({invalid_cors_opt, config, Value}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the cors transform's policy is ~0tp, not a map. A cors policy is a map with "
+            "`origins` (`any`, a list of binaries, or a 1-arity fun) and optionally the "
+            "other keys `arizona_middleware:cors/1` documents.",
+            [Value]
+        )
+    };
+format_error({invalid_cors_opt, Key, Value}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the cors transform's ~ts is ~0tp. A cors policy is a map with `origins` (`any`, "
+            "a list of binaries, or a 1-arity fun) and optionally `methods`, `expose` (lists "
+            "of binaries), `headers` (a list of binaries or `reflect`), `credentials` (a "
+            "boolean) and `max_age` (seconds, a non-negative integer).",
+            [Key, Value]
+        )
+    };
 format_error({unknown_http_transform, Unknown}, _ST) ->
     #{
         general => io_lib:format(
@@ -577,12 +596,49 @@ check_transform({http_transform, T} = Transform) when
     T =:= etag; T =:= compress; T =:= security_headers
 ->
     Transform;
-check_transform({http_transform, {cors, _Config}} = Transform) ->
+check_transform({http_transform, {cors, Config}} = Transform) ->
+    ok = check_cors(Config),
     Transform;
 check_transform({http_transform, {security_headers, _Config}} = Transform) ->
     Transform;
 check_transform({http_transform, Unknown}) ->
     erlang:error({unknown_http_transform, Unknown}, none, [{error_info, #{module => ?MODULE}}]).
+
+%% The same rules every adapter applies, so a policy one adapter would refuse at
+%% startup is refused here, at route compilation, on all of them: a bad value fails
+%% loudly once rather than quietly on each request.
+check_cors(#{origins := Origins} = Config) ->
+    ok = check_cors_opt(origins, Origins, fun cors_origins/1),
+    ok = check_cors_opt(methods, maps:get(methods, Config, []), fun is_binaries/1),
+    ok = check_cors_opt(headers, maps:get(headers, Config, []), fun cors_headers/1),
+    ok = check_cors_opt(expose, maps:get(expose, Config, []), fun is_binaries/1),
+    ok = check_cors_opt(credentials, maps:get(credentials, Config, false), fun is_boolean/1),
+    check_cors_opt(max_age, maps:get(max_age, Config, 0), fun is_max_age/1);
+check_cors(Config) when is_map(Config) ->
+    invalid_cors_opt(origins, undefined);
+check_cors(Config) ->
+    invalid_cors_opt(config, Config).
+
+check_cors_opt(Key, Value, Valid) ->
+    case Valid(Value) of
+        true -> ok;
+        false -> invalid_cors_opt(Key, Value)
+    end.
+
+cors_origins(any) -> true;
+cors_origins(Fun) when is_function(Fun, 1) -> true;
+cors_origins(Origins) -> is_binaries(Origins).
+
+cors_headers(reflect) -> true;
+cors_headers(Headers) -> is_binaries(Headers).
+
+is_binaries(List) when is_list(List) -> lists:all(fun is_binary/1, List);
+is_binaries(_Other) -> false.
+
+is_max_age(Seconds) -> is_integer(Seconds) andalso Seconds >= 0.
+
+invalid_cors_opt(Key, Value) ->
+    erlang:error({invalid_cors_opt, Key, Value}, none, [{error_info, #{module => ?MODULE}}]).
 
 %% Pages and assets are what compression pays off on; a controller, a
 %% WebSocket upgrade, and the event streams are left alone.

@@ -76,6 +76,7 @@ internal state.
 -export([cors_plain_options_is_204_with_allow/1]).
 -export([cors_405_lists_options/1]).
 -export([cors_response_exposes_its_listed_headers/1]).
+-export([cors_keeps_an_action_expose_header/1]).
 %% Halts
 -export([halt_redirect_carries_location_and_cookie/1]).
 -export([bare_halt_is_403/1]).
@@ -135,6 +136,7 @@ internal state.
 -export([crash_keeps_security_headers_and_framing/1]).
 -export([request_id_is_server_generated_per_request/1]).
 -export([every_response_names_its_request_id/1]).
+-export([non_utf8_request_headers_fail_nothing/1]).
 -export([json_page_is_json/1]).
 %% Drain
 -export([drain_runs_handle_drain_then_closes_1001/1]).
@@ -247,7 +249,8 @@ groups() ->
                 cors_preflight_is_204_with_allow_origin,
                 cors_plain_options_is_204_with_allow,
                 cors_405_lists_options,
-                cors_response_exposes_its_listed_headers
+                cors_response_exposes_its_listed_headers,
+                cors_keeps_an_action_expose_header
             ]},
             {halts, [], [
                 halt_redirect_carries_location_and_cookie,
@@ -322,6 +325,7 @@ groups() ->
                 crash_keeps_security_headers_and_framing,
                 request_id_is_server_generated_per_request,
                 every_response_names_its_request_id,
+                non_utf8_request_headers_fail_nothing,
                 json_page_is_json
             ]},
             %% Its own listener: a drain stops it.
@@ -454,11 +458,21 @@ main_routes(AssetDir) ->
         {post, ~"/csrf", arizona_users_controller, #{action => create}},
         {post, ~"/csrf_open", arizona_users_controller, #{action => create, check_origin => false}},
         %% CORS
+        {post, ~"/cors_own", arizona_transform_probe_controller, #{
+            action => own_expose,
+            check_origin => false,
+            middlewares => [
+                arizona_middleware:cors(#{origins => [?TRUSTED], expose => [~"x-probe"]})
+            ]
+        }},
         {post, ~"/cors_api", arizona_transform_probe_controller, #{
             check_origin => false,
             middlewares => [
                 arizona_middleware:cors(#{
-                    origins => [?TRUSTED], methods => [~"POST"], expose => [~"x-probe", ~"x-other"]
+                    origins => [?TRUSTED],
+                    methods => [~"POST"],
+                    expose => [~"x-probe", ~"x-other"],
+                    headers => reflect
                 })
             ]
         }},
@@ -1156,6 +1170,13 @@ cors_preflight_is_204_with_allow_origin(Config) ->
         {~"origin", ?TRUSTED}, {~"access-control-request-method", ~"POST"}
     ]),
     ?assertEqual(?TRUSTED, header(~"access-control-allow-origin", Headers)),
+    %% `headers => reflect` allows the request headers the preflight asks for.
+    {204, Reflected, <<>>} = req(Config, ~"OPTIONS", ~"/cors_api", [
+        {~"origin", ?TRUSTED},
+        {~"access-control-request-method", ~"POST"},
+        {~"access-control-request-headers", ~"az-fetch-seq"}
+    ]),
+    ?assertEqual(~"az-fetch-seq", header(~"access-control-allow-headers", Reflected)),
     %% An origin the transform does not serve gets no grant.
     {204, Denied, <<>>} = req(Config, ~"OPTIONS", ~"/cors_api", [
         {~"origin", ?EVIL}, {~"access-control-request-method", ~"POST"}
@@ -1169,6 +1190,15 @@ cors_plain_options_is_204_with_allow(Config) ->
 cors_405_lists_options(Config) ->
     {405, Headers, _} = req(Config, ~"PUT", ~"/cors_api", []),
     ?assertEqual(~"OPTIONS, POST", header(~"allow", Headers)).
+
+%% An `access-control-expose-headers` the action set is the action's: the transform,
+%% which did run (the origin is granted), does not send its own beside it.
+cors_keeps_an_action_expose_header(Config) ->
+    {200, Headers, ~"own"} = req(Config, ~"POST", ~"/cors_own", [{~"origin", ?TRUSTED}]),
+    ?assertEqual(?TRUSTED, header(~"access-control-allow-origin", Headers)),
+    ?assertEqual(
+        [~"x-mine"], arizona_wire_client:headers(~"access-control-expose-headers", Headers)
+    ).
 
 %% `expose` lists the response headers a cross-origin script may read, on the
 %% actual response to an allowed origin only: not to another origin, and not on
@@ -1778,6 +1808,18 @@ every_response_names_its_request_id(Config) ->
     {500, CrashHeaders, CrashBody} = req(Config, ~"GET", ~"/crash_on_mount", []),
     {match, [Named]} = re:run(CrashBody, ~"Request ID: ([A-Za-z0-9_-]+)", [{capture, [1], binary}]),
     ?assertEqual([Named], Ids(CrashHeaders)).
+
+%% The headers a page's pipeline reads (the Origin check's `X-Forwarded-Proto`, the
+%% etag's `If-None-Match`, compression's `Accept-Encoding`) are the client's bytes,
+%% UTF-8 or not: a value that is not is no match, never a 500, and the tokens beside
+%% it still count.
+non_utf8_request_headers_fail_nothing(Config) ->
+    {200, Headers, _} = req(Config, ~"GET", ~"/etag_page", [
+        {~"x-forwarded-proto", <<255>>},
+        {~"if-none-match", <<255>>},
+        {~"accept-encoding", <<255, ", gzip">>}
+    ]),
+    ?assertEqual(~"gzip", header(~"content-encoding", Headers)).
 
 json_page_is_json(Config) ->
     {200, Headers, Body} = req(Config, ~"GET", ~"/json_page", []),
