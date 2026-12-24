@@ -451,7 +451,14 @@ main_routes(AssetDir) ->
         {match, '*', ~"/any", arizona_state_echo_controller, Echo(~"ANY_METHOD")},
         {live, ~"/items/:item_id", arizona_crashable, Extract},
         %% A capture the page does not render: what it holds cannot fail a frame.
-        {live, ~"/octets/:raw", arizona_crashable, #{}},
+        {live, ~"/octets/:raw", arizona_crashable, #{
+            middlewares => [
+                fun(Req, B) ->
+                    {#{~"raw" := Raw}, Req1} = arizona_req:bindings(Req),
+                    {cont, arizona_req:put_resp_header(Req1, ~"x-raw", binary:encode_hex(Raw)), B}
+                end
+            ]
+        }},
         {live, ~"/slash/:item_id/", arizona_crashable, Extract},
         {live, ~"/slash_secured/", arizona_crashable, #{
             middlewares => [
@@ -875,6 +882,14 @@ page_load_is_redirected_to_the_declared_path(Config) ->
     {308, ToItem, _} = req(Config, ~"GET", ~"//slash/a%2Fb", []),
     {200, _, Item} = req(Config, ~"GET", header(~"location", ToItem), []),
     ?assertEqual(~"a/b", rendered(~"Item", Item)),
+    [
+        begin
+            {308, ToRaw, _} = req(Config, ~"GET", <<"//octets/", Escaped/binary, "/">>, []),
+            {200, Page, _} = req(Config, ~"GET", header(~"location", ToRaw), []),
+            ?assertEqual({Escaped, binary:encode_hex(Raw)}, {Escaped, header(~"x-raw", Page)})
+        end
+     || {Escaped, Raw} <:- [{~"%FF", <<255>>}, {~"%G1", ~"%G1"}, {~"%2F", ~"/"}]
+    ],
     %% A gate does not run for the spelling, only for the page.
     {308, Gated, _} = req(Config, ~"GET", ~"/halt_redirect/", []),
     ?assertEqual(~"/halt_redirect", header(~"location", Gated)),
@@ -974,16 +989,16 @@ steps_on_a_route_that_runs_none_fail_to_start(Config) ->
             refused,
             try
                 arizona_conformance_driver:start(
-                    Driver, conformance_steps_not_run, [Route], #{}
+                    Driver, conformance_middlewares_not_run, [Route], #{}
                 )
             of
                 {ok, _Port} ->
-                    ok = arizona_conformance_driver:stop(Driver, conformance_steps_not_run),
+                    ok = arizona_conformance_driver:stop(Driver, conformance_middlewares_not_run),
                     {accepted, Route};
                 {error, _} ->
                     refused
             catch
-                error:{steps_not_run, _, _, _} -> refused
+                error:{middlewares_not_run, _, _, _} -> refused
             end
         )
      || Route <- [{ws, ~"/p", Opts}, {asset, ~"/p", {dir, "."}, Opts}]

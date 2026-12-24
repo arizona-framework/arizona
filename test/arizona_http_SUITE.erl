@@ -195,6 +195,7 @@ reply_serves_a_path_it_must_not_redirect(Config) when is_list(Config) ->
         )
      || {Endings, Path} <:- [
             {[always, never, as_sent], ~"/"},
+            {[always, never, as_sent], <<>>},
             {[never, as_sent], ~"/docs"},
             {[always, as_sent], ~"/docs/"},
             {[never, as_sent], ~"/a%2F%2Fb"},

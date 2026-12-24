@@ -13,6 +13,7 @@
 -export([transforms_put_compression_outermost/1]).
 -export([transforms_refuse_typos/1]).
 -export([steps_are_refused_on_a_route_that_runs_none/1]).
+-export([middlewares_must_be_a_list/1]).
 -export([transforms_refuse_a_bad_cors_policy/1]).
 -export([live_and_controller_name_what_they_run/1]).
 -export([build_opts_derive_from_the_listener/1]).
@@ -32,6 +33,7 @@ all() ->
         transforms_put_compression_outermost,
         transforms_refuse_typos,
         steps_are_refused_on_a_route_that_runs_none,
+        middlewares_must_be_a_list,
         transforms_refuse_a_bad_cors_policy,
         live_and_controller_name_what_they_run,
         build_opts_derive_from_the_listener,
@@ -197,7 +199,8 @@ transforms_refuse_typos(Config) when is_list(Config) ->
 
 %% Nothing runs a step on these kinds, so an access check there would be a check
 %% that never happens: `kind/1`, which every adapter calls on every route, refuses
-%% it. A response transform beside it is not named.
+%% it. A response transform beside it is not named, but on a `ws` route: that one runs
+%% none either.
 steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
     Etag = arizona_middleware:etag(),
     Step = {my_mod, my_step},
@@ -212,7 +215,8 @@ steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
     end,
     [
         begin
-            Reason = {steps_not_run, Kind, ~"/x", [Step]},
+            Entries = [Etag || Kind =:= ws] ++ [Step],
+            Reason = {middlewares_not_run, Kind, ~"/x", Entries},
             ?assertError(Reason, arizona_route:kind(Route)),
             #{general := Msg} = arizona_route:format_error(Reason, []),
             Text = unicode:characters_to_binary(Msg),
@@ -223,20 +227,52 @@ steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
                 [
                     atom_to_binary(Kind),
                     ~"/x",
-                    ~"[{my_mod,my_step}]"
+                    ~"{my_mod,my_step}]"
                     | steps_advice(Kind)
                 ]
             )
         end
      || {Kind, Route} <:- Routes([Etag, Step])
     ],
-    [?assertEqual(Kind, arizona_route:kind(Route)) || {Kind, Route} <:- Routes([Etag])],
-    %% A ws route accepts a transform but never applies it, so its message names none.
-    #{general := WsMsg} = arizona_route:format_error({steps_not_run, ws, ~"/x", [Step]}, []),
+    [
+        ?assertEqual(Kind, arizona_route:kind(Route))
+     || {Kind, Route} <:- Routes([Etag]), Kind =/= ws
+    ],
+    ?assertError(
+        {middlewares_not_run, ws, ~"/x", [Etag]},
+        arizona_route:kind({ws, ~"/x", #{middlewares => [Etag]}})
+    ),
+    ?assertEqual(ws, arizona_route:kind({ws, ~"/x", #{middlewares => []}})),
+    %% So its message suggests no transform.
+    #{general := WsMsg} = arizona_route:format_error({middlewares_not_run, ws, ~"/x", [Step]}, []),
     ?assertEqual(nomatch, binary:match(unicode:characters_to_binary(WsMsg), ~"http_transform")),
     Opts = #{middlewares => [Step]},
     ?assertEqual(live, arizona_route:kind({live, ~"/x", page, Opts})),
     ?assertEqual(controller, arizona_route:kind({get, ~"/x", ctrl, Opts})).
+
+%% One middleware written without its list is named, on any kind of route.
+middlewares_must_be_a_list(Config) when is_list(Config) ->
+    [
+        begin
+            Opts = #{middlewares => Bad},
+            Reason = {bad_middlewares, ~"/x", Bad},
+            [
+                ?assertError(Reason, arizona_route:kind(Route))
+             || Route <- [
+                    {live, ~"/x", page, Opts},
+                    {ws, ~"/x", Opts},
+                    {asset, ~"/x", {dir, "priv"}, Opts},
+                    {get, ~"/x", ctrl, Opts},
+                    {match, '*', ~"/x", ctrl, Opts},
+                    {mcp, ~"/x", server, Opts},
+                    {reload, ~"/x", Opts}
+                ]
+            ],
+            #{general := Msg} = arizona_route:format_error(Reason, []),
+            ?assertNotEqual(nomatch, binary:match(unicode:characters_to_binary(Msg), ~"/x"))
+        end
+     || Bad <- [{my_auth, require_admin}, undefined, [{my_auth, require_admin}] ++ tail]
+    ].
 
 steps_advice(ws) -> [~"live routes"];
 steps_advice(asset) -> [~"http_transform", ~"controller"];

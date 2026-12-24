@@ -603,7 +603,7 @@ compile_routes_http_transforms(Config) when is_list(Config) ->
     %% The same on the WebSocket endpoint and an MCP route.
     [
         ?assertError(
-            {steps_not_run, Kind, ~"/a", [{my_mod, my_step}]},
+            {middlewares_not_run, Kind, ~"/a", [{my_mod, my_step}]},
             Router:routes([Route])
         )
      || {Kind, Route} <:- [
