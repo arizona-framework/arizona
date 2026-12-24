@@ -58,22 +58,33 @@ aborts a navigation a newer one overtakes (`e.signal`, checked after every wait)
   anyway and its handler awaits the same fetch, so a slow page shows the new address and the
   loading tab. A page that cannot be swapped in and has no entry yet is an ordinary
   `location.assign`/`replace`. Back and Forward cannot be held back, so they fetch in the handler.
-- **Any newer navigation gives up a page still waited for** (`stopWaiting`): a link of any kind, a
-  form, a fragment, a reload, Back, a command, the page being left. An entry app code writes
-  (`pushState`) and a download do not, as they take the user nowhere. The browser's Stop button
-  reaches the client only once the navigation started.
+- **Any newer navigation gives up the page on its way** (`giveUp`, `_coming`): a link of any kind, a
+  form, a fragment, a reload, Back, a command, the page being left. A download does not, nor an
+  entry app code writes (`pushState`/`replaceState`, a scroll-spy's), as they take the user nowhere.
+  The browser ends the navigation under way for such a write, so the write is answered with the same
+  page, never a second fetch. The browser's Stop button reaches the client only once the navigation
+  started.
+- **The view swapped is the page's root**, by identity on screen (`_view`) and as the one `az-view`
+  no other holds in the fetched page. The generator emits no `data-shell` for a page whose root
+  carries no `az-view` (one a helper returns), as a child's would be taken for it.
+- **The head is split in two and nothing else**: `PAGE_HEAD` is replaced, every other element must be
+  equal. A new kind of per-page element goes in that list or its pages load.
 - **The address moves before the page does.** `_shown` is the page on screen and `_ahead` says the
   address is not it. A fragment clicked while ahead belongs to the page on its way, so it is
   answered too; otherwise same-document navigations are the browser's.
-- **An entry made while a page is on screen is that page's** (`_pageOf`, by entry key): a fragment,
-  or app code's `pushState`/`replaceState`. Back and Forward among them fetch nothing; from another
+- **An entry made while a page is on screen is that page's** (`_pageOf`, by entry key, written on
+  `currententrychange`, so never for a navigation another listener cancelled): a fragment, or app
+  code's `pushState`/`replaceState`. Back and Forward among them fetch nothing; from another
   page they fetch the entry's URL.
-- **A fallback with an entry already made replaces, never reloads** (`leaveFor`): `history.replaceState` to `_shown`, then
+- **A fallback with an entry already made replaces rather than reloads** (`leaveFor`): `history.replaceState` to `_shown`, then
   `location.replace`. After a `location.reload()` the entry would share its document with the ones
-  before it, and Back would only change the URL. `onPageShow` runs it too, for a page kept for Back
+  before it, and Back would only change the URL. The exception is
+  an entry with a `history.state`, which only a reload keeps, and only for a page with a client to
+  answer that Back. `onPageShow` runs it too, for a page kept for Back
   that was left while its address was ahead.
 - **The fetched page is parsed with scripting off** (`DOMParser`), so a `<noscript>` holds elements
-  there: it is emptied before the head and the view are read.
+  there and an `<img>` in one ends the head: each is cut from the text before it is parsed, past
+  the comments, attributes and raw-text elements that may only mention one (`NOSCRIPT`).
 - **The first page's head is read before any hook mounts**, since a hook may add a style to it.
 - `swap` follows `OP_REPLACE`'s order, `host.newPage()` included: the epoch is what drops a
   debounced event, or the answer of a fetch, the old page raised. `swapping` stays false, as the

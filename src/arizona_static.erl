@@ -147,8 +147,10 @@ An `az_navigate` link (or `az_patch`, or an `arizona_js:navigate/1,2`,
 `patch/1,2` command) to another generated page swaps that page's view in without
 a load: the client fetches the file and replaces the view, so what the layout
 holds stays as it is -- a playing video, an open menu, a scrolled sidebar. The
-title, the `<meta name>`/`<meta property>` tags and the canonical link become the
-new page's.
+title, the `<meta name>`, `<meta property>` and `<meta itemprop>` tags, the
+canonical, `alternate`, `prev` and `next` links and the JSON scripts in the head
+become the new page's. A link's `az_transition` runs when it is followed, and not
+again on Back or Forward.
 
 The page is loaded as usual whenever a swap could show something a load would
 not:
@@ -157,7 +159,9 @@ not:
   the current page does, unless CSS or a hook marks it instead. `generate/2,3`
   hands each page a hash of that markup, the `<head>` left out, through its render
   target's optional `embed_static_page/2` callback
-- its `<head>` holds other scripts, styles, `<base>` or `<meta http-equiv>`
+- anything else in its `<head>` is different: a script, a style, an icon
+- its root element is not written in the handler's `render/1` but returned by a
+  helper, which leaves it without the `az-view` the client swaps by
 - its view holds a script, which only a load would run
 - the answer is not a `200` HTML page: a redirect, a 404 page, a download
 - the browser has no Navigation API

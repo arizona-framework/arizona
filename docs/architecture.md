@@ -2782,9 +2782,12 @@ mark at each end, splits the document there (no second render, and no search for
 might repeat), and hands `{Before, View, After}` to the target's optional `embed_static_page/2`.
 HTML hashes `Before` and `After`, the `<head>` left out, into `data-shell` on the names element; a
 target with `embed_attrs/2` alone gets the document there, as does a page whose layout drops or
-repeats the view, and neither ever swaps. The head stays out because pages differ there by design
-(title, description, canonical): the client compares the parts a swap cannot change (scripts,
-styles, `<base>`, `<meta http-equiv>`) and replaces the rest.
+repeats the view, and neither ever swaps. A view whose root carries no `az-view` (one a helper
+returns, as the compiler marks only a root written in `render/1`) gets no hash either, since the
+client would take a child's marker for it. The head stays out because pages differ there by design:
+the client replaces the title, the named, `property` and `itemprop` metas, the canonical,
+`alternate`, `prev` and `next` links and the JSON scripts, and requires every other element to be
+equal.
 
 Anything else loads the page: another shell or head, a script or a declarative shadow root in the
 view (both need the browser's own parser), a status other than `200`, a redirect, another media
@@ -2795,6 +2798,7 @@ the loading tab as for any slow link. A newer navigation gives up the one still 
 way a page ends up loaded, it gets a document of its own, so Back from it is a real navigation even
 where no client answers (a 404 page). `?local` values start at the new page's initial, as on a live
 navigate, hooks are destroyed and mounted, and the event names of every page visited stay proven.
+Unlike a live page's, Back and Forward do not replay a link's `az_transition`.
 
 ## Roadrunner handlers
 
