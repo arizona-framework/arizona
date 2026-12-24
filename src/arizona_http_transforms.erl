@@ -229,7 +229,7 @@ allow_headers(_Config, _RequestHeaders) ->
 %% A CORS header the response already carries (an action set it) is the action's:
 %% only the ones it lacks are added, so the two never go out side by side.
 unset(Added, Headers) ->
-    Present = [ascii_lowercase(Name) || {Name, _Value} <- Headers, is_binary(Name)],
+    Present = [arizona_http_bytes:lowercase(Name) || {Name, _Value} <- Headers, is_binary(Name)],
     [Header || {Name, _Value} = Header <- Added, not lists:member(Name, Present)].
 
 %% The response headers a cross-origin script may read beyond the safelisted
