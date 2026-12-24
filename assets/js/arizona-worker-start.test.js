@@ -259,10 +259,12 @@ describe('after a failed start', () => {
             it('Back loads the page', async () => {
                 failed(mounted);
                 history.replaceState(null, '', '/other');
-                const made = await loads(() =>
-                    window.dispatchEvent(new PopStateEvent('popstate', { state: null })),
-                );
-                expect(made).toEqual([['reload']]);
+                const made = await loads(() => {
+                    window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+                    // Once the traversal is over.
+                    vi.advanceTimersByTime(0);
+                });
+                expect(made).toEqual([['replace', '/other']]);
             });
 
             it('a navigate-only submit loads its page', async () => {

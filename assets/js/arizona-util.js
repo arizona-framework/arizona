@@ -160,11 +160,12 @@ export function loadPage(url, replace) {
  * Reload the page (a `reload` command), in a microtask as `loadPage` loads: it
  * reloads the page the address bar shows when the reload starts, after the run
  * -- the one an SPA navigation later in the same run moved to, if any.
+ * @param {() => void} [load] what loads it, by default a plain reload
  */
-export function reloadPage() {
+export function reloadPage(load = () => location.reload()) {
     queueMicrotask(() => {
         loadStarts();
-        location.reload();
+        load();
     });
 }
 

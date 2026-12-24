@@ -159,7 +159,7 @@ function scheduleMountReload() {
         } catch {
             /* sessionStorage unavailable -- reload anyway */
         }
-        location.reload();
+        reloadEntry();
     }, delay);
     return delay;
 }
@@ -698,11 +698,12 @@ let _teardown = null;
  * Set right before an unload the framework starts while the current history
  * entry already names a page the DOM is not showing: a `leavePage` replace (a
  * navigate the server answered with a full load, its entry pushed before asking)
- * and a popstate served by `location.reload()` (the browser already moved to the
+ * and a popstate served by a page load (the browser already moved to the
  * destination entry). A full load that is not a replace leaves this page's
  * entry in place, so its scroll is stamped for Back to restore. The scroll on
  * screen belongs to the previous page, so the unload stamp must not write it onto
- * that entry. Cleared by `pagehide`, and by `shownAgain`: a load the user cancelled
+ * that entry. Cleared by `loadEntry`, which names the entry after the page on screen,
+ * by `pagehide`, and by `shownAgain`: a load the user cancelled
  * (a `beforeunload` prompt) leaves it set until the address bar names the page on
  * screen again.
  */
@@ -745,6 +746,32 @@ function saveCurrentScroll(navKind, own = null) {
     if (navKind === 'patch') next._azNav = 'patch';
     if (own) next._azTransitionNext = own;
     history.replaceState(next, '', location.href);
+}
+
+/**
+ * Stamp the scroll onto the entry being left, so a full-document return to
+ * it (reload, Back without bfcache) can restore it at connect -- 'manual'
+ * scrollRestoration stops the browser doing it. One write per unload, not
+ * per scroll. Both events: Chromium snapshots a reloading entry's state
+ * before `pagehide` runs, so only a `beforeunload` write survives a reload,
+ * while `pagehide` is the one that fires on every unload (iOS Safari skips
+ * `beforeunload`) and sees the last scroll, but may not always write (see
+ * _leavingState). Neither listener kept a page out of Chromium's bfcache
+ * (checked with its own eligibility report); other engines unverified. A
+ * throw (Safari's history-write rate limit) only loses the restore, so it
+ * is swallowed rather than allowed to abort the `pagehide` teardown.
+ * Only onto the entry of the page on screen: while a navigation's reply is
+ * in flight or pending (an outage), the address bar already names the
+ * destination, and its entry must not keep the old page's scroll for a
+ * reload of it to restore.
+ */
+function stampUnloadScroll() {
+    if (_unloadingToOtherPage) return;
+    if (_shownHref && !isSamePage(location, new URL(_shownHref))) return;
+    try {
+        const st = history.state || {};
+        history.replaceState({ ...st, _azScroll: { x: window.scrollX, y: window.scrollY } }, '');
+    } catch {}
 }
 
 /**
@@ -1652,9 +1679,9 @@ function loadPendingNav() {
  * Load `url` as a real page. `replace` finishes a navigation already in history
  * -- the server answering the client's own navigate frame with a full load, its
  * entry pushed before asking -- so it must not add a second entry. One that loads
- * the very page that navigation asked for reloads the entry instead, keeping its
- * state (`isOwnPage`), unless the path is not in the form its route declares: the
- * server redirects that reload. A load the server answered a navigation with is bounded
+ * the very page that navigation asked for loads the entry itself, keeping its
+ * state (`isOwnPage`, `loadEntry`), unless the path is not in the form its route
+ * declares: the server redirects that load. A load the server answered a navigation with is bounded
  * (`navLoadDelay`). The URL is resolved now, as
  * `loadPage` resolves it, so a load waiting out the bound goes where it named when
  * asked for, wherever the address bar has moved since.
@@ -1680,25 +1707,15 @@ function leavePage(url, replace, recover = false) {
         const bare = location.href.split('#')[0];
         if (own && isOwnPage(u, own)) {
             // The load answering this page's own navigation, of the page its frame
-            // asked for, reloads the entry it pushed so the entry keeps its state
-            // (`_azIdx`, the transition edges), its fragment (the frame carries none),
-            // which the reloaded page scrolls to, and its URL as the link spelled it
-            // (`/x?`, whose frame asks for `qs: ''`): a `location.replace` starts it
-            // afresh under the server's spelling.
-            reloadPage();
-        } else if (
-            recover &&
-            target.split('#')[0] === bare &&
-            (target.includes('#') || location.href.includes('#'))
-        ) {
-            // A recovery load of the address bar's own URL with a fragment cannot go
-            // by URL: that is a same-document fragment navigation, which loads
-            // nothing. An entry this client stamped (it rewrote its state, so it is no
-            // form POST's) reloads, its fragment kept; any other loads the page
-            // without its fragment, since a reload would post a form again.
-            const st = history.state;
-            if (typeof st?._azIdx === 'number' || st?._azScroll) reloadPage();
-            else loadPage(target.split('#')[0], replace);
+            // asked for, loads the entry it pushed, not the server's URL: the entry
+            // keeps its state (`_azIdx`, the transition edges), its fragment (the frame
+            // carries none), which the loaded page scrolls to, and its URL as the link
+            // spelled it (`/x?`, whose frame asks for `qs: ''`).
+            reloadPage(loadEntry);
+        } else if (recover && target.split('#')[0] === bare) {
+            // A recovery load of the address bar's own URL cannot go by URL: with a
+            // fragment that only scrolls.
+            reloadPage(loadEntry);
         } else {
             // A load an effect or a link asked for goes by URL, a fragment of the page
             // on screen included (which only scrolls, as the browser does).
@@ -1719,6 +1736,82 @@ function leavePage(url, replace, recover = false) {
     }
     _navLoadNext = load;
     startNavLoadTimer(delay);
+}
+
+/**
+ * The state of the entry `loadEntry` loads, on its way to the page loaded there: with
+ * the URL and the count of entries it belongs to, in sessionStorage.
+ */
+const ENTRY_KEY = 'arizona:entry';
+
+/**
+ * Load the page the current entry names, in a document of its own.
+ *
+ * Entries made by `pushState` share the document they were pushed from, and a reload
+ * replaces it for all of them: Back from a loaded page that runs no client (a 404, a
+ * plain page) would then only change the address, that page staying on screen. A
+ * `location.replace` starts a new document for its entry alone -- unless the entry
+ * already has the URL loaded, which Chromium and WebKit take for a reload, judged as
+ * the page is replaced. So the entry takes the URL of the page on screen until then,
+ * and a load that never replaces that page (a prompt the user cancels, a download)
+ * leaves the address naming it.
+ *
+ * The new document starts with no state, so the state is handed over (`takeEntryState`).
+ * A GET whatever served the entry before, so it never posts a form again.
+ */
+function loadEntry() {
+    const { href } = location;
+    const { state, length } = history;
+    let shown = (_shownHref || href).split('#')[0];
+    if (shown === href.split('#')[0]) shown += shown.includes('?') ? '&' : '?';
+    try {
+        sessionStorage.setItem(ENTRY_KEY, JSON.stringify({ href, state, length }));
+        history.replaceState(state, '', shown);
+    } catch {
+        // No storage, or Safari's limit on history writes: a reload keeps the state.
+        location.reload();
+        return;
+    }
+    _unloadingToOtherPage = false;
+    location.replace(href);
+}
+
+/**
+ * Reload the page on screen. An entry that may share its document with other pages'
+ * is loaded in one of its own (`loadEntry`): every SPA navigation stamps both of its
+ * ends with an index. Not while the address names another page (a navigation is owed
+ * or pending): its reply still puts that page on screen if this load is cancelled.
+ */
+function reloadEntry() {
+    const shared = typeof history.state?._azIdx === 'number' || _historyIdx !== 0;
+    const settled = _navOwed.size === 0 && _pendingNav === null;
+    if (shared && settled && _shownHref && isSamePage(location, new URL(_shownHref))) {
+        stampUnloadScroll();
+        loadEntry();
+    } else {
+        location.reload();
+    }
+}
+
+/**
+ * Give this page's entry the state `loadEntry` handed over. Whatever is there is
+ * dropped otherwise: the page loaded instead may have run no client to take it.
+ */
+function takeEntryState() {
+    try {
+        const kept = JSON.parse(sessionStorage.getItem(ENTRY_KEY) ?? 'null');
+        sessionStorage.removeItem(ENTRY_KEY);
+        if (
+            kept?.state &&
+            history.state === null &&
+            kept.href === location.href &&
+            kept.length === history.length
+        ) {
+            history.replaceState(kept.state, '');
+        }
+    } catch {
+        /* sessionStorage unavailable, or a history write refused -- no state */
+    }
 }
 
 /** Run `_navLoadNext`, whichever load it is by then, after `delay`. */
@@ -2210,6 +2303,7 @@ export function connect(endpoint, params = {}) {
         );
     }
 
+    takeEntryState();
     // The page on screen is the one loaded.
     _shownPath = location.pathname;
     _shownQs = location.search.slice(1);
@@ -2344,7 +2438,12 @@ export function connect(endpoint, params = {}) {
             // the browser.
             if (!_connected && !navWaits()) {
                 _unloadingToOtherPage = true;
-                location.reload();
+                // Once the traversal is over: during popstate Firefox still writes
+                // history to the entry being left. Unless it went back meanwhile.
+                setTimeout(() => {
+                    if (signal.aborted || isSamePage(location, new URL(_shownHref))) return;
+                    loadEntry();
+                }, 0);
                 return;
             }
             // Replay the same mode the edge was navigated with (tagged `_azNav`),
@@ -2775,32 +2874,6 @@ export function connect(endpoint, params = {}) {
         };
     }
 
-    // Stamp the scroll onto the entry being left, so a full-document return to
-    // it (reload, Back without bfcache) can restore it at connect -- 'manual'
-    // scrollRestoration stops the browser doing it. One write per unload, not
-    // per scroll. Both events: Chromium snapshots a reloading entry's state
-    // before `pagehide` runs, so only a `beforeunload` write survives a reload,
-    // while `pagehide` is the one that fires on every unload (iOS Safari skips
-    // `beforeunload`) and sees the last scroll, but may not always write (see
-    // _leavingState). Neither listener kept a page out of Chromium's bfcache
-    // (checked with its own eligibility report); other engines unverified. A
-    // throw (Safari's history-write rate limit) only loses the restore, so it
-    // is swallowed rather than allowed to abort the `pagehide` teardown.
-    // Only onto the entry of the page on screen: while a navigation's reply is
-    // in flight or pending (an outage), the address bar already names the
-    // destination, and its entry must not keep the old page's scroll for a
-    // reload of it to restore.
-    const stampUnloadScroll = () => {
-        if (_unloadingToOtherPage) return;
-        if (_shownHref && !isSamePage(location, new URL(_shownHref))) return;
-        try {
-            const st = history.state || {};
-            history.replaceState(
-                { ...st, _azScroll: { x: window.scrollX, y: window.scrollY } },
-                '',
-            );
-        } catch {}
-    };
     window.addEventListener(
         'beforeunload',
         () => {
@@ -2954,6 +3027,7 @@ setHost({
     ctlEvent,
     navigate: navigateEffect,
     leavePage,
+    reload: () => reloadPage(reloadEntry),
     newPage: () => {
         _navEpoch++;
     },

@@ -61,8 +61,8 @@ test('a navigate during an outage loads its page once a reconnect attempt fails'
 });
 
 // The same to page#fragment: the load is of the address bar's own URL with its
-// fragment, which `location.replace` would turn into a same-document scroll. The
-// entry this client pushed is reloaded instead, and lands at its fragment.
+// fragment, which `location.replace` alone would turn into a same-document scroll.
+// The entry is loaded as it is instead, and lands at its fragment.
 test('a navigate during an outage to page#fragment loads its page too', async ({
     page,
     request,
@@ -80,11 +80,16 @@ test('a navigate during an outage to page#fragment loads its page too', async ({
         mod.applyEffects([[10, '/about#team', {}]]);
     });
     await load;
-    await expect.poll(() => new URL(page.url()).hash).toBe('#team');
-    // Leave the server up for whatever runs next.
+    // The server is down, so the browser shows its own error page.
     await expect
         .poll(async () => (await request.get('/').catch(() => null))?.status(), {
             timeout: 20000,
         })
         .toBe(200);
+    // Tried again, the entry is the one the navigation pushed: its fragment and state.
+    await page.reload();
+    await expect(page.locator('main h1')).toHaveText('About');
+    await wsReady(page);
+    expect(new URL(page.url()).hash).toBe('#team');
+    expect(await page.evaluate(() => history.state?._azIdx)).toBe(1);
 });

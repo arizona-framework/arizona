@@ -47,6 +47,7 @@
  *   transition?: {types?: string[], kind: 'any'|'replace'}) => void} navigate
  *   a navigate or patch effect, under the view transition running it, if any
  * @property {(url: string, replace?: boolean) => void} leavePage load `url` as a real page
+ * @property {() => void} reload a `reload` command
  * @property {() => void} newPage a new page is on screen (a non-resync `OP_REPLACE`), the
  *   old page's hooks gone and its own not yet mounted: move the epoch
  * @property {(win: Window, signal: AbortSignal) => void} [watchInput] watch a Picture-in-

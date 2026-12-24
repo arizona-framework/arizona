@@ -49,6 +49,10 @@ routes() ->
             bindings => #{title => <<"About">>},
             layouts => Layouts
         }},
+        %% No layout, so no client: a navigate here is answered with a page load.
+        {live, <<"/no-client">>, arizona_about, #{
+            bindings => #{title => <<"No client">>}
+        }},
         {live, <<"/datatable">>, arizona_datatable, #{
             bindings => #{title => <<"DataTable">>},
             layouts => Layouts

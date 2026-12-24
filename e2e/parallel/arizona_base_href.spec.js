@@ -100,9 +100,9 @@ test('a query patch in a fetch response patches the page, not the endpoint', asy
 // A relative navigate under `<base href>` to a view under other layouts: the server
 // answers the frame with the full load of the page the base resolved it to (from
 // `/patch-demo/overview`, `crash-nav-twin` names `/crash-nav-twin` only under the
-// base), which is that navigation's own page, so the entry it pushed reloads,
-// keeping its state.
-test('a relative navigate answered with a load reloads the entry it pushed', async ({ page }) => {
+// base), which is that navigation's own page, so the load is of the entry it pushed,
+// which keeps its state.
+test('a relative navigate answered with a load loads the entry it pushed', async ({ page }) => {
     await page.goto('/patch-demo/overview');
     await wsReady(page);
     await addRelativeNav(page, '/', [10, 'crash-nav-twin']);
@@ -111,8 +111,6 @@ test('a relative navigate answered with a load reloads the entry it pushed', asy
     await loaded;
     await expect(page.locator('section.scroll-section #crash_nav')).toHaveCount(1);
     expect(new URL(page.url()).pathname).toBe('/crash-nav-twin');
-    expect(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type)).toBe(
-        'reload',
-    );
+    await wsReady(page);
     expect(typeof (await page.evaluate(() => history.state?._azIdx))).toBe('number');
 });

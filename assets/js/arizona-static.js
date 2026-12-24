@@ -28,7 +28,7 @@ import {
 } from './arizona-events.js';
 import { destroyAllHooks, mountHooks } from './arizona-hooks.js';
 import { setHost } from './arizona-host.js';
-import { loadPage, warnOnce } from './arizona-util.js';
+import { loadPage, reloadPage, warnOnce } from './arizona-util.js';
 
 export { executeJS } from './arizona-commands.js';
 export { exitPip, requestPip } from './arizona-docs.js';
@@ -58,6 +58,7 @@ setHost({
     keepOrigin: () => (fn) => fn(),
     navigate: (url, opts) => loadPage(url, opts?.replace),
     leavePage: loadPage,
+    reload: () => reloadPage(),
     // No frame puts a page on screen.
     newPage: () => {},
 });
