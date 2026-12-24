@@ -199,11 +199,16 @@ render(Bindings) ->
 
 ### 4. Configure the server
 
-Add `arizona` and the adapter to your app's `applications` list in `.app.src`:
+Add the adapter and `arizona` to your app's `applications` list in `.app.src`, the adapter
+first:
 
 ```erlang
-{applications, [kernel, stdlib, arizona, arizona_roadrunner]}
+{applications, [kernel, stdlib, arizona_roadrunner, arizona]}
 ```
+
+The order matters in a release. Arizona starts its listener as it boots, which starts the server
+when it is not running yet, but only as a `temporary` application: should the server then fail
+for good, the node would stay up with nothing serving instead of going down to be restarted.
 
 Arizona lists no server itself, so an app that renders pages offline only (`arizona_static`)
 never boots one.
