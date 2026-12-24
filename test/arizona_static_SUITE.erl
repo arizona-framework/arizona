@@ -51,6 +51,7 @@
 -export([collection_reports_an_unreadable_dir/1]).
 -export([collection_collects_non_map_opts/1]).
 -export([collection_quotes_the_url_path/1]).
+-export([collection_reads_a_priv_dir/1]).
 
 %% The `{Module, Function}` loader of a collection.
 -export([load_term/1]).
@@ -102,7 +103,8 @@ groups() ->
             collection_refuses_files_naming_one_page,
             collection_reports_an_unreadable_dir,
             collection_collects_non_map_opts,
-            collection_quotes_the_url_path
+            collection_quotes_the_url_path,
+            collection_reads_a_priv_dir
         ]}
     ].
 
@@ -511,7 +513,7 @@ layout_dropping_or_repeating_the_page(Config) when is_list(Config) ->
 %% directory's own page.
 collection_writes_a_page_per_file(Config) when is_list(Config) ->
     Src = collection_src(Config, "per_file", [
-        {"index.term", ~"Home"}, {"docs/index.term", ~"Docs"}, {"docs/forms.term", ~"Forms"}
+        {~"index.term", ~"Home"}, {~"docs/index.term", ~"Docs"}, {~"docs/forms.term", ~"Forms"}
     ]),
     Out = subdir(Config, "per_file_out"),
     {Written, []} = arizona_static:generate(Out, [collection(Src)]),
@@ -531,7 +533,7 @@ collection_writes_a_page_per_file(Config) when is_list(Config) ->
 %% Every page lists the whole collection, itself included, in file path order.
 collection_hands_pages_to_every_page(Config) when is_list(Config) ->
     Src = collection_src(Config, "pages", [
-        {"b.term", ~"B"}, {"a.term", ~"A"}, {"c/d.term", ~"D"}
+        {~"b.term", ~"B"}, {~"a.term", ~"A"}, {~"c/d.term", ~"D"}
     ]),
     {[_, _, _] = Written, []} = arizona_static:generate(subdir(Config, "pages_out"), [
         collection(Src)
@@ -542,7 +544,7 @@ collection_hands_pages_to_every_page(Config) when is_list(Config) ->
 %% The spec's bindings reach every page, a file's own override them, and `path`
 %% and `pages` override both.
 collection_bindings_precedence(Config) when is_list(Config) ->
-    Src = collection_src(Config, "precedence", [{"a.term", ~"FromFile"}]),
+    Src = collection_src(Config, "precedence", [{~"a.term", ~"FromFile"}]),
     Load = fun(File) -> (load_term(File))#{path => ~"loader", pages => loader} end,
     {[Out], []} = arizona_static:generate(
         subdir(Config, "precedence_out"),
@@ -564,13 +566,13 @@ collection_bindings_precedence(Config) when is_list(Config) ->
 %% `match` selects below `dir`, and the page keeps its path below `dir`.
 collection_match_selects_files(Config) when is_list(Config) ->
     Src = collection_src(Config, "match", [
-        {"docs/a.term", ~"A"}, {"docs/a.txt", ~"Text"}, {"blog/b.term", ~"B"}
+        {~"docs/a.term", ~"A"}, {~"docs/a.txt", ~"Text"}, {~"blog/b.term", ~"B"}
     ]),
     Out = subdir(Config, "match_out"),
     {Handler, Collection} = collection(Src),
     ?assertEqual(
         {[filename:join(Out, ~"docs/a/index.html")], []},
-        arizona_static:generate(Out, [{Handler, Collection#{match => "docs/**/*.term"}}])
+        arizona_static:generate(Out, [{Handler, Collection#{match => ~"docs/**/*.term"}}])
     ),
     ?assertEqual(
         {[], []},
@@ -578,19 +580,42 @@ collection_match_selects_files(Config) when is_list(Config) ->
     ).
 
 collection_takes_a_module_function_loader(Config) when is_list(Config) ->
-    Src = collection_src(Config, "mf", [{"a.term", ~"A"}]),
+    Src = collection_src(Config, "mf", [{~"a.term", ~"A"}]),
     {[Out], []} = arizona_static:generate(subdir(Config, "mf_out"), [
         {arizona_static_collection_page, #{
-            dir => unicode:characters_to_binary(Src), load => {?MODULE, load_term}
+            dir => Src, load => {?MODULE, load_term}
         }}
     ]),
     ?assertEqual(~"A", page_title(Out)).
 
+%% `dir` takes an asset route's `{priv_dir, App, Path}`, and `load` a binary path
+%% whatever the spec's own strings are.
+collection_reads_a_priv_dir(Config) when is_list(Config) ->
+    Load = fun(File) when is_binary(File) -> #{title => filename:basename(File)} end,
+    [
+        ?assertMatch(
+            {[Out], []} when is_binary(Out),
+            arizona_static:generate(subdir(Config, "priv_out"), [
+                {arizona_static_collection_page, #{dir => Dir, match => Match, load => Load}}
+            ]),
+            {Dir, Match}
+        )
+     || {Dir, Match} <:- [
+            {{priv_dir, arizona, ~"static/assets/js"}, ~"arizona-static.min.js"},
+            {{priv_dir, arizona, "static/assets/js"}, "arizona-static.min.js"},
+            {filename:join(code:priv_dir(arizona), "static/assets/js"), "arizona-static.min.js"}
+        ]
+    ],
+    ?assertEqual(
+        ~"arizona-static.min.js",
+        page_title(filename:join(subdir(Config, "priv_out"), "arizona-static.min/index.html"))
+    ).
+
 %% A file that does not load is one failed page: the others are written, without it
 %% in their `pages`, and the entry names the page and keeps the exception.
 collection_collects_load_failures(Config) when is_list(Config) ->
-    Src = collection_src(Config, "load_failure", [{"good.term", ~"Good"}]),
-    ok = file:write_file(filename:join(Src, "bad.term"), ~"not a term"),
+    Src = collection_src(Config, "load_failure", [{~"good.term", ~"Good"}]),
+    ok = file:write_file(filename:join(Src, ~"bad.term"), ~"not a term"),
     Opts = #{bindings => #{site => ~"S"}},
     {Handler, Collection} = collection(Src),
     {[Good, Last], [{BadSpec, Failure}]} = arizona_static:generate(
@@ -605,7 +630,7 @@ collection_collects_load_failures(Config) when is_list(Config) ->
 %% Neither file wins: which one would depend on the order they are read in.
 collection_refuses_files_naming_one_page(Config) when is_list(Config) ->
     Src = collection_src(Config, "duplicate", [
-        {"a.term", ~"A"}, {"a/index.term", ~"AIndex"}, {"b.term", ~"B"}
+        {~"a.term", ~"A"}, {~"a/index.term", ~"AIndex"}, {~"b.term", ~"B"}
     ]),
     Out = subdir(Config, "duplicate_out"),
     {[B], Failed} = arizona_static:generate(Out, [collection(Src)]),
@@ -614,12 +639,12 @@ collection_refuses_files_naming_one_page(Config) when is_list(Config) ->
         [
             {
                 {arizona_static_collection_page, ~"a/index.html", #{}},
-                {error, {duplicate_outfile, ["a.term", "a/index.term"]}}
+                {error, {duplicate_outfile, [~"a.term", ~"a/index.term"]}}
             }
         ],
         Failed
     ),
-    ?assertNot(filelib:is_regular(filename:join(Out, "a/index.html"))).
+    ?assertNot(filelib:is_regular(filename:join(Out, ~"a/index.html"))).
 
 %% A mistyped `dir` would otherwise build a site with the pages silently missing.
 collection_reports_an_unreadable_dir(Config) when is_list(Config) ->
@@ -627,10 +652,15 @@ collection_reports_an_unreadable_dir(Config) when is_list(Config) ->
     ?assertEqual(
         {[], [{Spec, {error, enoent}}]},
         arizona_static:generate(subdir(Config, "no_dir_out"), [Spec])
+    ),
+    Unknown = collection({priv_dir, no_such_app, ~"pages"}),
+    ?assertEqual(
+        {[], [{Unknown, {error, bad_name}}]},
+        arizona_static:generate(subdir(Config, "no_dir_out"), [Unknown])
     ).
 
 collection_collects_non_map_opts(Config) when is_list(Config) ->
-    Src = collection_src(Config, "bad_opts", [{"a.term", ~"A"}]),
+    Src = collection_src(Config, "bad_opts", [{~"a.term", ~"A"}]),
     {Handler, Collection} = collection(Src),
     ?assertMatch(
         {[], [{{Handler, ~"a/index.html", not_a_map}, {error, {badmap, not_a_map}, [_ | _]}}]},
@@ -639,7 +669,7 @@ collection_collects_non_map_opts(Config) when is_list(Config) ->
 
 %% The file keeps its name on disk; only the URL is encoded, segment by segment.
 collection_quotes_the_url_path(Config) when is_list(Config) ->
-    Src = collection_src(Config, "quoted", [{"my docs/c# v1.2.term", ~"C"}]),
+    Src = collection_src(Config, "quoted", [{~"my docs/c# v1.2.term", ~"C"}]),
     Out = subdir(Config, "quoted_out"),
     {[File], []} = arizona_static:generate(Out, [collection(Src)]),
     ?assertEqual(filename:join(Out, ~"my docs/c# v1.2/index.html"), File),

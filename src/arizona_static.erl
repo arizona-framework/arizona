@@ -38,17 +38,19 @@ through one handler:
 arizona_static:generate(~"_site", [
     {home_page, ~"index.html"},
     {docs_page, #{
-        dir => "priv/pages",
-        match => "docs/**/*.md",
+        dir => {priv_dir, my_app, ~"pages"},
+        match => ~"docs/**/*.md",
         load => {my_markdown, load}
     }}
 ]).
 ```
 
-- `dir` -- the directory holding the files (required)
-- `match` -- a `filelib:wildcard/2` pattern relative to `dir` (default `"**"`);
+- `dir` -- the directory holding the files (required): a path, or
+  `{priv_dir, App, Path}` for one in an application's `priv`, as in an `asset`
+  route
+- `match` -- a `filelib:wildcard/2` pattern relative to `dir` (default `~"**"`);
   only regular files count
-- `load` -- a `{Module, Function}` or a fun taking a file's path (`dir`
+- `load` -- a `{Module, Function}` or a fun taking a file's path (a binary, `dir`
   included) and returning the page's bindings (required). The file's format is
   the loader's business: `arizona_static` never reads the file
 
@@ -78,7 +80,8 @@ or `load`) still crashes -- that's a caller bug, not a per-page failure.
 A failing page of a collection is reported as `{Handler, Outfile, Opts}`, the
 spec that would have written that page, `Opts` being the collection's own. Files
 naming one page are reported once, as `{error, {duplicate_outfile, Files}}`. A
-`dir` that cannot be read fails the collection itself, reported as it was given.
+`dir` that cannot be read (`{error, enoent}`), or whose `App` is unknown
+(`{error, bad_name}`), fails the collection itself, reported as it was given.
 
 A crash is collected as the whole exception, `{Class, Reason, Stacktrace}` (see
 `t:failure/0`), so one bad page in a 200-page build still says *where* it broke
@@ -185,12 +188,12 @@ previously generated file behind.
 %% Takes a file's path and returns the bindings of the page it becomes.
 -nominal loader() ::
     {module(), atom()}
-    | fun((file:filename_all()) -> arizona_template:bindings()).
+    | fun((File :: binary()) -> arizona_template:bindings()).
 
 %% One page per file of `dir` that `match` selects.
 -nominal collection() :: #{
-    dir := file:filename_all(),
-    match => string(),
+    dir := file:filename_all() | {priv_dir, atom(), file:filename_all()},
+    match => unicode:chardata(),
     load := loader()
 }.
 
@@ -267,28 +270,38 @@ generate_spec(OutDir, DefaultOpts, {Handler, Outfile, Opts} = Spec) ->
 
 %% Every file is loaded before any page renders, since each page is handed all of them.
 generate_collection(OutDir, DefaultOpts, Spec, Handler, Collection, Opts) ->
-    #{dir := Dir, load := Load} = Collection,
-    case file:list_dir(Dir) of
-        {ok, _Names} ->
-            Files = collection_files(Dir, maps:get(match, Collection, "**")),
-            ByOutfile = maps:groups_from_list(fun outfile/1, Files),
-            %% Each group keeps the files' order, so sorting the groups restores it.
-            Loaded = [load_page(Load, Dir, G) || G <- lists:sort(maps:values(ByOutfile))],
-            Pages = [Page || {ok, _Outfile, Page} <- Loaded],
-            [
-                generate_loaded(OutDir, DefaultOpts, Handler, Opts, Result, Pages)
-             || Result <- Loaded
-            ];
+    #{dir := Source, load := Load} = Collection,
+    maybe
+        {ok, Dir} ?= collection_dir(Source),
+        {ok, _Names} ?= file:list_dir(Dir),
+        Files = collection_files(Dir, maps:get(match, Collection, ~"**")),
+        ByOutfile = maps:groups_from_list(fun outfile/1, Files),
+        %% Each group keeps the files' order, so sorting the groups restores it.
+        Loaded = [load_page(Load, Dir, G) || G <- lists:sort(maps:values(ByOutfile))],
+        Pages = [Page || {ok, _Outfile, Page} <- Loaded],
+        [
+            generate_loaded(OutDir, DefaultOpts, Handler, Opts, Result, Pages)
+         || Result <- Loaded
+        ]
+    else
         {error, _Reason} = Error ->
             [{failed, Spec, Error}]
     end.
 
+collection_dir({priv_dir, App, Path}) ->
+    case code:priv_dir(App) of
+        {error, bad_name} = Error -> Error;
+        PrivDir -> {ok, filename:join(PrivDir, Path)}
+    end;
+collection_dir(Dir) ->
+    {ok, Dir}.
+
 %% Paths relative to `Dir`, sorted: a wildcard's own order is per directory level.
 collection_files(Dir, Match) ->
+    Names = filelib:wildcard(unicode:characters_to_list(Match), unicode:characters_to_list(Dir)),
     lists:sort([
-        File
-     || File <- filelib:wildcard(Match, unicode:characters_to_list(Dir)),
-        filelib:is_regular(filename:join(Dir, File))
+        unicode:characters_to_binary(Name)
+     || Name <- Names, filelib:is_regular(filename:join(Dir, Name))
     ]).
 
 load_page(Load, Dir, [File]) ->
@@ -319,19 +332,15 @@ generate_loaded(_OutDir, _DefaultOpts, Handler, Opts, {failed, Outfile, Failure}
 page_segments(File) ->
     Segments = filename:split(filename:rootname(File)),
     case lists:last(Segments) of
-        "index" -> lists:droplast(Segments);
+        ~"index" -> lists:droplast(Segments);
         _Name -> Segments
     end.
 
 outfile(File) ->
-    unicode:characters_to_binary(filename:join(page_segments(File) ++ ["index.html"])).
+    filename:join(page_segments(File) ++ [~"index.html"]).
 
 url_path(File) ->
-    Quoted = [
-        [uri_string:quote(unicode:characters_to_binary(Segment)), $/]
-     || Segment <- page_segments(File)
-    ],
-    iolist_to_binary([$/, Quoted]).
+    iolist_to_binary([$/, [[uri_string:quote(Segment), $/] || Segment <- page_segments(File)]]).
 
 %% A raised failure is collected WHOLE -- class, reason, and stacktrace -- so one
 %% bad page in a large batch still says what failed and where (including the
