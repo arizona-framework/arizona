@@ -598,7 +598,7 @@ check_transform({http_transform, Unknown}) ->
 %% The same rules every adapter applies, so a policy one adapter would refuse at
 %% startup is refused here, at route compilation, on all of them: a bad value fails
 %% loudly once rather than quietly on each request.
-check_cors(#{origins := Origins} = Config) when is_map(Config) ->
+check_cors(#{origins := Origins} = Config) ->
     ok = check_cors_opt(origins, Origins, fun cors_origins/1),
     ok = check_cors_opt(methods, maps:get(methods, Config, []), fun is_binaries/1),
     ok = check_cors_opt(headers, maps:get(headers, Config, []), fun cors_headers/1),

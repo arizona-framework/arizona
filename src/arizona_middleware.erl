@@ -434,8 +434,9 @@ script only when listed in `expose` (default `[]`), sent as
 `expose => [~"x-total-count"]` lets a cross-origin `fetch` read a header the action
 set.
 
-A header among these that the response already carries (an action set its own
-`Access-Control-Expose-Headers`) is the action's: only the ones it lacks are added.
+A header among these that the response already carries under its lowercase name
+(an action set its own `access-control-expose-headers`) is the action's: only the
+ones it lacks are added.
 The policy is checked when the routes compile, on every adapter: `origins` (`any`,
 a list of binaries, or a 1-arity fun), `methods` and `expose` (lists of binaries),
 `headers` (a list of binaries or `reflect`), `credentials` (a boolean) and `max_age`

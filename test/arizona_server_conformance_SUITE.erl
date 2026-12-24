@@ -76,6 +76,7 @@ internal state.
 -export([cors_plain_options_is_204_with_allow/1]).
 -export([cors_405_lists_options/1]).
 -export([cors_response_exposes_its_listed_headers/1]).
+-export([cors_keeps_an_action_expose_header/1]).
 %% Halts
 -export([halt_redirect_carries_location_and_cookie/1]).
 -export([bare_halt_is_403/1]).
@@ -248,7 +249,8 @@ groups() ->
                 cors_preflight_is_204_with_allow_origin,
                 cors_plain_options_is_204_with_allow,
                 cors_405_lists_options,
-                cors_response_exposes_its_listed_headers
+                cors_response_exposes_its_listed_headers,
+                cors_keeps_an_action_expose_header
             ]},
             {halts, [], [
                 halt_redirect_carries_location_and_cookie,
@@ -456,6 +458,13 @@ main_routes(AssetDir) ->
         {post, ~"/csrf", arizona_users_controller, #{action => create}},
         {post, ~"/csrf_open", arizona_users_controller, #{action => create, check_origin => false}},
         %% CORS
+        {post, ~"/cors_own", arizona_transform_probe_controller, #{
+            action => own_expose,
+            check_origin => false,
+            middlewares => [
+                arizona_middleware:cors(#{origins => [?TRUSTED], expose => [~"x-probe"]})
+            ]
+        }},
         {post, ~"/cors_api", arizona_transform_probe_controller, #{
             check_origin => false,
             middlewares => [
@@ -1185,6 +1194,14 @@ cors_405_lists_options(Config) ->
 %% `expose` lists the response headers a cross-origin script may read, on the
 %% actual response to an allowed origin only: not to another origin, and not on
 %% the preflight.
+%% An `access-control-expose-headers` the action set is the action's: the transform
+%% does not send its own beside it.
+cors_keeps_an_action_expose_header(Config) ->
+    {200, Headers, ~"own"} = req(Config, ~"POST", ~"/cors_own", [{~"origin", ?TRUSTED}]),
+    ?assertEqual(
+        [~"x-mine"], arizona_wire_client:headers(~"access-control-expose-headers", Headers)
+    ).
+
 cors_response_exposes_its_listed_headers(Config) ->
     Exposed = fun(Headers) -> header(~"access-control-expose-headers", Headers) end,
     {_, Allowed, _} = req(Config, ~"POST", ~"/cors_api", [{~"origin", ?TRUSTED}]),
