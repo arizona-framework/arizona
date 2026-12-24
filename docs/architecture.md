@@ -1692,7 +1692,7 @@ Simplified gen_server wrapper:
 - `start_link/5` -- as `/4` plus the connection context the transport knows,
   `#{capabilities => map(), reconnect => boolean(), push_barrier => boolean(), on_event =>
   on_event()}` -- the first two are what `capability/1`, `capabilities/0`, and `reconnected/0` read,
-  the last the route's [event hooks](#event-hooks----on_event). `/5` is the **browser
+  the last the route's [event hooks](#event-hooks). `/5` is the **browser
   WebSocket** path (`arizona_socket:init/4` is its only caller in `src/`, always with
   `push_barrier => true`); `/4` is the **terminal** transport (`arizona_terminal_session`). SSR
   starts no live process at all, so it calls neither
@@ -1705,7 +1705,7 @@ Simplified gen_server wrapper:
   the first render that ships it
 - `handle_event/4` -- unified event dispatch: `handle_event(Pid, ViewId, Event, Payload)`. Checks
   views map -- if `ViewId` is a known child, dispatches to the child handler; if it is the root's
-  id, to the root handler. The route's [event hooks](#event-hooks----on_event) run between the two,
+  id, to the root handler. The route's [event hooks](#event-hooks) run between the two,
   and a halt answers `{ok, [], Effects}` with no handler run. Returns `{ok, Ops, Effects}`. An id
   that is **neither** is dropped
   (`{ok, [], []}`) rather than falling through to the root, so a crafted frame cannot address the
@@ -1752,7 +1752,7 @@ new handler omits from its mount return
   the process stops with `{shutdown, disconnect}` and the socket closes 1000. Effects that cannot be
   encoded raise in the caller. Before the first mount (a deferred reconnect resync) the effects ship
   too, to the page the client still shows, and no page is rendered. See
-  [Ending live pages](#ending-live-pages----arizona_livedisconnect2)
+  [Ending live pages](#ending-live-pages)
 - `apply_on_mount/2` -- folds the `on_mount` hook chain: `apply_on_mount(OnMount, Bindings)`.
   Each hook is `fun((Bindings) -> Bindings)` or `{Module, Function}`
 
@@ -1880,7 +1880,7 @@ matters because the JS worker treats **any non-1000 code as reconnectable**:
 | ----------- | ---------- | ---------------- |
 | `{shutdown, drain}` | `?CLOSE_GOING_AWAY` (1001) | **Reconnects** -- the deliberate drain path (RFC 6455 §7.4 "going away"); the main thread preserves form state |
 | `normal` | 1000 | No reconnect |
-| `{shutdown, disconnect}` | 1000 | No reconnect -- `arizona_live:disconnect/2`, its effects shipped first (see [Ending live pages](#ending-live-pages----arizona_livedisconnect2)). An `unmount/1` that raises on the way out makes it a crash (4500) |
+| `{shutdown, disconnect}` | 1000 | No reconnect -- `arizona_live:disconnect/2`, its effects shipped first (see [Ending live pages](#ending-live-pages)). An `unmount/1` that raises on the way out makes it a crash (4500) |
 | `shutdown` / `{shutdown, _}` (any other reason) | 1000 | No reconnect -- opt into the reconnect path by exiting `{shutdown, drain}` explicitly |
 | anything else, after the view mounted (a crash; the web client also closes with it itself, on a frame it could not read) | `?CLOSE_CRASH` (4500) | **Reconnects** with no page load: the worker's backoff reconnect remounts the page on screen in place, and the main thread restores typed form fields. A navigation the server could not complete was answered with the load of its page before the close; one still owed a reply is not one it failed, and goes out again once the page on screen is live, except that one a person issued loads its page when the client closed on a frame it could not read (see "Reconnecting to the page on screen"). A crash within 10 s of the view's last mount (the main thread tells the worker: a first connect's frame, a reconnect's resync, a navigate's `OP_REPLACE`) does not reset the backoff, so a view that crashes right after every remount keeps backing off; the native clients apply the same rule from their `OP_REPLACE`. Crash remount is deliberately not attempted server-side |
 | a failure to mount the page on screen (its connect or a reconnect's resync) | `?CLOSE_MOUNT_FAILED` (4501) | **Reconnects**, and reloads the page after a random 5-10 s delay (the page may be stale, e.g. after a deploy); a mount that succeeds first cancels the reload. Consecutive reloads of one path are counted per tab, in one `sessionStorage` key holding `{path, count}` (a reload of another path starts over), so a failing path, which may carry a secret, never outlives the tab; only a successful mount removes it (`pagehide` and `disconnect()` just cancel the pending reload); from the 10th on the delay is 30 s, logged once per page load, and retrying never stops. Form fields saved on the close are lost by the reload, unless a reconnect mounts first and restores them. Never resets the backoff. A navigation never closes 4501 |
@@ -2106,7 +2106,7 @@ navigate frame.
 runs `roadrunner_router:match/3` against the compiled dispatch stored by
 `arizona_roadrunner_router`.
 
-## Ending live pages -- `arizona_live:disconnect/2`
+## Ending live pages
 
 A route's middlewares run at connect, navigate and patch. A page that is already open keeps taking
 events and pushes after its user is banned or signs out, until it reconnects.
@@ -2237,12 +2237,12 @@ handle_event(~"logged_out", _Payload, #{login := Login} = Bindings) ->
 ```
 
 The timer must outlast a slow response; when the event came first it finds no page left. A page
-whose [event hook](#event-hooks----on_event) checks the login must list `logged_out` as safe: the
+whose [event hook](#event-hooks) checks the login must list `logged_out` as safe: the
 login is already revoked when it arrives, and the event is what ends its pages. A plain form POST
 has no effects to raise the event with, so there only the timer ends the pages. End the pages of the
 login (`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
 
-## Event hooks -- `on_event`
+## Event hooks
 
 Middlewares run at connect, navigate and patch, never on an ordinary event. A live route's
 `on_event` option is a list of hooks `arizona_live` runs before every event of the page, the root's
@@ -2360,7 +2360,7 @@ gets a new id (`clear_session/1` then `put_session/3`), the page holds the old o
   holds an id that was never stored.
 
 The hook refuses the next event; the page stays open until there is one. To close a user's pages at
-once, on a ban or a logout, see [Ending live pages](#ending-live-pages----arizona_livedisconnect2),
+once, on a ban or a logout, see [Ending live pages](#ending-live-pages),
 which also says why a ban needs the app's own record of valid logins rather than the session's entry.
 
 **Choosing the effects of a halt:**
@@ -2611,8 +2611,8 @@ Only `live` and controller routes run steps; the listener refuses to start with 
 route (`steps_not_run`). Serve files that need a check from a controller, gate the live routes
 rather than the `ws` route they connect through, and give an `mcp` route its `auth` option (see
 [mcp.md](mcp.md)). A page already open when access is taken away is a separate case: see
-[Ending live pages](#ending-live-pages----arizona_livedisconnect2) and
-[Event hooks](#event-hooks----on_event).
+[Ending live pages](#ending-live-pages) and
+[Event hooks](#event-hooks).
 
 ## API -- `arizona_http.erl`
 
