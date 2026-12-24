@@ -529,7 +529,8 @@ carries text as a bare string and HTML as an object, so the client knows which t
 A scalar `?get` value is a bare binary; the JS client renders it with a **text node**,
 so a `<` is literal text (never parsed -- can't inject, matches SSR). An HTML fragment
 (a nested-template / plain-list-`?each` zip-map, whose inner values `zip_or_fp` already
-escaped) is a map; the client `innerHTML`s it. The escape opt-out `?raw` is the one
+escaped) is a map; the client `innerHTML`s it. A template built by hand (a loader's), with no
+fingerprint, is sent joined and tagged `#{~"raw" => Html}`. The escape opt-out `?raw` is the one
 scalar that must `innerHTML`, so `make_op/3` tags it `#{~"raw" => Html}` (a map, not a
 bare string) -- the only thing distinguishing trusted markup from a `?get` value that
 merely contains `<`. The worker sets `op[3] = true` for the HTML cases. Attribute values
