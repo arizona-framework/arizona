@@ -350,6 +350,8 @@
     helper_param_in_map_key_and_bin_size/1,
     helper_param_in_fun_guard/1,
     helper_param_in_maybe_and_match/1,
+    helper_param_in_named_fun/1,
+    named_fun_name_is_renamed_with_its_calls/1,
     helper_param_in_generator_key/1,
     helper_param_shadowed_by_fun_param/1,
     helper_param_in_each_guard_error/1,
@@ -1152,6 +1154,8 @@ groups() ->
             helper_param_in_map_key_and_bin_size,
             helper_param_in_fun_guard,
             helper_param_in_maybe_and_match,
+            helper_param_in_named_fun,
+            named_fun_name_is_renamed_with_its_calls,
             helper_param_in_generator_key,
             helper_param_shadowed_by_fun_param,
             helper_param_in_each_guard_error,
@@ -12035,6 +12039,46 @@ helper_param_in_each_guard_error(Config) when is_list(Config) ->
     ),
     Message = arizona_parse_transform:format_error({helper_param_in_each_guard, row, 2}),
     ?assertNotEqual(nomatch, string:find(Message, "row/2")).
+
+%% A named fun in a helper's body: a guard tests the parameter's value, and the fun calls
+%% itself.
+helper_param_in_named_fun(Config) when is_list(Config) ->
+    Mod = compile_module(
+        "-module(pt_helper_param_named_fun). "
+        "-export([render/1]). "
+        "chk(Want, Have) -> {span, [], ["
+        "    (fun F([]) -> <<\"miss\">>; F([H | _]) when H =:= Want -> <<\"match\">>; "
+        "         F([_ | T]) -> F(T) end)(Have)]}. "
+        %% The fun's own name shadows the parameter in its clauses.
+        "own(Loop, N) -> {em, [], [Loop, "
+        "    (fun Loop(0) -> <<\"!done\">>; Loop(I) -> Loop(I - 1) end)(N)]}. "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], ["
+        "        chk(arizona_template:get(want, Bindings), arizona_template:get(have, Bindings)), "
+        "        own(arizona_template:get(name, Bindings), 3)]}). "
+    ),
+    B0 = #{want => 2, have => [1, 2], name => ~"loop"},
+    SSR = helper_param_ssr(Mod, B0),
+    ?assertMatch({_, _}, binary:match(SSR, ~"loop"), SSR),
+    ?assertMatch({_, _}, binary:match(SSR, ~"!done"), SSR),
+    assert_helper_param_tracks(Mod, B0, #{want => 3}, ~"match", ~"miss").
+
+%% A named fun the helper wrote does not capture a caller's variable of the same name
+%% spliced into its body, nor does a hoisted one used in two slots clash with itself.
+named_fun_name_is_renamed_with_its_calls(Config) when is_list(Config) ->
+    Mod = compile_module(
+        "-module(pt_named_fun_rename). "
+        "-export([render/1]). "
+        "deep(X) -> {span, [], [(fun F(0) -> X; F(N) -> F(N - 1) end)(2)]}. "
+        "render(Bindings) -> "
+        "    F = arizona_template:get(f, Bindings), "
+        "    Up = (fun G(0) -> [<<\"up \">>, arizona_template:get(f, Bindings)]; "
+        "              G(N) -> G(N - 1) end)(2), "
+        "    arizona_template:target(arizona_html, {'div', [], ["
+        "        deep(F), {p, [], [Up]}, {b, [], [Up]}]}). "
+    ),
+    assert_helper_param_tracks(Mod, #{f => ~"one"}, #{f => ~"two"}, ~"-->one<", ~"two"),
+    assert_helper_param_tracks(Mod, #{f => ~"one"}, #{f => ~"two"}, ~"up one", ~"up two").
 
 helper_param_ssr(Mod, Bindings) ->
     iolist_to_binary(arizona_render:render_to_iolist(Mod:render(Bindings))).
