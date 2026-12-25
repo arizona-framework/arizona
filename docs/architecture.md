@@ -4127,8 +4127,9 @@ startup. `arizona_config` centralizes both the read and the resolution:
 
 Reference forms:
 
-- `{env, "VAR"}` -- **required**. Returns `$VAR` (UTF-8 text; write a random secret as Base64 or hex) as a binary; raises `env_not_set` (with a
-  `format_error/2` message) when unset. For a secret with no sensible default.
+- `{env, "VAR"}` -- **required**. Returns `$VAR` as a binary; raises `env_not_set` (with a
+  `format_error/2` message) when unset. For a secret with no sensible default. The value must be
+  UTF-8 text, so write a random secret as Base64 or hex.
 - `{env, "VAR", Default}` -- **optional**. Coerces `$VAR` to the type of `Default`, or returns
   `Default` when unset.
 
