@@ -40,7 +40,7 @@ binary):
 | boolean        | `"true"`/`"false"` (case-insensitive) |
 | binary         | the variable's UTF-8 |
 | atom (non-boolean) | `list_to_existing_atom/1` |
-| list (`[]` or of binaries) | comma-split, each element trimmed of ASCII whitespace, a binary of its UTF-8 |
+| list (`[]` or of binaries) | comma-split, each element ASCII-trimmed, a binary of its UTF-8 |
 | string (char list, e.g. a cert path) | the raw string, unchanged |
 | (required, no default) | the variable's UTF-8, as a binary |
 
