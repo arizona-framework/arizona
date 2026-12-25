@@ -12117,7 +12117,7 @@ helper_param_in_zip_and_map_generators(Config) when is_list(Config) ->
     assert_helper_param_tracks(Mod, B0, #{want => b}, ~"A1-map ", ~"B1-map ").
 
 %% More than the renders of one assertion take (the SSR, the live render and the diff), so
-%% an extra one fails an assertion rather than waiting forever.
+%% a `receive` with no `after` never waits forever.
 send_pt_messages(Tag, Value) ->
     lists:foreach(fun(_) -> self() ! {Tag, Value} end, lists:seq(1, 10)).
 
