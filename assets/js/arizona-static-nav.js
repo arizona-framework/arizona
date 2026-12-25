@@ -14,7 +14,7 @@ import { embeddedAttrs, embedOf, noteAzAttrs, whenParsed } from './arizona-event
 import { destroyHooks, mountHooks } from './arizona-hooks.js';
 import { host } from './arizona-host.js';
 import { parseTransitionAttr, runTransition } from './arizona-transitions.js';
-import { isFragmentOfPage, loadPage, pageUrl } from './arizona-util.js';
+import { isFragmentOfPage, loadPage, pageUrl, scrollAtOnce } from './arizona-util.js';
 
 /** The head elements that go with the page: a swap puts the new page's in. */
 const PAGE_HEAD =
@@ -272,6 +272,9 @@ function onNavigate(e) {
     );
     _signal = e.signal;
     _outlived = false;
+    // Firefox starts for the scroll of a Back now, before its page is here: a slide would
+    // still be on its way there when it is.
+    if (traverse) scrollAtOnce(() => {});
     e.intercept({
         // A write has no scroll position of its own, where Back has one to restore.
         scroll: coming.noscroll || written ? 'manual' : 'after-transition',
@@ -290,7 +293,7 @@ function onNavigate(e) {
             const put = () => {
                 if (over()) return;
                 swap(doc, coming.id);
-                if (!coming.noscroll) coming.event.scroll();
+                if (!coming.noscroll) scrollAtOnce(() => coming.event.scroll());
             };
             const { transition } = coming;
             if (!transition) put();

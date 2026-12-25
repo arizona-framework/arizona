@@ -7237,6 +7237,90 @@ describe('navigation scroll', () => {
         expect(history.state?._azNav).toBe('patch');
     });
 
+    describe('under a smooth scroll-behavior', () => {
+        const html = document.documentElement;
+        /** What each scroll went by. @type {string[]} */
+        let by;
+        beforeEach(() => {
+            by = [];
+            const note = () => {
+                by.push(html.style.getPropertyValue('scroll-behavior'));
+            };
+            scrollSpy.mockImplementation(note);
+            Element.prototype.scrollIntoView = vi.fn(note);
+            html.setAttribute('style', 'scroll-behavior: smooth');
+        });
+        afterEach(() => {
+            html.removeAttribute('style');
+        });
+        async function connected() {
+            vi.resetModules();
+            const mod = await import('./arizona.js');
+            setupView('page', '<span az="0">x</span>');
+            mock = setupMockWorker(mod);
+            mock.simulateOpen();
+        }
+        const replace = () =>
+            mock.simulateMessage(
+                [[OP.REPLACE, 'page', '<div id="page" az-view><i id="s">y</i></div>']],
+                null,
+                false,
+                mock.lastRef(),
+            );
+        const frame = () => new Promise((done) => requestAnimationFrame(done));
+
+        it('a page that came is scrolled at once', async () => {
+            await connected();
+            clickLink('/next');
+            replace();
+            clickLink('/other#s');
+            replace();
+            expect(by).toEqual(['auto', 'auto']);
+            // Put back once for the two.
+            await frame();
+            await frame();
+            await frame();
+            expect(html.style.getPropertyValue('scroll-behavior')).toBe('smooth');
+        });
+
+        // Its own scroll may still be on when the wait of the one before it ends.
+        it('a page that came right after another is too', async () => {
+            await connected();
+            clickLink('/next');
+            replace();
+            await frame();
+            clickLink('/other');
+            replace();
+            await frame();
+            await new Promise((done) => setTimeout(done));
+            expect(html.style.getPropertyValue('scroll-behavior')).toBe('auto');
+            await frame();
+            await frame();
+            expect(html.style.getPropertyValue('scroll-behavior')).toBe('smooth');
+        });
+
+        it('a page loaded again is put back at once', async () => {
+            history.replaceState({ _azScroll: { x: 0, y: 320 } }, '', '/start');
+            await connected();
+            await frame();
+            history.replaceState(null, '', '/start#s');
+            mock.restore();
+            await connected();
+            await frame();
+            expect(scrollSpy).toHaveBeenCalledWith(0, 320);
+            expect(by.length).toBeGreaterThan(1);
+            expect(new Set(by)).toEqual(new Set(['auto']));
+        });
+
+        it('a page that stays follows the stylesheet', async () => {
+            await connected();
+            clickPatchLink('/next');
+            mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, mock.lastRef());
+            clickLink('#');
+            expect(by).toEqual(['smooth', 'smooth']);
+        });
+    });
+
     it('patch scrolls to top after a non-empty diff batch (no OP_REPLACE)', async () => {
         vi.resetModules();
         const mod = await import('./arizona.js');
