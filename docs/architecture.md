@@ -4003,6 +4003,9 @@ markers, so an `OP_REMOVE` or `OP_ITEM_PATCH` for one stream never lands on the 
 Patch targets on the wire are `"viewId:relativeTarget"`. Root view `<<"page">>`: `"page:0"`,
 `"page:1"`. Child view `<<"counter">>`: `"counter:0"`, `"counter:1"`. Bare targets (no `:`) resolve
 to the view root via `document.getElementById(target)` -- used by `OP_REPLACE` during navigate.
+An az names a place in a view's markup, so a view holding another with the same markup (a comment
+tree) holds its az values twice: the client looks one up in the view named, never in a view nested
+in it, which it knows by its `az-view`.
 
 `arizona_live` emits ops with **relative** targets, nesting a child view's ops as
 `[ChildViewId, ChildOps]`. `arizona_socket` applies the view id in two steps, both at

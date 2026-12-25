@@ -13536,3 +13536,86 @@ describe('isCommandList', () => {
         for (const op of ops) expect(commands.COMMAND_ARITY.has(op)).toBe(true);
     });
 });
+
+// A view rendered inside another with the same markup (a comment tree) holds the same az
+// values: the outer view's ops must not land in the inner one, wherever that comes first.
+describe('ops of a view holding a view with the same markup', () => {
+    const inner =
+        '<div id="kid" az-view az="K-0"><i az="K-1"><!--az:K-1-->kid<!--/az--></i>' +
+        '<!--az:K-0:1-->kid tail<!--/az--></div>';
+    const kidText = () => document.getElementById('kid')?.textContent;
+    beforeEach(() => {
+        document.body.innerHTML =
+            `<div id="page" az-view az="K-0"><section>${inner}</section>` +
+            '<i az="K-1"><!--az:K-1-->page<!--/az--></i>' +
+            '<!--az:K-0:1-->page tail<!--/az--></div>';
+    });
+
+    it('patches its own element, not the nested one before it', () => {
+        applyOps([
+            [OP.TEXT, 'page:K-1', 'new'],
+            [OP.SET_ATTR, 'page:K-1', 'title', 't'],
+        ]);
+        const own = document.querySelector('#page > i');
+        expect([own?.textContent, own?.getAttribute('title')]).toEqual(['new', 't']);
+        expect(kidText()).toBe('kidkid tail');
+    });
+
+    it('patches its own marker-only slot, not the nested one before it', () => {
+        applyOps([[OP.TEXT, 'page:K-0:1', 'new tail']]);
+        expect(document.getElementById('page')?.textContent).toBe('kidkid tailpagenew tail');
+    });
+
+    it('still patches the nested view by its own id', () => {
+        applyOps([
+            [OP.TEXT, 'kid:K-1', 'new'],
+            [OP.TEXT, 'kid:K-0:1', ' end'],
+        ]);
+        expect(kidText()).toBe('new end');
+        expect(document.querySelector('#page > i')?.textContent).toBe('page');
+    });
+
+    it("patches an item's own slot, not one of a view in the item", () => {
+        document.body.innerHTML =
+            '<div id="page" az-view az="P-0"><ul az="P-1"><!--az:P-1-->' +
+            `<li az-key="a">${inner}<b az="K-1"><!--az:K-1-->item<!--/az--></b></li>` +
+            '<!--/az--></ul></div>';
+        applyOps([[OP.ITEM_PATCH, 'page:P-1', 'a', [[OP.TEXT, 'K-1', 'new']]]]);
+        expect(document.querySelector('li > b')?.textContent).toBe('new');
+        expect(kidText()).toBe('kidkid tail');
+    });
+
+    // No marker names these, so only the element lookup can find the right one.
+    it('patches its own void element, not the nested one before it', () => {
+        document.body.innerHTML =
+            '<div id="page" az-view az="K-0"><div id="kid" az-view az="K-0">' +
+            '<img az="K-1" alt="kid"></div><img az="K-1" alt="page"></div>';
+        applyOps([[OP.SET_ATTR, 'page:K-1', 'alt', 'new']]);
+        const alts = [...document.querySelectorAll('img')].map((e) => e.getAttribute('alt'));
+        expect(alts).toEqual(['kid', 'new']);
+    });
+
+    it('patches and removes in an item past a view the item holds', () => {
+        const kid = '<div id="kid" az-view az="K-0"><b az="K-1">kid</b><i az="K-2">kid</i></div>';
+        document.body.innerHTML =
+            '<div id="page" az-view az="P-0"><ul az="P-1"><!--az:P-1-->' +
+            `<li az-key="a">${kid}<b az="K-1">one <!--az:K-1:1-->item<!--/az--></b>` +
+            '<i az="K-2">item</i></li><!--/az--></ul></div>';
+        const inner = [
+            [OP.TEXT, 'K-1:1', 'new'],
+            [OP.REMOVE_NODE, 'K-2'],
+        ];
+        applyOps([[OP.ITEM_PATCH, 'page:P-1', 'a', inner]]);
+        expect(document.querySelector('li > b')?.textContent).toBe('one new');
+        expect(document.querySelector('li > i')).toBeNull();
+        expect(kidText()).toBe('kidkid');
+    });
+
+    it('drops an op whose az only the nested view holds', () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        document.querySelector('#page > i')?.remove();
+        applyOps([[OP.TEXT, 'page:K-1', 'new']]);
+        expect(kidText()).toBe('kidkid tail');
+        expect(warn).toHaveBeenCalled();
+    });
+});

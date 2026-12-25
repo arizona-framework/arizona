@@ -606,6 +606,33 @@ function azOf(target) {
 }
 
 /**
+ * Whether `el`, under `root`, is `root`'s own and not a view's nested in it. An az names
+ * a place in the markup, so a view rendered inside another with the same markup (a
+ * comment tree) holds the same ones. A view is known by its `az-view`, which one whose
+ * root is written in a helper does not carry.
+ * @param {Element} root
+ * @param {Element|null} el
+ * @returns {boolean}
+ */
+function ownedBy(root, el) {
+    return el?.closest('[az-view]') === root.closest('[az-view]');
+}
+
+/**
+ * The first element under `root`, views nested in it left out, carrying `az`.
+ * @param {Element} root
+ * @param {string} az
+ * @returns {Element|null}
+ */
+function byAz(root, az) {
+    const selector = `[az="${az}"]`;
+    const el = root.querySelector(selector);
+    if (!el || ownedBy(root, el)) return el;
+    for (const e of root.querySelectorAll(selector)) if (ownedBy(root, e)) return e;
+    return null;
+}
+
+/**
  * Resolve a patch target to a DOM element. Bare targets (no colon) resolve to
  * the view root element itself -- used by OP_REPLACE for navigation. Scoped
  * targets ("viewId:az") find the view root, then the element within it.
@@ -644,11 +671,11 @@ function resolveOpTarget(target) {
     const view = findViewRoot(viewId);
     if (!view) return null;
     if (view.getAttribute('az') === az) return { el: view, marker: false };
-    const el = view.querySelector(`[az="${az}"]`);
+    const el = byAz(view, az);
     if (el) return { el, marker: false };
     const j = az.indexOf(':');
     if (j !== -1) {
-        const base = view.querySelector(`[az="${az.substring(0, j)}"]`);
+        const base = byAz(view, az.substring(0, j));
         if (base) return { el: base, marker: false };
     }
     const parent = findMarkerDeep(view, az)?.parentElement;
@@ -667,7 +694,8 @@ export function resolveEl(target) {
 }
 
 /**
- * Find the `<!--az:X-->` opening marker anywhere in `root`'s subtree. The
+ * Find the `<!--az:X-->` opening marker in `root`'s subtree, views nested in it left
+ * out (`ownedBy`). The
  * fallback arm of `resolveEl` -- element lookups run first, so this walk only
  * happens for a slot no element anchors, and `applyOps`' per-batch `els` memo
  * keeps it to once per target per batch. Same view-wide scope as the
@@ -680,7 +708,8 @@ function findMarkerDeep(root, az) {
     const data = `az:${az}`;
     const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (/** @type {Comment} */ (node).data === data) return /** @type {Comment} */ (node);
+        const marker = /** @type {Comment} */ (node);
+        if (marker.data === data && ownedBy(root, marker.parentElement)) return marker;
     }
     return null;
 }
@@ -983,13 +1012,13 @@ function applyItemPatch(container, key, innerOps, streams = null, az) {
  */
 function resolveInnerEl(parent, az) {
     if (parent.getAttribute('az') === az) return { el: parent, marker: false };
-    const el = parent.querySelector(`[az="${az}"]`);
+    const el = byAz(parent, az);
     if (el) return { el, marker: false };
     const j = az.indexOf(':');
     if (j !== -1) {
         const baseAz = az.substring(0, j);
         if (parent.getAttribute('az') === baseAz) return { el: parent, marker: false };
-        const base = parent.querySelector(`[az="${baseAz}"]`);
+        const base = byAz(parent, baseAz);
         if (base) return { el: base, marker: false };
     }
     const markerParent = findMarkerDeep(parent, az)?.parentElement;
@@ -1044,7 +1073,7 @@ function applyItemOps(item, innerOps, streams = null) {
             }
             const az = op[1];
             if (op[0] === OP.REMOVE_NODE) {
-                const innerEl = item.querySelector(`[az="${az}"]`);
+                const innerEl = byAz(item, az);
                 if (innerEl) removeEl(innerEl);
                 continue;
             }
