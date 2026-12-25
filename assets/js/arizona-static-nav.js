@@ -119,8 +119,10 @@ let _atOnce = 0;
 function scrollAtOnce(scroll) {
     const name = 'scroll-behavior';
     const { style } = document.documentElement;
-    if (_atOnce++ === 0)
-        _ownBehavior = [style.getPropertyValue(name), style.getPropertyPriority(name)];
+    const current = () => [style.getPropertyValue(name), style.getPropertyPriority(name)];
+    /** Whether what is set is ours: app code may set its own over it at any time. */
+    const isOurs = () => current().join() === 'auto,important';
+    if (_atOnce++ === 0 || !isOurs()) _ownBehavior = current();
     style.setProperty(name, 'auto', 'important');
     // The browser goes by the style it last laid the page out with.
     document.documentElement.getBoundingClientRect();
@@ -128,10 +130,8 @@ function scrollAtOnce(scroll) {
     // Put back once the next frame is drawn: Chromium restores the scroll of a Back in it.
     requestAnimationFrame(() =>
         requestAnimationFrame(() => {
-            if (--_atOnce > 0) return;
-            // Unless app code set its own meanwhile.
-            const now = style.getPropertyValue(name) + style.getPropertyPriority(name);
-            if (now === 'autoimportant') style.setProperty(name, _ownBehavior[0], _ownBehavior[1]);
+            if (--_atOnce === 0 && isOurs())
+                style.setProperty(name, _ownBehavior[0], _ownBehavior[1]);
         }),
     );
 }

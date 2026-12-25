@@ -148,6 +148,9 @@ beforeEach(async () => {
     });
     tab = new Map([['a', nav.currentEntry]]);
     vi.stubGlobal('navigation', nav);
+    // None of one test runs in the next.
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    document.documentElement.removeAttribute('style');
     loads = { replace: vi.fn(), assign: vi.fn(), reload: vi.fn() };
     const real = window.location;
     vi.stubGlobal('location', {
@@ -686,6 +689,31 @@ describe('the scroll of a page that came, under a smooth scroll-behavior', () =>
         expect(e.scroll).not.toHaveBeenCalled();
         expect(behavior()).toBe('auto important');
         await e.done;
+    });
+
+    it('leaves what app code sets between the start of a Back and its page', async () => {
+        await go('/b/', { sourceElement: link() });
+        frames(2);
+        const answered = pages.getMockImplementation();
+        pages.mockImplementation(async (/** @type {any} */ ...args) => {
+            await Promise.resolve();
+            style.removeProperty('scroll-behavior');
+            return answered(...args);
+        });
+        await go('/a/', BACK);
+        expect(by).toEqual(['auto important', 'auto important']);
+        frames(2);
+        expect(behavior()).toBe('');
+    });
+
+    // It is what the client sets too.
+    it('puts back an important one of the page', async () => {
+        await go('/b/', { sourceElement: link() });
+        frames(2);
+        style.setProperty('scroll-behavior', 'auto', 'important');
+        await go('/a/', { sourceElement: link() });
+        frames(2);
+        expect(behavior()).toBe('auto important');
     });
 
     it('leaves what app code sets meanwhile', async () => {
