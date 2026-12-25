@@ -44,7 +44,7 @@ binary):
 | string (char list, e.g. a cert path) | the raw string, unchanged |
 | (required, no default) | the variable's UTF-8, as a binary |
 
-A variable must hold **UTF-8**. Raw bytes are not carried through, so write a random
+A variable must hold **UTF-8**. Raw bytes are not reliably carried through, so write a random
 secret as text (Base64 or hex).
 
 A set-but-**empty** variable (`PORT=`) is treated as **unset**: the optional form
@@ -271,12 +271,12 @@ comma_split(Value) ->
 %% ASCII whitespace only: under a Latin-1 locale the elements are UTF-8 bytes, and the
 %% default set would take one of them (16#85) for a line break.
 trim_ascii(Value) ->
-    string:trim(Value, both, [$\s, $\t, $\n, $\r, "\r\n"]).
+    string:trim(Value, both, [$\s, $\t, $\n, $\v, $\f, $\r, "\r\n"]).
 
 %% The UTF-8 a variable holds: `os:getenv/1` decodes it with the VM's native encoding
 %% (UTF-8, or Latin-1 when the locale is not UTF-8), so that same encoding undoes it.
-%% Under a UTF-8 locale, bytes that are not UTF-8 arrive as the characters they are in
-%% Latin-1, indistinguishable from those characters, and so come out as their UTF-8.
+%% Under a UTF-8 locale, a value holding any byte that is not UTF-8 arrives whole as
+%% Latin-1 characters, indistinguishable from real ones, and so comes out as their UTF-8.
 to_binary(Value) ->
     unicode:characters_to_binary(Value, unicode, file:native_name_encoding()).
 
