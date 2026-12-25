@@ -36,6 +36,10 @@
 -export([connect_frame_failure_log_names_the_view/1]).
 -export([socket_frame_failure_is_named/1]).
 -export([reload_socket_frame_failure_is_located/1]).
+-export([layout_value_is_refused_with_its_place_in_the_document/1]).
+-export([locate_live_without_a_live_process_keeps_the_error/1]).
+-export([reload_socket_child_failure_is_located_in_the_child/1]).
+-export([reload_socket_failure_no_view_holds_keeps_the_error/1]).
 
 all() ->
     [{group, contract}, {group, global}].
@@ -70,7 +74,11 @@ groups() ->
             checked_render_matches_unchecked_bytes,
             socket_frame_failure_is_named,
             connect_frame_failure_log_names_the_view,
-            reload_socket_frame_failure_is_located
+            reload_socket_frame_failure_is_located,
+            layout_value_is_refused_with_its_place_in_the_document,
+            locate_live_without_a_live_process_keeps_the_error,
+            reload_socket_child_failure_is_located_in_the_child,
+            reload_socket_failure_no_view_holds_keeps_the_error
         ]}
     ].
 
@@ -397,6 +405,9 @@ checked_render_locates_every_shape(Config) when is_list(Config) ->
             {raw, ~"?get(raw))"},
             {raw_attr, ~"?get(raw_attr)"},
             {items, ~"?get(items)"},
+            {pairs, ~"?get(pairs)"},
+            {local, ~"?get(local)"},
+            {option, ~"[?get(caption)]"},
             {child, ~"{em, [], [?get(text)]}"}
         ]
     ],
@@ -504,6 +515,8 @@ reload_socket_frame_failure_is_located(Config) when is_list(Config) ->
                 {~"content", ~"?get(content)"},
                 {~"attr", ~"?get(attr)"},
                 {~"items", ~"?get(items)"},
+                {~"pairs", ~"?get(pairs)"},
+                {~"option", ~"[?get(caption)]"},
                 {~"child", ~"{em, [], [?get(text)]}"},
                 {~"effect", ~"?get(effect)"},
                 %% Rendered only when connected: the re-render must see the live
@@ -513,6 +526,70 @@ reload_socket_frame_failure_is_located(Config) when is_list(Config) ->
             ]
         ]
     end).
+
+%% The page's own slots are clean; the child's bindings hold the bytes, so the line is the
+%% child's.
+reload_socket_child_failure_is_located_in_the_child(Config) when is_list(Config) ->
+    Child = arizona_utf8_mount_child,
+    ok = with_reload_url(fun() ->
+        ?assertEqual(
+            {arizona_loc, {Child, line_of(Child, ~"?get(text)")}, {non_utf8_render, 16#E9, 3}},
+            socket_crash_reason(arizona_utf8_mount_page, #{notify => self()}, ~"mc", ~"text")
+        )
+    end),
+    _ = drain_mounts(),
+    ok.
+
+%% An effect a handler returned carries the bytes: every view renders clean, so no
+%% template line is blamed.
+reload_socket_failure_no_view_holds_keeps_the_error(Config) when is_list(Config) ->
+    with_reload_url(fun() ->
+        ?assertEqual({non_utf8_render, 16#E9, 3}, socket_crash_reason(~"title_effect"))
+    end).
+
+%% The live process may be gone, or never have started, by the time its frame is refused:
+%% locating is best effort, so the failure comes back as it was, and the caller's own
+%% connection state is left alone.
+locate_live_without_a_live_process_keeps_the_error(Config) when is_list(Config) ->
+    Failure = {{non_utf8_render, 16#E9, 3}, [{m, f, 0, []}]},
+    {Reason, ST} = Failure,
+    {Dead, Ref} = spawn_monitor(fun() -> ok end),
+    ok =
+        receive
+            {'DOWN', Ref, process, Dead, normal} -> ok
+        after 5000 -> ct:fail(still_alive)
+        end,
+    ok = with_reload_url(fun() ->
+        ?assertEqual(Failure, arizona_utf8:locate_live(Reason, ST, undefined)),
+        _ = put('$arizona_connected', kept),
+        ?assertEqual(Failure, arizona_utf8:locate_live(Reason, ST, Dead)),
+        ?assertEqual(kept, erase('$arizona_connected'))
+    end).
+
+%% A layout's value is no slot of the page, so it is caught in the finished document: the
+%% offset is the document's, and the message shows the bytes around it.
+layout_value_is_refused_with_its_place_in_the_document(Config) when is_list(Config) ->
+    Opts = #{bindings => #{shell => latin1()}, layouts => [{?VIEW, layout}]},
+    Doc = iolist_to_binary(element(2, arizona_render:render_view(?VIEW, Opts))),
+    {Offset, 1} = binary:match(Doc, <<16#E9>>),
+    {Reason, ST} = caught(fun() -> arizona_utf8:render_view(?VIEW, Opts) end),
+    ?assertEqual({non_utf8_render, 16#E9, Offset}, Reason),
+    #{general := Msg} = arizona_utf8:format_error(Reason, ST),
+    Around = binary_part(Doc, max(0, Offset - 16), 32),
+    Shown = iolist_to_binary(io_lib:format(" in ~w. ", [Around])),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Msg), Shown)),
+    %% A long value is cut, and a failure whose raising call holds no binary shows none.
+    Long = <<(binary:copy(~"a", 40))/binary, 16#E9>>,
+    {LongReason, LongST} =
+        try
+            arizona_utf8:refuse(Long, unexpected_end, [])
+        catch
+            error:R:S -> {R, S}
+        end,
+    #{general := LongMsg} = arizona_utf8:format_error(LongReason, LongST),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(LongMsg), ~",97,97>>...")),
+    #{general := NoPreview} = arizona_utf8:format_error(LongReason, []),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(NoPreview), ~"at offset 40. A bare")).
 
 %% A reconnect's connect frame is encoded inside init/4, before the socket holds a
 %% live pid to locate the line from; the log still names the view.
@@ -582,6 +659,7 @@ latin1() ->
     ?VIEW:latin1().
 
 bad_bindings(items) -> #{items => [~"ok", latin1()]};
+bad_bindings(pairs) -> #{pairs => #{~"k" => latin1()}};
 bad_bindings(Key) -> #{Key => latin1()}.
 
 raised(Fun) ->
@@ -701,14 +779,17 @@ with_reload_url(Fun) ->
 
 %% The reason the socket logs when the frame for `break`ing `Key` fails to encode.
 socket_crash_reason(Key) ->
+    socket_crash_reason(?VIEW, #{}, ~"nu8", Key).
+
+socket_crash_reason(View, InitBindings, ViewId, Key) ->
     HandlerId = arizona_utf8_suite_log,
     ok = logger:add_handler(HandlerId, arizona_test_log_handler, #{
         level => error, config => #{pid => self()}
     }),
     try
         Req = arizona_req_test_adapter:new(),
-        {reply, _, Socket0} = arizona_socket:init(?VIEW, #{}, Req, #{}),
-        Frame = iolist_to_binary(json:encode([~"nu8", ~"break", #{~"key" => Key}])),
+        {reply, _, Socket0} = arizona_socket:init(View, InitBindings, Req, #{}),
+        Frame = iolist_to_binary(json:encode([ViewId, ~"break", #{~"key" => Key}])),
         ?assertMatch({close, 4500, ~"test-request", _}, arizona_socket:handle_in(Frame, Socket0)),
         receive
             {arizona_test_log_handler, #{msg := {_Format, [_RequestId, Reason | _]}}} -> Reason

@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FP_CACHE_MAX } from './arizona-core.js';
 
-function installIndexedDBStub({ seed = [] } = {}) {
+function installIndexedDBStub({ seed = [], fail } = {}) {
     const puts = [];
     const deletes = [];
     const orig = globalThis.indexedDB;
@@ -14,6 +14,11 @@ function installIndexedDBStub({ seed = [] } = {}) {
         open() {
             const req = { result: null, onsuccess: null, onupgradeneeded: null, onerror: null };
             queueMicrotask(() => {
+                if (fail === 'open') {
+                    req.error = new Error('open refused');
+                    req.onerror();
+                    return;
+                }
                 req.result = {
                     objectStoreNames: { contains: () => false },
                     createObjectStore() {},
@@ -26,6 +31,11 @@ function installIndexedDBStub({ seed = [] } = {}) {
                                         const c = { result: null, onsuccess: null };
                                         let i = 0;
                                         const step = () => {
+                                            if (fail === 'cursor') {
+                                                c.error = new Error('cursor failed');
+                                                c.onerror();
+                                                return;
+                                            }
                                             if (i < seed.length) {
                                                 const [k, v] = seed[i++];
                                                 c.result = {
@@ -1105,6 +1115,26 @@ describe('arizona-worker', () => {
         const sentFps = ws.latest().sent.find((s) => s.startsWith('["cached_fps"'));
         expect(sentFps).toContain('fp_seed');
     });
+
+    // Private browsing or a corrupt store: the server defers its resync until the
+    // announcement, so one must go out, naming no fingerprint.
+    it.each(['open', 'cursor'])(
+        'a flagged connect still announces when the IDB %s fails',
+        async (fail) => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            idb.restore();
+            idb = installIndexedDBStub({ seed: [['fp_seed', { s: ['<p>', '</p>'], u: 1 }]], fail });
+            slf.send([0, 'ws://host/ws?_az_path=%2F', true]);
+            ws.latest().simulateOpen();
+            vi.useRealTimers();
+            await new Promise((r) => setTimeout(r, 0));
+            const announced = ws.latest().sent.filter((s) => s.startsWith('["cached_fps"'));
+            expect(announced).toHaveLength(1);
+            expect(announced[0]).not.toContain('fp_seed');
+            expect(warn).toHaveBeenCalledTimes(fail === 'cursor' ? 1 : 0);
+            warn.mockRestore();
+        },
+    );
 
     it('reconnect: after successful reopen, next message flags firstAfterReconnect=true', () => {
         slf.send([0, 'ws://host/ws?_az_path=%2F']);

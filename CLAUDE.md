@@ -42,7 +42,7 @@ npx vitest run                            # JS unit tests (Vitest + jsdom)
 | `make test-e2e-sequential` | Playwright `sequential` project only (`workers: 1`; in a full run it waits for the other projects, since its specs disturb every connection) |
 | `make test-e2e-json` | Playwright `json` project only (`?json` wire, no browser) |
 | `make cover` | Coverage check (`cover-erl` `cover-js`) |
-| `make cover-erl` | Erlang coverage (min 80% of the project total, not per module) |
+| `make cover-erl` | Erlang coverage (min 93% of the project total, 80% of each module) |
 | `make doc` | Generate docs (`doc-erl` `doc-js`) |
 | `make doc-erl` | Erlang docs (ex_doc) |
 | `make bench` | Performance bench (`scripts/bench.escript`, `ARGS=...`); deliberately **not** in `ci` -- shared runners are too noisy |
