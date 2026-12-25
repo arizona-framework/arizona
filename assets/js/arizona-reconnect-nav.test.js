@@ -1678,7 +1678,7 @@ describe('a navigation whose reply is lost', () => {
         mock.resync();
         expect(window.scrollTo).not.toHaveBeenCalled();
         mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, mock.navs().at(-1)[2]);
-        expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+        expect(window.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     it('keeps its view transition for its own reply, not the resync', async () => {
