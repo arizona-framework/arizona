@@ -3007,6 +3007,8 @@ describe('a refused reconnect (4502)', () => {
 describe('the state handed over to the page loaded in its entry', () => {
     const KEY = 'arizona:entry';
     const STATE = { _azIdx: 3, _azNav: 'patch', mine: 'kept' };
+    /** When this document started, by the clock that stamps the load. */
+    const started = () => Date.now() - performance.now();
     const hand = (over = {}) =>
         sessionStorage.setItem(
             KEY,
@@ -3014,7 +3016,7 @@ describe('the state handed over to the page loaded in its entry', () => {
                 href: 'http://localhost:3000/start#sec',
                 state: STATE,
                 length: history.length,
-                at: performance.timeOrigin - 100,
+                at: started() - 100,
                 ...over,
             }),
         );
@@ -3037,7 +3039,7 @@ describe('the state handed over to the page loaded in its entry', () => {
     for (const [name, over, state] of [
         ['of another URL', { href: 'http://localhost:3000/start' }, null],
         ['left behind by an earlier entry', { length: 99 }, null],
-        ['of an older load', { at: performance.timeOrigin - 6000 }, null],
+        ['of an older load', { at: started() - 6000 }, null],
         ['with no time', { at: undefined }, null],
         ['under a state of its own', {}, { own: 1 }],
         ['that is none', { state: null }, null],
@@ -3049,6 +3051,21 @@ describe('the state handed over to the page loaded in its entry', () => {
             expect(sessionStorage.getItem(KEY)).toBe(null);
         });
     }
+
+    it('is given back when timeOrigin is off the wall clock', async () => {
+        // As in a renderer older than a sleep or a clock correction.
+        const own = Object.getOwnPropertyDescriptor(performance, 'timeOrigin');
+        const off = performance.timeOrigin - 3_600_000;
+        Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: off });
+        try {
+            hand();
+            await load();
+        } finally {
+            if (own) Object.defineProperty(performance, 'timeOrigin', own);
+            else delete (/** @type {any} */ (performance).timeOrigin);
+        }
+        expect(history.state).toEqual(STATE);
+    });
 
     it('is dropped when unreadable', async () => {
         sessionStorage.setItem(KEY, '{');

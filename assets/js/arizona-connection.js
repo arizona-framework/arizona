@@ -1811,12 +1811,14 @@ function takeEntryState() {
         const stored = sessionStorage.getItem(ENTRY_KEY);
         sessionStorage.removeItem(ENTRY_KEY);
         const kept = JSON.parse(stored ?? 'null');
+        // Not `timeOrigin`: a sleep or a clock correction leaves it off the wall clock.
+        const started = Date.now() - performance.now();
         if (
             kept?.state &&
             history.state === null &&
             kept.href === location.href &&
             kept.length === history.length &&
-            Math.abs(performance.timeOrigin - kept.at) < ENTRY_MAX_AGE
+            Math.abs(started - kept.at) < ENTRY_MAX_AGE
         ) {
             history.replaceState(kept.state, '');
         }
