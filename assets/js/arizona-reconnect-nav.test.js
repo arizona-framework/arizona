@@ -1670,6 +1670,38 @@ describe('a resync of a view the page does not hold', () => {
 });
 
 describe('a navigation whose reply is lost', () => {
+    it('keeps its scroll for its own reply, not the resync', async () => {
+        await connected();
+        navigate('/next');
+        mock.close(1006);
+        mock.open(true);
+        mock.resync();
+        expect(window.scrollTo).not.toHaveBeenCalled();
+        mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, mock.navs().at(-1)[2]);
+        expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+    });
+
+    it('keeps its view transition for its own reply, not the resync', async () => {
+        const vt = vi.fn((/** @type {any} */ arg) => {
+            (typeof arg === 'object' ? arg.update : arg)();
+            return { ready: Promise.resolve(), finished: Promise.resolve() };
+        });
+        /** @type {any} */ (document).startViewTransition = vt;
+        window.matchMedia = /** @type {any} */ (vi.fn().mockReturnValue({ matches: false }));
+        try {
+            await connected();
+            mod.applyEffects([[JS_TRANSITION, {}, [[JS_NAVIGATE, '/next', {}]]]]);
+            mock.close(1006);
+            mock.open(true);
+            mock.resync();
+            expect(vt).not.toHaveBeenCalled();
+            mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, mock.navs().at(-1)[2]);
+            expect(vt).toHaveBeenCalledOnce();
+        } finally {
+            delete (/** @type {any} */ (document).startViewTransition);
+        }
+    });
+
     it('reconnects to the page on screen, then is sent again', async () => {
         await connected();
         navigate('/next');
