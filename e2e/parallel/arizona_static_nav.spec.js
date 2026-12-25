@@ -221,7 +221,7 @@ test.describe('a swap', () => {
         expect(path(site)).toBe('/b/');
     });
 
-    // The same, with the page swapped in before it: no `navigate` asks for the one gone to.
+    // On such a page a Back to another page reloads: these are of the page on screen.
     test('Back over a fragment from another site keeps a page app code wrote entries for', async ({
         site,
         host,
@@ -244,6 +244,7 @@ test.describe('a swap', () => {
         await expect(site.locator('#chrome')).toHaveValue('typed');
     });
 
+    // The same, with the page swapped in before it: no `navigate` asks for the one gone to.
     test('Back over a fragment from another site shows each page', async ({ site, host }) => {
         await site.evaluate(() => document.getElementById('nav-b').click());
         await seesPage(site, 'B');
