@@ -176,6 +176,8 @@ const dialed = () => mock.posted.filter((/** @type {Array<*>} */ d) => d[0] === 
 beforeEach(() => {
     history.replaceState(null, '', '/start');
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    // Every browser has it, jsdom does not: the client sets it only where it exists.
+    history.scrollRestoration = 'auto';
 });
 
 afterEach(() => {
