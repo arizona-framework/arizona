@@ -632,6 +632,70 @@ describe('the navigations answered', () => {
     });
 });
 
+// The browser's own scroll follows the stylesheet, and takes no behavior.
+describe('the scroll of a page that came, under a smooth scroll-behavior', () => {
+    const { style } = document.documentElement;
+    const behavior = () =>
+        `${style.getPropertyValue('scroll-behavior')} ${style.getPropertyPriority('scroll-behavior')}`.trim();
+    /** What waits for the next frame. @type {(() => void)[]} */
+    let waiting;
+    const frames = (/** @type {number} */ n) => {
+        for (let i = 0; i < n; i++) for (const run of waiting.splice(0)) run();
+    };
+    /** What each scroll went by. @type {string[]} */
+    let by;
+    beforeEach(() => {
+        by = [];
+        waiting = [];
+        vi.stubGlobal('requestAnimationFrame', (/** @type {() => void} */ run) =>
+            waiting.push(run),
+        );
+        style.setProperty('scroll-behavior', 'smooth');
+        nav.addEventListener('navigate', (/** @type {any} */ e) => {
+            e.scroll = vi.fn(() => {
+                by.push(behavior());
+            });
+        });
+    });
+    afterEach(() => document.documentElement.removeAttribute('style'));
+
+    it('is at once, and the behavior put back', async () => {
+        await go('/b/', { sourceElement: link() });
+        expect(by).toEqual(['auto important']);
+        frames(2);
+        expect(behavior()).toBe('smooth');
+    });
+
+    // The first one's wait ends while the second's scroll may still be on.
+    it('is at once right after another', async () => {
+        await go('/b/', { sourceElement: link() });
+        frames(1);
+        serve(pageHtml('C'));
+        await go('/c/', { sourceElement: link() });
+        frames(1);
+        expect(behavior()).toBe('auto important');
+        frames(1);
+        expect(behavior()).toBe('smooth');
+    });
+
+    // Firefox starts for the place of a Back before its page is here.
+    it('is at once from the start of a Back', async () => {
+        await go('/b/', { sourceElement: link() });
+        frames(2);
+        const e = await go('/a/', { ...BACK, hold: true });
+        expect(e.scroll).not.toHaveBeenCalled();
+        expect(behavior()).toBe('auto important');
+        await e.done;
+    });
+
+    it('leaves what app code sets meanwhile', async () => {
+        await go('/b/', { sourceElement: link() });
+        style.setProperty('scroll-behavior', 'auto');
+        frames(2);
+        expect(behavior()).toBe('auto');
+    });
+});
+
 describe('commands', () => {
     const run = (/** @type {any[]} */ cmd) => mod.executeJS(document.body, null, cmd);
     const microtask = () => Promise.resolve();

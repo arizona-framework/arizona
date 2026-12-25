@@ -265,31 +265,3 @@ export function describeEl(el) {
     if (el.namespaceURI === 'http://www.w3.org/2000/svg') return `an SVG <${el.localName}>`;
     return `a <${el.localName}> (${el.namespaceURI})`;
 }
-
-/** The `scroll-behavior` `<html>` has of its own, while one is set over it. */
-let _ownBehavior = ['', ''];
-
-/** The calls of `scrollAtOnce` whose scroll may still be on. */
-let _atOnce = 0;
-
-/**
- * Run `scroll`, which goes to a place on a page that just came, as a load does: at once,
- * whatever `scroll-behavior` the stylesheet gives the page.
- * @param {() => void} scroll
- */
-export function scrollAtOnce(scroll) {
-    const name = 'scroll-behavior';
-    const { style } = document.documentElement;
-    if (_atOnce++ === 0)
-        _ownBehavior = [style.getPropertyValue(name), style.getPropertyPriority(name)];
-    style.setProperty(name, 'auto', 'important');
-    // The browser goes by the style it last laid the page out with.
-    document.documentElement.getBoundingClientRect();
-    scroll();
-    // Put back once the next frame is drawn: Chromium restores the scroll of a Back in it.
-    requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-            if (--_atOnce === 0) style.setProperty(name, _ownBehavior[0], _ownBehavior[1]);
-        }),
-    );
-}

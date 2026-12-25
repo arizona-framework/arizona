@@ -7237,21 +7237,17 @@ describe('navigation scroll', () => {
         expect(history.state?._azNav).toBe('patch');
     });
 
-    describe('under a smooth scroll-behavior', () => {
-        const html = document.documentElement;
-        /** What each scroll went by. @type {string[]} */
+    // The stylesheet may ask for smooth scrolling: a page that just came must not slide.
+    describe('the behavior a scroll asks for', () => {
+        /** @type {string[]} */
         let by;
         beforeEach(() => {
             by = [];
-            const note = () => {
-                by.push(html.style.getPropertyValue('scroll-behavior'));
+            const note = (/** @type {any} */ options) => {
+                by.push(options.behavior);
             };
             scrollSpy.mockImplementation(note);
             Element.prototype.scrollIntoView = vi.fn(note);
-            html.setAttribute('style', 'scroll-behavior: smooth');
-        });
-        afterEach(() => {
-            html.removeAttribute('style');
         });
         async function connected() {
             vi.resetModules();
@@ -7260,64 +7256,41 @@ describe('navigation scroll', () => {
             mock = setupMockWorker(mod);
             mock.simulateOpen();
         }
-        const replace = () =>
-            mock.simulateMessage(
-                [[OP.REPLACE, 'page', '<div id="page" az-view><i id="s">y</i></div>']],
-                null,
-                false,
-                mock.lastRef(),
-            );
         const frame = () => new Promise((done) => requestAnimationFrame(done));
 
-        it('a page that came is scrolled at once', async () => {
+        it('is instant on a page that came', async () => {
             await connected();
-            clickLink('/next');
-            replace();
-            clickLink('/other#s');
-            replace();
-            expect(by).toEqual(['auto', 'auto']);
-            // Put back once for the two.
-            await frame();
-            await frame();
-            await frame();
-            expect(html.style.getPropertyValue('scroll-behavior')).toBe('smooth');
+            for (const href of ['/next', '/other#s']) {
+                clickLink(href);
+                mock.simulateMessage(
+                    [[OP.REPLACE, 'page', '<div id="page" az-view><i id="s">y</i></div>']],
+                    null,
+                    false,
+                    mock.lastRef(),
+                );
+            }
+            expect(by).toEqual(['instant', 'instant']);
         });
 
-        // Its own scroll may still be on when the wait of the one before it ends.
-        it('a page that came right after another is too', async () => {
-            await connected();
-            clickLink('/next');
-            replace();
-            await frame();
-            clickLink('/other');
-            replace();
-            await frame();
-            await new Promise((done) => setTimeout(done));
-            expect(html.style.getPropertyValue('scroll-behavior')).toBe('auto');
-            await frame();
-            await frame();
-            expect(html.style.getPropertyValue('scroll-behavior')).toBe('smooth');
-        });
-
-        it('a page loaded again is put back at once', async () => {
+        it('is instant on a page loaded again', async () => {
             history.replaceState({ _azScroll: { x: 0, y: 320 } }, '', '/start');
             await connected();
             await frame();
+            expect(scrollSpy).toHaveBeenCalledWith({ left: 0, top: 320, behavior: 'instant' });
             history.replaceState(null, '', '/start#s');
             mock.restore();
             await connected();
             await frame();
-            expect(scrollSpy).toHaveBeenCalledWith(0, 320);
             expect(by.length).toBeGreaterThan(1);
-            expect(new Set(by)).toEqual(new Set(['auto']));
+            expect(new Set(by)).toEqual(new Set(['instant']));
         });
 
-        it('a page that stays follows the stylesheet', async () => {
+        it('is left to the stylesheet on a page that stays', async () => {
             await connected();
             clickPatchLink('/next');
             mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, mock.lastRef());
             clickLink('#');
-            expect(by).toEqual(['smooth', 'smooth']);
+            expect(by).toEqual(['auto', 'auto']);
         });
     });
 
@@ -7332,7 +7305,7 @@ describe('navigation scroll', () => {
         // A patch reply is a diff (OP_TEXT), never an OP_REPLACE.
         mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, mock.lastRef());
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     // The reply is the frame carrying the patch's ref: a push landing first is
@@ -7349,7 +7322,7 @@ describe('navigation scroll', () => {
         mock.simulateMessage([[OP.TEXT, 'page:1', 'tick']]);
         expect(scrollSpy).not.toHaveBeenCalled();
         mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, ref);
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     // A patch that changes nothing is answered by its ref alone; before, it got
@@ -7418,7 +7391,7 @@ describe('navigation scroll', () => {
         mock.simulateMessage(null, [[24, '/to']]);
         mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, mock.lastRef());
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     it('JS_PATCH effect ([24, path]) sends a patch frame', async () => {
@@ -7502,7 +7475,7 @@ describe('navigation scroll', () => {
         // OP_REPLACE simulates server-rendered new page content arriving.
         mod.applyOps([[OP.REPLACE, 'page', '<div id="page" az-view></div>']]);
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     it('push nav with az-noscroll does not scroll', async () => {
@@ -8021,7 +7994,7 @@ describe('navigation scroll', () => {
         window.dispatchEvent(popEvent);
         mod.applyOps([[OP.REPLACE, 'page', '<div id="page" az-view></div>']]);
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 320);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 320 }));
     });
 
     it('popstate without saved state falls through to #hash target', async () => {
@@ -8054,7 +8027,7 @@ describe('navigation scroll', () => {
         window.dispatchEvent(popEvent);
         mod.applyOps([[OP.REPLACE, 'page', '<div id="page" az-view></div>']]);
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     it('modifier-click (ctrl) lets the browser handle the link', async () => {
@@ -8160,7 +8133,7 @@ describe('navigation scroll', () => {
 
         // A same-page fragment change needs no server -- restore scroll locally.
         expect(reload).not.toHaveBeenCalled();
-        expect(scrollSpy).toHaveBeenCalledWith(0, 70);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 70 }));
     });
 
     it('a hash-less link to the current URL is a real navigate/patch, like the effect', async () => {
@@ -8203,7 +8176,7 @@ describe('navigation scroll', () => {
 
         expect(location.pathname + location.search).toBe('/same');
         expect(scrollSpy).toHaveBeenCalledTimes(2);
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
         expect(mock.getSentMessages().some((m) => m[0] === 'navigate' || m[0] === 'patch')).toBe(
             false,
         );

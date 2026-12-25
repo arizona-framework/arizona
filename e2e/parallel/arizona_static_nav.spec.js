@@ -154,12 +154,16 @@ test.describe('a swap', () => {
     });
 
     // As a load does: the page must not slide there under the reader's eyes.
-    test('scrolls at once under a smooth scroll-behavior', async ({ site }) => {
+    test('scrolls at once under a smooth scroll-behavior', async ({ site, host }) => {
         await scrollSmoothly(site);
         await site.evaluate(() => window.scrollTo({ top: 900, behavior: 'instant' }));
         await site.evaluate(() => document.getElementById('nav-b').click());
         expect(await scrollOnceShown(site, 'B')).toBe(0);
+        // Held back: Firefox starts for the scroll before the page is here.
+        const release = holdBack(host, '/a/');
         await site.evaluate(() => history.back());
+        await expect.poll(() => path(site)).toBe('/a/');
+        setTimeout(release, 50);
         expect(await scrollOnceShown(site, 'A')).toBe(900);
         expect(await swapped(site)).toBe(true);
         await expect.poll(() => scrollBehavior(site)).toBe('smooth');

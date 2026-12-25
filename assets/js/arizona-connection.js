@@ -48,7 +48,6 @@ import {
     pageUrl,
     reloadPage,
     reportCaught,
-    scrollAtOnce,
     warnOnce,
 } from './arizona-util.js';
 
@@ -2343,14 +2342,14 @@ export function connect(endpoint, params = {}) {
     const savedScroll = history.state?._azScroll;
     if (savedScroll) {
         requestAnimationFrame(() =>
-            scrollAtOnce(() => applyScroll({ kind: 'pop', hash: '', saved: savedScroll })),
+            applyScroll({ kind: 'pop', hash: '', saved: savedScroll }, 'instant'),
         );
     } else if (location.hash) {
         // On initial load with a URL hash, honor it -- with scrollRestoration
         // set to 'manual', the browser may have skipped or raced its native
         // anchor jump, so we take care of it ourselves.
         const hash = location.hash.slice(1);
-        requestAnimationFrame(() => scrollAtOnce(() => applyScroll({ kind: 'push', hash })));
+        requestAnimationFrame(() => applyScroll({ kind: 'push', hash }, 'instant'));
     }
 
     // SPA navigation: az-navigate (replace the view) or az-patch (keep the view,

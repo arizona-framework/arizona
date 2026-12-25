@@ -39,20 +39,22 @@ export function setPendingScroll(intent) {
 
 /**
  * Apply a scroll intent. pop+saved restores prior position; otherwise scroll
- * to #hash target if present, else to top.
+ * to #hash target if present, else to top. On a page that just came it is
+ * `instant`, as a load's is; within a page it follows the stylesheet (`auto`).
  * @param {{kind: 'push'|'pop', hash: string, saved?: {x:number,y:number}|null}} p
+ * @param {ScrollBehavior} [behavior]
  */
-export function applyScroll(p) {
+export function applyScroll(p, behavior = 'auto') {
     if (p.kind === 'pop' && p.saved) {
-        window.scrollTo(p.saved.x, p.saved.y);
+        window.scrollTo({ left: p.saved.x, top: p.saved.y, behavior });
         return;
     }
     if (p.hash) {
         const el = document.getElementById(p.hash);
         if (el) {
-            el.scrollIntoView();
+            el.scrollIntoView({ behavior });
             return;
         }
     }
-    window.scrollTo(0, 0);
+    window.scrollTo({ left: 0, top: 0, behavior });
 }

@@ -14,7 +14,7 @@ import { embeddedAttrs, embedOf, noteAzAttrs, whenParsed } from './arizona-event
 import { destroyHooks, mountHooks } from './arizona-hooks.js';
 import { host } from './arizona-host.js';
 import { parseTransitionAttr, runTransition } from './arizona-transitions.js';
-import { isFragmentOfPage, loadPage, pageUrl, scrollAtOnce } from './arizona-util.js';
+import { isFragmentOfPage, loadPage, pageUrl } from './arizona-util.js';
 
 /** The head elements that go with the page: a swap puts the new page's in. */
 const PAGE_HEAD =
@@ -103,6 +103,38 @@ const bare = (url) => withoutHash(new URL(url));
  * @param {string} b
  */
 const sameFile = (a, b) => a?.split(/[?#]/)[0] === b.split(/[?#]/)[0];
+
+/** The `scroll-behavior` `<html>` has of its own, while one is set over it. */
+let _ownBehavior = ['', ''];
+
+/** The calls of `scrollAtOnce` whose scroll may still be on. */
+let _atOnce = 0;
+
+/**
+ * Run `scroll`, the browser's own to where a page that just came is to be, as a load
+ * does: at once, whatever `scroll-behavior` the stylesheet gives the page. The browser's
+ * takes no behavior.
+ * @param {() => void} scroll
+ */
+function scrollAtOnce(scroll) {
+    const name = 'scroll-behavior';
+    const { style } = document.documentElement;
+    if (_atOnce++ === 0)
+        _ownBehavior = [style.getPropertyValue(name), style.getPropertyPriority(name)];
+    style.setProperty(name, 'auto', 'important');
+    // The browser goes by the style it last laid the page out with.
+    document.documentElement.getBoundingClientRect();
+    scroll();
+    // Put back once the next frame is drawn: Chromium restores the scroll of a Back in it.
+    requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+            if (--_atOnce > 0) return;
+            // Unless app code set its own meanwhile.
+            const now = style.getPropertyValue(name) + style.getPropertyPriority(name);
+            if (now === 'autoimportant') style.setProperty(name, _ownBehavior[0], _ownBehavior[1]);
+        }),
+    );
+}
 
 /** @param {Document} doc */
 const shellOf = (doc) => embedOf(doc)?.dataset.shell;

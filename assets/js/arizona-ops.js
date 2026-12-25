@@ -32,7 +32,7 @@ import {
     parseFragmentIn,
     updateMarkerContent,
 } from './arizona-slots.js';
-import { reportCaught, scrollAtOnce } from './arizona-util.js';
+import { reportCaught } from './arizona-util.js';
 
 /**
  * Op codes -- each op is a flat array: [opcode, "viewId:az", ...args].
@@ -535,8 +535,7 @@ export function applyOps(ops, resync = false) {
     // OP_REPLACE: it scrolls on its own reply, which the frame handler recognises
     // by the patch's reply ref.
     if (_pendingScroll && didReplace) {
-        const scroll = _pendingScroll;
-        scrollAtOnce(() => applyScroll(scroll));
+        applyScroll(_pendingScroll, 'instant');
         setPendingScroll(null);
     }
 }
