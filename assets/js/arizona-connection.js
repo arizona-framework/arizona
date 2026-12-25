@@ -1166,11 +1166,12 @@ function shows(ctl, part) {
 
 /**
  * The controls whose state goes with `ctl`'s: a radio's marked group (same name, same
- * form, or same root without one), else `ctl` alone.
+ * form, or same root without one), else `ctl` alone. With `all`, unmarked ones too.
  * @param {Element} ctl
+ * @param {boolean} [all]
  * @returns {Element[]}
  */
-function ctlGroup(ctl) {
+function ctlGroup(ctl, all = false) {
     const r = /** @type {HTMLInputElement} */ (ctl);
     if (r.type !== 'radio' || !r.name || ctl.localName !== 'input') return [ctl];
     const scope = r.form
@@ -1183,7 +1184,7 @@ function ctlGroup(ctl) {
             /** @type {HTMLInputElement} */ (m).type === 'radio' &&
             /** @type {HTMLInputElement} */ (m).name === r.name &&
             /** @type {HTMLInputElement} */ (m).form === r.form &&
-            isCtl(m),
+            (all || isCtl(m)),
     );
 }
 
@@ -1278,6 +1279,73 @@ function edited(ctl) {
         );
     if (c.type === 'checkbox' || c.type === 'radio') return c.checked !== c.defaultChecked;
     return syncsProp(ctl, 'value') && c.value !== shownDefault(ctl, c.defaultValue);
+}
+
+/**
+ * The controls an event changed since `connect`. What the browser puts back as it loads
+ * the page again (every one on a Back, Firefox on a reload too) comes with none.
+ * @type {WeakSet<EventTarget>}
+ */
+let _changed = new WeakSet();
+
+/** Is a checkbox, a radio or an option chosen, and did the server render it so? */
+const isChosen = (/** @type {any} */ el) => (el.localName === 'option' ? el.selected : el.checked);
+const isRendered = (/** @type {any} */ el) =>
+    el.localName === 'option' ? el.defaultSelected : el.defaultChecked;
+
+/** The checkboxes, radios and selects in no form, whose choice is no form's draft. */
+const formlessChoices = () =>
+    Array.from(
+        /** @type {NodeListOf<HTMLInputElement|HTMLSelectElement>} */ (
+            document.querySelectorAll('input[type=checkbox], input[type=radio], select')
+        ),
+    ).filter((c) => !c.form);
+
+/**
+ * Show what the server rendered on the choices it owns and the browser put back: the
+ * view starts over, and one left showing the old choice has its next event act on the
+ * wrong one.
+ */
+function dropRestored() {
+    for (const c of formlessChoices())
+        if (isCtl(c) && edited(c) && !ctlGroup(c, true).some((m) => _changed.has(m)))
+            showDefault(c);
+}
+
+/**
+ * Undo what Chromium puts back right after `DOMContentLoaded`, which a slow script of the
+ * page may hold past the socket's open: by then a choice may be the user's.
+ */
+function undoLateRestore() {
+    const shown = formlessChoices().flatMap((/** @type {any} */ ctl) =>
+        (ctl.localName === 'select' ? Array.from(ctl.options) : [ctl]).map((el) => ({
+            ctl,
+            el,
+            was: isChosen(el),
+            rendered: isRendered(el),
+        })),
+    );
+    /** @param {Event} e */
+    const again = (e) => {
+        const group = ctlGroup(/** @type {Element} */ (e.target), true);
+        for (const s of shown) if (group.includes(s.ctl)) s.was = isChosen(s.el);
+    };
+    for (const type of ['input', 'change']) document.addEventListener(type, again, true);
+    setTimeout(() => {
+        for (const type of ['input', 'change']) document.removeEventListener(type, again, true);
+        // What a server frame wrote since is what they show now.
+        const wrote = new Set(
+            shown.filter((s) => isRendered(s.el) !== s.rendered).map((s) => s.ctl),
+        );
+        const back = shown.filter(
+            ({ ctl, el, was }) =>
+                isChosen(el) !== was &&
+                ctlGroup(ctl).some(isCtl) &&
+                !ctlGroup(ctl, true).some((m) => wrote.has(m)),
+        );
+        for (const { el, was } of back)
+            el[el.localName === 'option' ? 'selected' : 'checked'] = was;
+    });
 }
 
 /** @param {Element} ctl */
@@ -2318,6 +2386,17 @@ export function connect(endpoint, params = {}) {
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
     watchUserInput(window, signal);
+    _changed = new WeakSet();
+    for (const type of ['input', 'change'])
+        document.addEventListener(
+            type,
+            (e) => _changed.add(/** @type {EventTarget} */ (e.target)),
+            {
+                capture: true,
+                signal,
+            },
+        );
+    document.addEventListener('DOMContentLoaded', undoLateRestore, { signal });
     // Where the Navigation API exists, it says whether the browser's own Back or
     // Forward started a traversal (`userInitiated`), which popstate does not.
     // Every navigate event sets it, so a stale traverse never carries over.
@@ -2745,6 +2824,8 @@ export function connect(endpoint, params = {}) {
                     document.documentElement.classList.add('az-connected');
                     document.documentElement.classList.remove('az-disconnected');
                     if (!msg[1]) {
+                        // Before the hooks, which may choose for themselves.
+                        dropRestored();
                         mountPageHooks();
                     }
                     break;
