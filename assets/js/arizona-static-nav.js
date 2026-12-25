@@ -91,6 +91,12 @@ const _pageOf = /** @type {Map<string, [page: string, url: string]>} */ (new Map
 /** @returns {any} */
 const navigation = () => /** @type {any} */ (window).navigation;
 
+/**
+ * WebKit may lose the page's entry (Back twice, over a fragment, from another site).
+ * It then aborts whatever the client starts or answers, but still loads a link.
+ */
+const lostEntry = () => navigation().currentEntry === null;
+
 /** @param {URL|Location} u */
 const withoutHash = (u) => u.origin + u.pathname + u.search;
 
@@ -136,6 +142,37 @@ function scrollAtOnce(scroll) {
     );
 }
 
+/**
+ * What a fragment names in the page: an element by its id, else an `<a>` by its name.
+ * @param {string} id
+ */
+const named = (id) =>
+    document.getElementById(id) ??
+    Array.from(document.getElementsByName(id)).find((el) => el.localName === 'a');
+
+/**
+ * Scroll to what the fragment of `url` names, as the browser does the first time.
+ * @param {string} url
+ */
+function scrollToFragment(url) {
+    const id = new URL(url).hash.slice(1);
+    if (!id) return;
+    let el = named(id);
+    try {
+        el ??= named(decodeURIComponent(id));
+    } catch {
+        /* a `%` in it escapes nothing */
+    }
+    if (!el) return;
+    // The browser shows it, too: a `<details>` hides all it holds but its summary.
+    for (let at = /** @type {HTMLElement|null} */ (el); at; at = at.parentElement) {
+        if (at.getAttribute('hidden') === 'until-found') at.hidden = false;
+        const box = at.parentElement;
+        if (box instanceof HTMLDetailsElement && at.localName !== 'summary') box.open = true;
+    }
+    el.scrollIntoView({ behavior: 'instant' });
+}
+
 /** @param {Document} doc */
 const shellOf = (doc) => embedOf(doc)?.dataset.shell;
 
@@ -164,7 +201,8 @@ export function canSwap(url) {
     const u = pageUrl(url);
     // `loadPage` refuses any other scheme: a `blob:` URL has this page's origin.
     if (!/^https?:$/.test(u.protocol)) return false;
-    return _shell !== undefined && u.origin === location.origin && !isFragmentOfPage(u);
+    if (_shell === undefined || lostEntry()) return false;
+    return u.origin === location.origin && !isFragmentOfPage(u);
 }
 
 /**
@@ -255,7 +293,7 @@ function giveUp() {
  * @param {any} e
  */
 function onNavigate(e) {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || lostEntry()) return;
     if (e.downloadRequest !== null || !PAGE_URL.test(e.destination.url)) {
         // The browser ended the navigation under way for it, though it takes the user
         // nowhere: the page on its way still comes.
@@ -325,7 +363,10 @@ function onNavigate(e) {
             const put = () => {
                 if (over()) return;
                 swap(doc, coming.id);
-                if (!coming.noscroll) scrollAtOnce(() => coming.event.scroll());
+                if (coming.noscroll) return;
+                scrollAtOnce(() => coming.event.scroll());
+                // Firefox goes to a fragment only once in a document.
+                if (!traverse) scrollToFragment(coming.event.destination.url);
             };
             const { transition } = coming;
             if (!transition) put();
@@ -448,7 +489,7 @@ function leaveFor(to, doc) {
  * @param {PageTransitionEvent} e
  */
 function onPageShow(e) {
-    if (!e.persisted) return;
+    if (!e.persisted || lostEntry()) return;
     const page = _pageOf.get(navigation().currentEntry.key)?.[0] || withoutHash(location);
     if (page !== _shown) leaveFor(new URL(location.href));
 }
@@ -559,6 +600,19 @@ function swap(doc, id) {
 }
 
 /**
+ * With its entry lost, a Back to another page changes the address alone: nothing asks for
+ * the page. A URL app code gave this one, or that nothing recorded, is this page's.
+ */
+function onPopState() {
+    if (!lostEntry()) return;
+    const here = withoutHash(location);
+    const pages = Array.from(keptPages().values())
+        .filter(([, url]) => url === here)
+        .map(([page]) => page);
+    if (pages.length > 0 && !pages.includes(_shown)) location.reload();
+}
+
+/**
  * Answer navigations until `signal` aborts, on a page `arizona_static` marked as
  * one of a site.
  * @param {AbortSignal} signal
@@ -577,6 +631,7 @@ export function bindNavigation(signal) {
         // Else a page kept for Back would come back to a click made before it left.
         window.addEventListener('pagehide', giveUp, { signal });
         window.addEventListener('pageshow', onPageShow, { signal });
+        window.addEventListener('popstate', onPopState, { signal });
         signal.addEventListener('abort', () => {
             _shell = undefined;
         });
