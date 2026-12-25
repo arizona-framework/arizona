@@ -491,7 +491,9 @@ page_without_one_view_carries_no_shell(Config) when is_list(Config) ->
     [
         begin
             Layouts = [{arizona_doc_tail_layout, Fun}],
-            Content = generate_in(Config, atom_to_list(Fun), arizona_counter, Layouts),
+            Content = generate_in(
+                Config, "no_shell_" ++ atom_to_list(Fun), arizona_counter, Layouts
+            ),
             Page = iolist_to_binary(
                 arizona_render:render_view_to_iolist(arizona_counter, #{layouts => Layouts})
             ),
