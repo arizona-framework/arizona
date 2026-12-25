@@ -176,6 +176,10 @@ const dialed = () => mock.posted.filter((/** @type {Array<*>} */ d) => d[0] === 
 beforeEach(() => {
     history.replaceState(null, '', '/start');
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    // A new tab's: the client counts its page loads there, and delays them past a bound.
+    sessionStorage.clear();
+    // Every browser has it, jsdom does not: connect() takes it over only where it exists.
+    history.scrollRestoration = 'auto';
 });
 
 afterEach(() => {
