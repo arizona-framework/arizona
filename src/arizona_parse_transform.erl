@@ -7044,7 +7044,7 @@ collect_var_names({var, _, '_'}) ->
     [];
 collect_var_names({var, _, Name}) ->
     [Name];
-collect_var_names({named_fun, _, Name, Clauses}) ->
+collect_var_names({named_fun, _, Name, Clauses}) when Name =/= '_' ->
     [Name | collect_var_names(Clauses)];
 collect_var_names(Term) when is_tuple(Term) ->
     collect_var_names(tuple_to_list(Term));

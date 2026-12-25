@@ -12078,7 +12078,21 @@ named_fun_name_is_renamed_with_its_calls(Config) when is_list(Config) ->
         "        deep(F), {p, [], [Up]}, {b, [], [Up]}]}). "
     ),
     assert_helper_param_tracks(Mod, #{f => ~"one"}, #{f => ~"two"}, ~"-->one<", ~"two"),
-    assert_helper_param_tracks(Mod, #{f => ~"one"}, #{f => ~"two"}, ~"up one", ~"up two").
+    assert_helper_param_tracks(Mod, #{f => ~"one"}, #{f => ~"two"}, ~"up one", ~"up two"),
+    %% A fun that never calls itself has its name renamed too, or it would capture the
+    %% item the callback hands the helper.
+    Quiet = compile_module(
+        "-module(pt_named_fun_quiet). "
+        "-export([render/1]). "
+        "deep(X) -> {span, [], [(fun F(_) -> X end)(2)]}. "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {ul, [], ["
+        "        arizona_template:each(fun(F) -> {li, [], [deep(F)]} end, "
+        "            arizona_template:get(items, Bindings))]}). "
+    ),
+    SSR = helper_param_ssr(Quiet, #{items => [~"one", ~"two"]}),
+    [?assertNotEqual(nomatch, binary:match(SSR, Item), SSR) || Item <- [~"one", ~"two"]],
+    ok.
 
 helper_param_ssr(Mod, Bindings) ->
     iolist_to_binary(arizona_render:render_to_iolist(Mod:render(Bindings))).
