@@ -2376,7 +2376,7 @@ test.describe('reconnect to the page on screen', () => {
         await loseReply(page, [[10, '/scroll-section', {}]]);
         await expect.poll(() => prompts).toBe(1);
         await wsReady(page);
-        expect(new URL(page.url()).pathname).toBe('/scroll-section');
+        expect(new URL(page.url()).pathname).toBe('/scroll-about');
         await expect(page.locator('section.scroll-section')).toHaveCount(0);
         // The page on screen is still /scroll-about: a later close reconnects to
         // it, in place, with no second prompt.
@@ -2796,9 +2796,9 @@ test.describe('reconnect to the page on screen', () => {
 
     // A link to `page?`: the entry it pushes keeps the empty query, but the frame
     // asks for `qs: ''`, so the server's full-load answer names the page without the
-    // `?`. It answers this page's own navigation all the same, so the entry reloads,
-    // keeping its `?` and its state.
-    test('a navigation to page? answered with a load reloads the entry it pushed', async ({
+    // `?`. It answers this page's own navigation all the same, so the load is of the
+    // entry, which keeps its `?` and its state.
+    test('a navigation to page? answered with a load loads the entry it pushed', async ({
         page,
     }) => {
         test.setTimeout(30000);
@@ -2809,9 +2809,7 @@ test.describe('reconnect to the page on screen', () => {
         await loaded;
         await expect(page.locator('section.scroll-section #crash_nav')).toHaveCount(1);
         expect(page.url()).toMatch(/\/crash-nav-twin\?$/);
-        expect(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type)).toBe(
-            'reload',
-        );
+        await wsReady(page);
         expect(typeof (await page.evaluate(() => history.state?._azIdx))).toBe('number');
     });
 
@@ -3158,7 +3156,7 @@ test.describe('reconnect to the page on screen', () => {
     });
 
     // A link to page#fragment the server answers with a load (other layouts): the
-    // frame carries no fragment, so the load reloads the entry the link pushed,
+    // frame carries no fragment, so the load is of the entry the link pushed,
     // which keeps it and lands at it.
     test('a navigation to page#fragment answered with a load lands at the fragment', async ({
         page,
@@ -3221,29 +3219,29 @@ test.describe('reconnect to the page on screen', () => {
         expect(loads).toBe(1);
     });
 
-    // ...and when it loads the page the navigation asked for, it reloads the entry
+    // ...and when it loads the page the navigation asked for, it loads the entry
     // the patch pushed, keeping its state.
-    test('a reply load of its own page inside a view transition reloads the entry', async ({
+    test('a reply load of its own page inside a view transition loads the entry', async ({
         page,
     }) => {
         test.setTimeout(30000);
+        // The patch pushes that URL too: only its load is a `load` there.
+        const loaded = page.waitForEvent('load', {
+            predicate: (p) => new URL(p.url()).pathname === '/transition-own/p',
+            timeout: 10000,
+        });
         await page.goto('/transition-own');
-        await expect
-            .poll(() => new URL(page.url()).pathname, { timeout: 10000 })
-            .toBe('/transition-own/p');
-        await page.waitForLoadState('load');
+        await loaded;
         await expect(page.locator('#patched')).toHaveText('mounted');
-        await expect
-            .poll(() => page.evaluate(() => performance.getEntriesByType('navigation')[0].type))
-            .toBe('reload');
+        await wsReady(page);
         expect(typeof (await page.evaluate(() => history.state?._azIdx))).toBe('number');
     });
 
     // The load answering a failed navigate: the user lets it through or no prompt is
-    // shown, and it reloads the address bar's own entry, which keeps its state
+    // shown, and it loads the address bar's own entry, which keeps its state
     // (`_azIdx`), Back and Forward as with no failure at all; or the user cancels it,
-    // and the page on screen stays live under the address of the page it asked
-    // for, the navigation settled: nothing re-arms, and no second prompt comes.
+    // and the page on screen stays live under its own address, the navigation settled:
+    // nothing re-arms, and no second prompt comes.
     // `/crash-nav-slow` answers late, so the navigate is in flight a while.
     for (const mode of ['none', 'accept', 'dismiss']) {
         test(`the load answering a failed navigate, prompt: ${mode}`, async ({ page }) => {
@@ -3293,7 +3291,7 @@ test.describe('reconnect to the page on screen', () => {
                 await page.waitForTimeout(12000);
                 expect(prompts).toBe(1);
                 expect(loads).toBe(0);
-                expect(await state()).toEqual(before);
+                expect(await state()).toEqual({ ...before, path: '/crash-nav-leave' });
                 await expect(page.locator('html')).toHaveClass(/az-connected/);
                 return;
             }

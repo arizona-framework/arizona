@@ -44,6 +44,19 @@ const NEXT = '<main id="next" az-view><p id="x">next</p></main>';
 
 /** @type {any} */
 let mod = null;
+/**
+ * The load `l` made is of the entry's own `url`, its state handed over for the loaded
+ * page and the entry named after the page on screen until then.
+ */
+function expectEntryLoad(/** @type {any} */ l, /** @type {string} */ url, shown = '/start') {
+    expect(l.reload).not.toHaveBeenCalled();
+    expect(l.replace.mock.calls).toEqual([[`http://localhost:3000${url}`]]);
+    const kept = JSON.parse(sessionStorage.getItem('arizona:entry') ?? 'null');
+    expect(kept.href).toBe(`http://localhost:3000${url}`);
+    expect(kept.state).toEqual(history.state);
+    expect(location.href).toBe(`http://localhost:3000${shown}`);
+    return kept.state;
+}
 /** @type {any} */
 let mock = null;
 
@@ -85,8 +98,9 @@ function setupMockWorker() {
     // socket put its page on screen unless it navigates again.
     /** @type {(ops: *, effects?: *, resync?: boolean, ref?: number|null) => void} */
     const frame = (ops, effects = null, resync = false, ref = null) => {
-        const again = (effects ?? []).some(
-            (/** @type {Array<*>} */ c) => c[0] === JS_NAVIGATE || c[0] === JS_PATCH,
+        // The transitions here each wrap a navigate.
+        const again = (effects ?? []).some((/** @type {Array<*>} */ c) =>
+            [JS_NAVIGATE, JS_PATCH, JS_TRANSITION].includes(c[0]),
         );
         const path = ref === null ? undefined : navRefs.get(ref);
         const shown = path !== undefined && navRefs.delete(/** @type {number} */ (ref)) && !again;
@@ -488,16 +502,14 @@ describe('a pending navigation whose next reconnect attempt fails', () => {
         expect(l.replace).toHaveBeenCalledWith(l.href);
     });
 
-    it('a pending navigation to page#fragment reloads its entry: replace would only scroll', async () => {
+    it('a pending navigation to page#fragment loads its entry, where its URL alone would only scroll', async () => {
         // `location.replace` of the address bar's own URL with its fragment is a
         // same-document fragment navigation, which loads nothing.
         await down();
         navigate('/next#sec');
         mock.dial();
         const l = await loads(() => mock.failAttempt());
-        expect(l.href).toContain('/next#sec');
-        expect(l.reload).toHaveBeenCalledOnce();
-        expect(l.replace).not.toHaveBeenCalled();
+        expect(expectEntryLoad(l, '/next#sec')._azIdx).toBe(1);
     });
 
     it('an attempt that opens and closes before its mount proof loads nothing', async () => {
@@ -735,8 +747,8 @@ describe('a navigation and a crash', () => {
     });
 
     it('one the server answers with a full load loads its page once, keeping its entry', async () => {
-        // The load names the address bar's page: a reload keeps the entry's state
-        // (`_azIdx`, the transition edges), which `location.replace` would drop.
+        // The load names the address bar's page: its entry's state (`_azIdx`, the
+        // transition edges) goes to the loaded page.
         await connected();
         navigate('/next');
         const ref = mock.navs()[0][2];
@@ -744,23 +756,105 @@ describe('a navigation and a crash', () => {
             mock.frame(null, [[JS_NAVIGATE, '/next', { full: true, replace: true }]], false, ref),
         );
         expect(l.count).toBe(1);
-        expect(l.reload).toHaveBeenCalledOnce();
+        expect(expectEntryLoad(l, '/next')._azIdx).toBe(1);
     });
 
-    it('a full load answering a navigation to page#fragment reloads its entry too', async () => {
-        // The frame carries no fragment, so the answer names the page without it: a
-        // replace would drop the fragment, the reloaded entry keeps it and scrolls there.
+    it('one whose entry state cannot be handed over reloads the entry, which keeps it', async () => {
+        await connected();
+        navigate('/next');
+        const ref = mock.navs()[0][2];
+        const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new Error('denied');
+        });
+        try {
+            const l = await loads(() =>
+                mock.frame(null, [[JS_NAVIGATE, '/next', { full: true }]], false, ref),
+            );
+            // The handover was tried: this is its fallback.
+            expect(set).toHaveBeenCalledWith('arizona:entry', expect.any(String));
+            expect(l.reload).toHaveBeenCalledOnce();
+            expect(l.count).toBe(1);
+        } finally {
+            set.mockRestore();
+        }
+        expect(location.pathname).toBe('/next');
+        expect(history.state._azIdx).toBe(1);
+    });
+
+    /** Answer the last navigation with the full load of `url`. */
+    const answered = (/** @type {string} */ url) =>
+        loads(() =>
+            mock.frame(
+                null,
+                [[JS_NAVIGATE, url, { full: true, replace: true }]],
+                false,
+                mock.navs().at(-1)[2],
+            ),
+        );
+
+    it('a full load answering a Back reloads its entry, which was there before', async () => {
+        await connected();
+        navigate('/next');
+        mock.frame([[OP_REPLACE, 'page', PAGE]], null, false, mock.navs()[0][2]);
+        history.back();
+        await vi.waitFor(() => expect(mock.navs().length).toBe(2));
+        const l = await answered('/start');
+        expect(l.reload).toHaveBeenCalledOnce();
+        expect(l.count).toBe(1);
+        expect(location.pathname).toBe('/start');
+        expect(sessionStorage.getItem('arizona:entry')).toBe(null);
+    });
+
+    it('a full load answering a replace navigation loads its entry', async () => {
+        await connected();
+        mod.applyEffects([[JS_NAVIGATE, '/next', { replace: true }]]);
+        // Until then the entry names what it held: the page on screen.
+        expectEntryLoad(await answered('/next'), '/next');
+    });
+
+    it('a full load answering a replace of the entry a Back led to reloads it', async () => {
+        await connected();
+        navigate('/next');
+        mock.frame([[OP_REPLACE, 'page', PAGE]], null, false, mock.navs()[0][2]);
+        history.back();
+        await vi.waitFor(() => expect(mock.navs().length).toBe(2));
+        // The page on screen is still /next: its name is not what the entry held.
+        mod.applyEffects([[JS_NAVIGATE, '/other', { replace: true }]]);
+        const l = await answered('/other');
+        expect(l.reload).toHaveBeenCalledOnce();
+        expect(location.pathname).toBe('/other');
+    });
+
+    it('a cancelled load of the page on screen leaves an address that still names it', async () => {
+        await connected();
+        navigate('/start');
+        expectEntryLoad(await answered('/start'), '/start', '/start?');
+        const sent = mock.navs().length;
+        navigate('#a');
+        expect(location.href).toBe('http://localhost:3000/start?#a');
+        navigate('/start#b');
+        history.back();
+        await vi.waitFor(() => expect(location.hash).toBe('#a'));
+        history.back();
+        await vi.waitFor(() => expect(location.href).toBe('http://localhost:3000/start?'));
+        history.back();
+        await vi.waitFor(() => expect(location.href).toBe('http://localhost:3000/start'));
+        expect(mock.navs().length).toBe(sent);
+    });
+
+    it('a full load answering a navigation to page#fragment loads its entry too', async () => {
+        // The frame carries no fragment, so the answer names the page without it: the
+        // entry keeps it and the loaded page scrolls there.
         await connected();
         navigate('/next#sec');
         const ref = mock.navs()[0][2];
         const l = await loads(() =>
             mock.frame(null, [[JS_NAVIGATE, '/next', { full: true, replace: true }]], false, ref),
         );
-        expect(l.reload).toHaveBeenCalledOnce();
-        expect(l.replace).not.toHaveBeenCalled();
+        expectEntryLoad(l, '/next#sec');
     });
 
-    it('a full load answering a navigation to page? reloads its entry too', async () => {
+    it('a full load answering a navigation to page? loads its entry too', async () => {
         // An empty query is part of the page the entry names, but the frame asks for
         // `qs: ''`, so the server's answer names the page without the `?`: what the
         // frame asked for decides, not the URL's spelling.
@@ -771,11 +865,10 @@ describe('a navigation and a crash', () => {
         const l = await loads(() =>
             mock.frame(null, [[JS_NAVIGATE, '/next', { full: true, replace: true }]], false, ref),
         );
-        expect(l.reload).toHaveBeenCalledOnce();
-        expect(l.replace).not.toHaveBeenCalled();
+        expectEntryLoad(l, '/next?');
     });
 
-    it('a full load of its page inside a view transition in the reply reloads its entry too', async () => {
+    it('a full load of its page inside a view transition in the reply loads its entry too', async () => {
         // The transition runs the load in its update callback, after the reply has
         // been applied: it still answers that reply's navigation.
         await connected();
@@ -795,7 +888,7 @@ describe('a navigation and a crash', () => {
             );
             expect(updates.length).toBe(1);
             const l = await loads(() => updates[0]());
-            expect(l.reload).toHaveBeenCalledOnce();
+            expectEntryLoad(l, '/next');
             expect(l.count).toBe(1);
         } finally {
             delete (/** @type {any} */ (document).startViewTransition);
@@ -820,8 +913,7 @@ describe('a navigation and a crash', () => {
     });
 
     it('a full load of its page once the address bar names another goes by URL', async () => {
-        // A reload would reload the entry on screen now, not the one the navigation
-        // pushed.
+        // The entry on screen now is not the one the navigation pushed.
         await connected();
         navigate('/next');
         const ref = mock.navs()[0][2];
@@ -833,7 +925,7 @@ describe('a navigation and a crash', () => {
         expect(l.replace).toHaveBeenCalledWith('http://localhost:3000/next');
     });
 
-    it('a full load answering a navigation under a <base href> reloads its entry', async () => {
+    it('a full load answering a navigation under a <base href> loads its entry', async () => {
         // The frame asks for the page the base resolves the link to, `/sub/x`.
         await connected();
         const base = document.createElement('base');
@@ -851,7 +943,7 @@ describe('a navigation and a crash', () => {
                     ref,
                 ),
             );
-            expect(l.reload).toHaveBeenCalledOnce();
+            expectEntryLoad(l, '/sub/x');
             expect(l.count).toBe(1);
         } finally {
             base.remove();
@@ -2908,5 +3000,77 @@ describe('a refused reconnect (4502)', () => {
             mock.resync();
             expect(await during(() => vi.advanceTimersByTime(WAIT))).toBe(0);
         });
+    });
+});
+
+// The state of an entry `loadEntry` loads crosses the load in sessionStorage.
+describe('the state handed over to the page loaded in its entry', () => {
+    const KEY = 'arizona:entry';
+    const STATE = { _azIdx: 3, _azNav: 'patch', mine: 'kept' };
+    /** When this document started, by the clock that stamps the load. */
+    const started = () => Date.now() - performance.now();
+    const hand = (over = {}) =>
+        sessionStorage.setItem(
+            KEY,
+            JSON.stringify({
+                href: 'http://localhost:3000/start#sec',
+                state: STATE,
+                length: history.length,
+                at: started() - 100,
+                ...over,
+            }),
+        );
+    const load = async (state = null) => {
+        history.replaceState(state, '', '/start#sec');
+        await connected();
+    };
+    afterEach(() => sessionStorage.clear());
+
+    it('is given back to the entry, once', async () => {
+        hand();
+        await load();
+        expect(history.state).toEqual(STATE);
+        expect(sessionStorage.getItem(KEY)).toBe(null);
+        // The next navigation counts on from its position.
+        navigate('/next');
+        expect(history.state._azIdx).toBe(4);
+    });
+
+    for (const [name, over, state] of [
+        ['of another URL', { href: 'http://localhost:3000/start' }, null],
+        ['left behind by an earlier entry', { length: 99 }, null],
+        ['of an older load', { at: started() - 6000 }, null],
+        ['with no time', { at: undefined }, null],
+        ['under a state of its own', {}, { own: 1 }],
+        ['that is none', { state: null }, null],
+    ]) {
+        it(`is dropped ${name}`, async () => {
+            hand(over);
+            await load(state);
+            expect(history.state).toEqual(state);
+            expect(sessionStorage.getItem(KEY)).toBe(null);
+        });
+    }
+
+    it('is given back when timeOrigin is off the wall clock', async () => {
+        // As in a renderer older than a sleep or a clock correction.
+        const own = Object.getOwnPropertyDescriptor(performance, 'timeOrigin');
+        const off = performance.timeOrigin - 3_600_000;
+        Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: off });
+        try {
+            hand();
+            await load();
+        } finally {
+            if (own) Object.defineProperty(performance, 'timeOrigin', own);
+            else delete (/** @type {any} */ (performance).timeOrigin);
+        }
+        expect(history.state).toEqual(STATE);
+    });
+
+    it('is dropped when unreadable', async () => {
+        sessionStorage.setItem(KEY, '{');
+        await load();
+        expect(history.state).toBe(null);
+        expect(sessionStorage.getItem(KEY)).toBe(null);
     });
 });
