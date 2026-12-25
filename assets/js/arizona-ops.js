@@ -458,15 +458,6 @@ export function applyOps(ops, resync = false) {
             const az = azOf(op[1]);
             noteChoices(op, el);
             switch (op[0]) {
-                case OP.TEXT:
-                    applyTextOp(el, az, op[2], op[3]);
-                    break;
-                case OP.SET_ATTR:
-                    applySetAttrOp(el, op[2], op[3]);
-                    break;
-                case OP.REM_ATTR:
-                    applyRemAttrOp(el, op[2]);
-                    break;
                 case OP.REPLACE: {
                     // Hold the replacement's roots BEFORE inserting them: a navigate mounts a
                     // view whose id differs, so re-resolving `op[1]` (which names the OUTGOING
@@ -491,22 +482,8 @@ export function applyOps(ops, resync = false) {
                 case OP.REMOVE_NODE:
                     removeEl(el);
                     break;
-                case OP.INSERT:
-                    insertItemEl(el, op[2], op[3], op[4], streams, az);
-                    break;
-                case OP.REMOVE:
-                    removeItemEl(el, op[2], streams, az);
-                    break;
-                case OP.ITEM_PATCH:
-                    applyItemPatch(el, op[2], op[3], streams, az);
-                    break;
-                case OP.MOVE:
-                    moveItemEl(el, op[2], op[3], streams, az);
-                    break;
-                case OP.LIST_PATCH:
-                    applyListPatch(el, az, op[2]);
-                    break;
                 default:
+                    if (applyElementOp(op, el, az, streams)) break;
                     // Silence here would let a version-skewed or retired op (code 3,
                     // for one) diverge the DOM from server state with no symptom but
                     // "it didn't update". Mirrors applyItemOps, which already warns.
@@ -1078,39 +1055,54 @@ function applyItemOps(item, innerOps, streams = null) {
             }
             const el = found.el;
             noteChoices(op, el);
-            switch (op[0]) {
-                case OP.TEXT:
-                    applyTextOp(el, az, op[2], op[3]);
-                    break;
-                case OP.SET_ATTR:
-                    applySetAttrOp(el, op[2], op[3]);
-                    break;
-                case OP.REM_ATTR:
-                    applyRemAttrOp(el, op[2]);
-                    break;
-                case OP.INSERT:
-                    insertItemEl(el, op[2], op[3], op[4], streams, az);
-                    break;
-                case OP.REMOVE:
-                    removeItemEl(el, op[2], streams, az);
-                    break;
-                case OP.ITEM_PATCH:
-                    applyItemPatch(el, op[2], op[3], streams, az);
-                    break;
-                case OP.MOVE:
-                    moveItemEl(el, op[2], op[3], streams, az);
-                    break;
-                case OP.LIST_PATCH:
-                    applyListPatch(el, az, op[2]);
-                    break;
-                default:
-                    console.warn(`[arizona] item op ${op[0]} not recognized; skipping`);
-            }
+            if (!applyElementOp(op, el, az, streams))
+                console.warn(`[arizona] item op ${op[0]} not recognized; skipping`);
         } catch (err) {
             console.error('[arizona] item op %s failed; skipping', op[0]);
             reportCaught(err);
         }
     }
+}
+
+/**
+ * Apply an op that acts on its resolved target alone, the same at the top level and
+ * inside an item. Returns false, touching nothing, for any other op.
+ * @param {Array<*>} op
+ * @param {Element} el
+ * @param {string} az
+ * @param {StreamCache|null} streams
+ * @returns {boolean}
+ */
+function applyElementOp(op, el, az, streams) {
+    switch (op[0]) {
+        case OP.TEXT:
+            applyTextOp(el, az, op[2], op[3]);
+            break;
+        case OP.SET_ATTR:
+            applySetAttrOp(el, op[2], op[3]);
+            break;
+        case OP.REM_ATTR:
+            applyRemAttrOp(el, op[2]);
+            break;
+        case OP.INSERT:
+            insertItemEl(el, op[2], op[3], op[4], streams, az);
+            break;
+        case OP.REMOVE:
+            removeItemEl(el, op[2], streams, az);
+            break;
+        case OP.ITEM_PATCH:
+            applyItemPatch(el, op[2], op[3], streams, az);
+            break;
+        case OP.MOVE:
+            moveItemEl(el, op[2], op[3], streams, az);
+            break;
+        case OP.LIST_PATCH:
+            applyListPatch(el, az, op[2]);
+            break;
+        default:
+            return false;
+    }
+    return true;
 }
 
 /**
