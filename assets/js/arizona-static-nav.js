@@ -16,13 +16,10 @@ import { host } from './arizona-host.js';
 import { parseTransitionAttr, runTransition } from './arizona-transitions.js';
 import { isFragmentOfPage, loadPage, pageUrl } from './arizona-util.js';
 
-/** Head elements that go with the page and belong nowhere else. */
-const HEAD_ONLY =
-    'title:not(svg *),meta[name],meta[property],' +
-    'link:is([rel=canonical],[rel=alternate],[rel=prev],[rel=next])';
-
 /** The head elements that go with the page: a swap puts the new page's in. */
-const PAGE_HEAD = `${HEAD_ONLY},meta[itemprop],script[type$=json]`;
+const PAGE_HEAD =
+    'title,meta[name],meta[property],meta[itemprop],script[type$=json],' +
+    'link:is([rel=canonical],[rel=alternate],[rel=prev],[rel=next])';
 
 /** What only the browser's own parser runs or attaches. */
 const NEEDS_LOAD = 'script:not([type$=json]),template[shadowrootmode]';
@@ -34,6 +31,12 @@ const NEEDS_LOAD = 'script:not([type$=json]),template[shadowrootmode]';
  */
 const PATIENCE = 200;
 
+/** Where `_pageOf` crosses a reload, in sessionStorage. */
+const PAGES_KEY = 'arizona:pages';
+
+/** How many entries are kept there: about what a browser keeps in a tab's history. */
+const PAGES_MAX = 100;
+
 /** What `arizona_static` rendered around the view, hashed: none while not bound. */
 let _shell = /** @type {string|undefined} */ (undefined);
 let _head = '';
@@ -44,8 +47,8 @@ let _loadedFrom = '';
 /** The policy this document runs under, once asked for: null when it cannot be told. */
 let _policy = /** @type {Promise<string|null>|null} */ (null);
 
-/** The fetched pages that came with another policy. @type {WeakSet<Document>} */
-const _otherPolicy = new WeakSet();
+/** The fetched pages only a load can show, whatever they hold. @type {WeakSet<Document>} */
+const _needLoad = new WeakSet();
 
 /** The root view on screen, wherever it is now. @type {Element|null} */
 let _view = null;
@@ -70,17 +73,36 @@ let _coming = null;
 /** Of the navigation answered last. @type {AbortSignal|null} */
 let _signal = null;
 
+/** A URL the browser opens as a page; any other it hands to a program (`mailto:`). */
+const PAGE_URL = /^(https?|blob|data|file|about):/;
+
+/** Whether what ended that navigation opens no page (a download, a `mailto:`). */
+let _outlived = false;
+
 /** The page the entry of the navigation starting now is of, when not the one on screen. */
 let _answer = /** @type {{id: string}|null} */ (null);
 
-/** The page each entry shows, by its key: app code may push any URL for one. */
-const _pageOf = /** @type {Map<string, string>} */ (new Map());
+/**
+ * The page each entry shows, by its key, as app code may push any URL for one; beside
+ * it the URL the entry had then. A page loaded in the place of another keeps the key.
+ */
+const _pageOf = /** @type {Map<string, [page: string, url: string]>} */ (new Map());
 
 /** @returns {any} */
 const navigation = () => /** @type {any} */ (window).navigation;
 
 /** @param {URL|Location} u */
 const withoutHash = (u) => u.origin + u.pathname + u.search;
+
+/** @param {string} url */
+const bare = (url) => withoutHash(new URL(url));
+
+/**
+ * Whether two URLs are of one file of the site, whatever their queries.
+ * @param {string|undefined} a
+ * @param {string} b
+ */
+const sameFile = (a, b) => a?.split(/[?#]/)[0] === b.split(/[?#]/)[0];
 
 /** @param {Document} doc */
 const shellOf = (doc) => embedOf(doc)?.dataset.shell;
@@ -201,7 +223,13 @@ function giveUp() {
  * @param {any} e
  */
 function onNavigate(e) {
-    if (e.defaultPrevented || e.downloadRequest !== null) return;
+    if (e.defaultPrevented) return;
+    if (e.downloadRequest !== null || !PAGE_URL.test(e.destination.url)) {
+        // The browser ended the navigation under way for it, though it takes the user
+        // nowhere: the page on its way still comes.
+        _outlived = true;
+        return;
+    }
     _answer = null;
     const { key, sameDocument, url } = e.destination;
     const traverse = e.navigationType === 'traverse';
@@ -222,26 +250,28 @@ function onNavigate(e) {
         });
         return;
     }
-    const id = (traverse && _pageOf.get(key)) || withoutHash(to);
+    const id = (traverse && _pageOf.get(key)?.[0]) || withoutHash(to);
     const ours = traverse ? id !== _shown : _ahead && !(written && !_coming);
     if (!command && !(sameDocument && ours)) return;
     if (written && !_coming?.event) {
         // The page on its way gets an entry of its own: this one is still of the page
         // it was made for.
-        _answer = { id: _pageOf.get(navigation().currentEntry.key) ?? id };
+        _answer = { id: _pageOf.get(navigation().currentEntry.key)?.[0] ?? id };
         return;
     }
     /** @type {Coming} */
-    const coming = command ?? (written ? _coming : fetchComing(to, id));
+    const coming =
+        command ?? (written ? _coming : fetchComing(to, sameFile(id, url) ? id : withoutHash(to)));
     coming.event ??= e;
     _answer = coming;
     // Ended with no navigation in its place: the browser's Stop, or an app listener.
     e.signal.addEventListener('abort', () =>
         setTimeout(() => {
-            if (_coming === coming && _signal === e.signal) giveUp();
+            if (_coming === coming && _signal === e.signal && !_outlived) giveUp();
         }),
     );
     _signal = e.signal;
+    _outlived = false;
     e.intercept({
         // A write has no scroll position of its own, where Back has one to restore.
         scroll: coming.noscroll || written ? 'manual' : 'after-transition',
@@ -250,7 +280,8 @@ function onNavigate(e) {
             // captures the new page as soon as its callback returns.
             const doc = coming.doc ?? (await coming.page);
             // Neither when the browser stops it, nor when the page is left.
-            const over = () => e.signal.aborted || _coming !== coming;
+            const over = () =>
+                _coming !== coming || (e.signal.aborted && !(_outlived && _signal === e.signal));
             if (over()) return;
             if (!doc || !fits(doc)) {
                 leaveFor(to, doc);
@@ -277,7 +308,82 @@ function onNavigate(e) {
 /** An entry was made or gone to: of the page it was answered with, or the one here. */
 function onEntryChange() {
     _ahead = _answer !== null;
-    _pageOf.set(navigation().currentEntry.key, _answer?.id ?? _shown);
+    const { key, url } = navigation().currentEntry;
+    const page = /** @type {[string, string]} */ ([_answer?.id ?? _shown, bare(url)]);
+    // A scroll-spy writes the same entry over and over.
+    if (String(_pageOf.get(key)) === String(page)) return;
+    _pageOf.set(key, page);
+    keepPages();
+}
+
+/** The entries this document made, or has after a reload. @returns {any[]} */
+const ownEntries = () =>
+    navigation()
+        .entries()
+        .filter((/** @type {any} */ e) => e.sameDocument);
+
+/** What was kept of `_pageOf`, by this document or another of the tab. */
+function keptPages() {
+    try {
+        return /** @type {typeof _pageOf} */ (
+            new Map(JSON.parse(sessionStorage.getItem(PAGES_KEY) ?? '[]'))
+        );
+    } catch {
+        /* no storage, or not ours */
+        return new Map();
+    }
+}
+
+/**
+ * Keep `_pageOf` for a reload. Of this document's entries only: an iframe of the site
+ * keeps its own beside them, as does a document that came after this one.
+ */
+function keepPages() {
+    const pages = keptPages();
+    for (const { key } of ownEntries()) {
+        const page = _pageOf.get(key);
+        pages.delete(key);
+        if (page) pages.set(key, page);
+    }
+    try {
+        // Not left as it was when the write is refused (a full storage): it would name
+        // the wrong page for an entry another took since.
+        sessionStorage.removeItem(PAGES_KEY);
+        sessionStorage.setItem(PAGES_KEY, JSON.stringify([...pages].slice(-PAGES_MAX)));
+    } catch {
+        /* no storage: after a reload, an entry is of the page its URL names */
+    }
+}
+
+/**
+ * Take up the history as this page finds it. After a reload the document has the entries
+ * of the one before it, and app code may have pushed some before `start()`.
+ */
+function recallPages() {
+    const { currentEntry } = navigation();
+    const entries = ownEntries();
+    if (!_loadedFrom) {
+        // Not `location`, which app code may have written since.
+        const [load] = performance.getEntriesByType?.('navigation') ?? [];
+        _loadedFrom = bare(load?.name ?? location.href);
+        const kept = keptPages();
+        for (const { key, url } of entries) {
+            const page = kept.get(key);
+            if (page?.[1] === bare(url)) _pageOf.set(key, page);
+        }
+        // The entry loaded is this one, or the last one before what app code pushed since.
+        // What it was of holds only when the host answers both with one file.
+        _shown =
+            [currentEntry, ...entries.reverse()]
+                .map(({ key }) => kept.get(key))
+                .find((page) => page?.[1] === _loadedFrom && sameFile(page[0], _loadedFrom))?.[0] ??
+            _loadedFrom;
+    }
+    if (!_ahead) _pageOf.set(currentEntry.key, [_shown, bare(currentEntry.url)]);
+    for (const { key, url } of entries)
+        if (sameFile(url, _shown) && !sameFile(_pageOf.get(key)?.[0], url))
+            _pageOf.set(key, [_shown, bare(url)]);
+    keepPages();
 }
 
 /**
@@ -307,8 +413,9 @@ function leaveFor(to, doc) {
  * @param {PageTransitionEvent} e
  */
 function onPageShow(e) {
-    const page = _pageOf.get(navigation().currentEntry.key) || withoutHash(location);
-    if (e.persisted && page !== _shown) leaveFor(new URL(location.href));
+    if (!e.persisted) return;
+    const page = _pageOf.get(navigation().currentEntry.key)?.[0] || withoutHash(location);
+    if (page !== _shown) leaveFor(new URL(location.href));
 }
 
 /** The headers that decide what a page may do. @param {Response} r */
@@ -324,14 +431,29 @@ const policyOf = (r) =>
  * host each time, and some hosts answer one with other headers.
  */
 function ownPolicy() {
-    _policy ??= fetch(_loadedFrom, { cache: 'force-cache' }).then(
-        (r) => {
-            r.body?.cancel();
-            return r.status === 200 && !r.redirected ? policyOf(r) : null;
-        },
-        () => null,
-    );
+    _policy ??= fetch(_loadedFrom, { cache: 'force-cache' })
+        .then(async (r) => {
+            // A head that ended early left in the body what no swap takes out.
+            const told = r.status === 200 && !r.redirected && !headEndsEarly(await r.text());
+            return told ? policyOf(r) : null;
+        })
+        .catch(() => null);
     return _policy;
+}
+
+/** @param {string} html */
+const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+
+/**
+ * Whether an element of the head (an <img>, one in a <noscript> too for a parser with
+ * scripting off) ends it for the parser: what follows, a style or a script, is then in
+ * the body, where a swap leaves it behind and a layout may have some of its own. Cut
+ * where `data-shell` starts to cover the document, so what comes after is the same.
+ * @param {string} html
+ */
+function headEndsEarly(html) {
+    const end = html.search(/<\/head/i);
+    return end >= 0 && parse(html.slice(0, end)).body.hasChildNodes();
 }
 
 /**
@@ -346,12 +468,13 @@ async function fetchPage(url, signal) {
         const r = await fetch(url, { signal });
         const type = r.headers.get('content-type') || '';
         if (r.status !== 200 || r.redirected || !/^text\/html\b/i.test(type)) return null;
-        const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+        const html = await r.text();
+        const doc = parse(html);
         // Parsed with scripting off, which makes elements of what a page with scripts
         // holds as text.
         for (const el of doc.querySelectorAll('noscript')) el.replaceChildren();
         // Nor is one that cannot be told the same as any.
-        if (policyOf(r) !== (await own)) _otherPolicy.add(doc);
+        if (policyOf(r) !== (await own) || headEndsEarly(html)) _needLoad.add(doc);
         return doc;
     } catch {
         return null;
@@ -368,10 +491,7 @@ function fits(doc) {
     return (
         shellOf(doc) === _shell &&
         headOf(doc) === _head &&
-        !_otherPolicy.has(doc) &&
-        // An <img> in a head's <noscript> (a tracking pixel) ends the head for a parser
-        // with scripting off: a swap would lose what follows it.
-        !doc.body.querySelector(HEAD_ONLY) &&
+        !_needLoad.has(doc) &&
         view !== null &&
         !view.querySelector(NEEDS_LOAD) &&
         // A popped-out root is not in this document to swap.
@@ -410,13 +530,13 @@ function swap(doc, id) {
  */
 export function bindNavigation(signal) {
     whenParsed(() => {
-        if (!navigation()) return;
+        // Nor in a sandboxed frame, whose document has no entries.
+        if (!navigation()?.currentEntry) return;
         _shell = shellOf(document);
         if (_shell === undefined) return;
         _head = headOf(document);
         _view = rootOf(document);
-        _shown = withoutHash(location);
-        _loadedFrom ||= _shown;
+        recallPages();
         navigation().addEventListener('navigate', onNavigate, { signal });
         navigation().addEventListener('currententrychange', onEntryChange, { signal });
         // Else a page kept for Back would come back to a click made before it left.

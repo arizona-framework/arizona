@@ -619,6 +619,13 @@ generate_nav_site() ->
                     ~"<noscript><img src=\"/p.gif\"></noscript><meta name=\"late\" content=\"x\">"
             }),
             Page(~"style", #{head => ~"<style>h1 { color: green }</style>"}),
+            Page(~"late-style", #{
+                head =>
+                    ~"<noscript><img src=\"/p.gif\"></noscript><style>h1 { color: green }</style>"
+            }),
+            Page(~"late-script", #{
+                head => ~"<img src=\"/p.gif\"><script>window.ran = true</script>"
+            }),
             {arizona_static_nav_page, ~"shell/index.html", #{
                 bindings => #{title => ~"SHELL"},
                 layouts => [{arizona_static_nav_layout, marks_page}]

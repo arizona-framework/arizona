@@ -503,6 +503,7 @@ function isShownPage(u) {
  */
 function shownAgain() {
     _unloadingToOtherPage = false;
+    _replacingEntry = false;
     pageStayed();
 }
 
@@ -720,6 +721,9 @@ let _teardown = null;
  * screen again.
  */
 let _unloadingToOtherPage = false;
+
+/** A load of ours is to take the current entry over (`location.replace`). */
+let _replacingEntry = false;
 
 /**
  * `history.state` as the page began to unload, `undefined` when nothing told (iOS Safari
@@ -1700,6 +1704,7 @@ function leavePage(url, replace, recover = false) {
         // A replace finishes a navigation whose entry already names `url`, so the
         // scroll on screen is not that entry's to keep (see _unloadingToOtherPage).
         _unloadingToOtherPage = Boolean(replace);
+        _replacingEntry = Boolean(replace);
         const bare = location.href.split('#')[0];
         if (own && isOwnPage(u, own)) {
             // The load answering this page's own navigation, of the page its frame
@@ -1799,6 +1804,7 @@ function loadEntry() {
     }
     _shownAlias = same ? shown : null;
     _unloadingToOtherPage = false;
+    _replacingEntry = true;
     location.replace(href);
 }
 
@@ -2933,6 +2939,11 @@ export function connect(endpoint, params = {}) {
             if (_leavingState === undefined || _leavingState === history.state) stampUnloadScroll();
             _leavingState = undefined;
             _unloadingToOtherPage = false;
+            // WebKit hands the entry's 'manual' on to the page that takes it over, which
+            // may have no client to restore its scroll. Not as the load starts: one the
+            // user cancels leaves this page live, and nothing tells of it.
+            if (_replacingEntry) history.scrollRestoration = 'auto';
+            _replacingEntry = false;
             forgetRefusal();
             pageStayed();
             // A queued keep_alive fetch must not wait for a settle the page may
@@ -2968,7 +2979,10 @@ export function connect(endpoint, params = {}) {
             // worker. A restore is semantically a reconnect: the DOM exists
             // with evolved live state, so the server must resync it.
             _traverseByUser = false;
-            if (e.persisted) _entryIsNew = false;
+            if (e.persisted) {
+                _entryIsNew = false;
+                history.scrollRestoration = 'manual';
+            }
             if (e.persisted && !_worker) spawnWorker(true);
         },
         { signal },
@@ -2996,6 +3010,7 @@ export function connect(endpoint, params = {}) {
         cancelNavLoad();
         setPendingScroll(null);
         _unloadingToOtherPage = false;
+        _replacingEntry = false;
         pageStayed();
         armPendingTransition(null);
         _heldFrames = null;

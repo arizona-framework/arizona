@@ -759,6 +759,70 @@ describe('a navigation and a crash', () => {
         expect(expectEntryLoad(l, '/next')._azIdx).toBe(1);
     });
 
+    describe('the load of its entry', () => {
+        const asksFor = async (/** @type {string} */ path) => {
+            await connected();
+            navigate(path);
+        };
+        const answer = (url = '/next', opts = {}) =>
+            loads(() =>
+                mock.frame(
+                    null,
+                    [[JS_NAVIGATE, url, { full: true, ...opts }]],
+                    false,
+                    mock.navs().at(-1)[2],
+                ),
+            );
+        const fire = (/** @type {string} */ type, persisted = false) =>
+            window.dispatchEvent(new PageTransitionEvent(type, { persisted }));
+
+        it('is a reload once the page came back from the cache', async () => {
+            await asksFor('/next');
+            // Left, and restored, with the entry there before.
+            fire('pagehide', true);
+            fire('pageshow', true);
+            mock.open(true);
+            mock.resync();
+            const l = await answer();
+            expect(l.reload).toHaveBeenCalledOnce();
+            expect(l.replace).not.toHaveBeenCalled();
+        });
+
+        // The entry is named after the page on screen meanwhile.
+        it("keeps that page's scroll, for one that leaves it on screen", async () => {
+            await asksFor('/next');
+            expectEntryLoad(await answer('/next', { replace: true }), '/next');
+            window.dispatchEvent(new Event('beforeunload'));
+            expect(history.state?._azScroll).toBeDefined();
+        });
+
+        // WebKit gives the entry's to the page that takes it over.
+        for (const [what, url, opts, left] of /** @type {Array<[string, string, any, string]>} */ ([
+            ['its own page', '/next', {}, 'auto'],
+            ['another page in its place', '/login', { replace: true }, 'auto'],
+            ['another page in an entry of its own', '/login', {}, 'manual'],
+        ]))
+            it(`leaves the scroll restoration '${left}' to ${what}, as this one goes`, async () => {
+                await asksFor('/next');
+                await answer(url, opts);
+                // It may still be cancelled, and this page stays.
+                expect(history.scrollRestoration).toBe('manual');
+                fire('pagehide', true);
+                expect(history.scrollRestoration).toBe(left);
+                fire('pageshow', true);
+                expect(history.scrollRestoration).toBe('manual');
+            });
+
+        it('is no longer under way once another page is shown', async () => {
+            await asksFor('/next');
+            await answer();
+            navigate('/c');
+            mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, mock.navs().at(-1)[2]);
+            fire('pagehide');
+            expect(history.scrollRestoration).toBe('manual');
+        });
+    });
+
     it('one whose entry state cannot be handed over reloads the entry, which keeps it', async () => {
         await connected();
         navigate('/next');
