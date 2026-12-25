@@ -1516,6 +1516,20 @@ function settleNavReplies(ref, resync) {
 }
 
 /**
+ * Take a navigation's scroll and view transition out of the globals, so the resync
+ * does not consume them, and return them (`null` for one it does not hold).
+ * @param {number} ref
+ * @param {typeof _pendingTransition} own
+ */
+function disarmNav(ref, own) {
+    const scroll = _pendingScroll?.ref === ref ? _pendingScroll : null;
+    if (scroll) setPendingScroll(null);
+    const transition = own !== null && own === _pendingTransition ? own : null;
+    if (transition) armPendingTransition(null);
+    return { scroll, transition };
+}
+
+/**
  * A socket that went away owes no more replies. An open page-swap window waits
  * for the reconnect's resync instead, and a transition waiting for a reply no
  * longer comes would otherwise sit armed until something re-armed it.
@@ -1535,10 +1549,7 @@ function dropOwedReplies() {
     _navOwed.clear();
     if (last) {
         const [ref, { kind, path, qs, href, own, acted }] = last;
-        const scroll = _pendingScroll?.ref === ref ? _pendingScroll : null;
-        if (scroll) setPendingScroll(null);
-        const transition = own !== null && own === _pendingTransition ? own : null;
-        if (transition) armPendingTransition(null);
+        const { scroll, transition } = disarmNav(ref, own);
         // None is pending: a navigation sent on a live socket supersedes the
         // pending one, so an owed one and a pending one never coexist.
         _pendingNav = {
@@ -1601,10 +1612,7 @@ function sendNav(kind, path, qs, ref = nextRef(), own = null, href = location.hr
     }
     if (!_connected) {
         // Its scroll and transition go with it: the resync must not consume them.
-        const scroll = _pendingScroll?.ref === ref ? _pendingScroll : null;
-        if (scroll) setPendingScroll(null);
-        const transition = own !== null && own === _pendingTransition ? own : null;
-        if (transition) armPendingTransition(null);
+        const { scroll, transition } = disarmNav(ref, own);
         if (!navWaits()) return;
         // Back (or any navigation) to the page on screen: nothing is left to carry,
         // so the pending one is dropped rather than replaced, and its scroll lands
