@@ -202,6 +202,45 @@ test('the entry keeps its state, fragment and scroll when the loaded page has th
     await expect.poll(entry).toMatchObject({ at: '/wizard-2#sec', idx: 1, y: 900 });
 });
 
+// WebKit gives the entry's `scrollRestoration` to the page that takes it over.
+for (const [name, go] of [
+    ['answering a navigate', (page) => follow(page, '/no-client')],
+    [
+        'a full navigate in place of this page',
+        (page) =>
+            page.evaluate(() => {
+                const b = document.createElement('button');
+                b.setAttribute('az-click', '[10,"/no-client",{"full":true,"replace":true}]');
+                document.body.appendChild(b);
+                b.click();
+            }),
+    ],
+]) {
+    test(`a loaded page with no client keeps its scroll: ${name}`, async ({ page }) => {
+        await page.route('**/no-client', (route) =>
+            route.fulfill({
+                contentType: 'text/html',
+                body: '<h1>Plain</h1><div style="height: 5000px"></div>',
+            }),
+        );
+        await page.goto('/');
+        await wsReady(page);
+        await go(page);
+        await expect(heading(page)).toHaveText('Plain');
+        expect(await page.evaluate(() => history.scrollRestoration)).toBe('auto');
+        const y = () => page.evaluate(() => Math.round(window.scrollY)).catch(() => null);
+        await page.evaluate(() => window.scrollTo(0, 900));
+        await page.waitForTimeout(500); // past the browser's own save of it
+        await page.goto('/about');
+        await page.goBack();
+        await expect(heading(page)).toHaveText('Plain');
+        await expect.poll(y).toBe(900);
+        await page.waitForTimeout(500);
+        await page.reload();
+        await expect.poll(y).toBe(900);
+    });
+}
+
 test('a cancelled load leaves the address naming the page on screen', async ({ page }) => {
     await page.goto('/');
     await wsReady(page);
@@ -223,6 +262,7 @@ test('a cancelled load leaves the address naming the page on screen', async ({ p
     await expect.poll(() => prompts).toBe(1);
     await expect.poll(path(page)).toBe('/about');
     await expect(heading(page)).toHaveText('About');
+    expect(await page.evaluate(() => history.scrollRestoration)).toBe('manual');
     // Still live: an SPA navigate is served over the socket.
     await follow(page, '/scroll-home');
     await expect(heading(page)).toHaveText('Scroll Home');

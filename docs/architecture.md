@@ -2788,8 +2788,8 @@ client would take a child's marker for it. The head stays out because pages diff
 the client replaces the title, the named, `property` and `itemprop` metas, the canonical,
 `alternate`, `prev` and `next` links and the JSON scripts, and requires every other element to be
 equal. It compares the head as it is when the client starts, so a script that adds any element to
-it earlier makes every page load. So does a tracking pixel in the head (an `<img>` in a
-`<noscript>`) with other tags after it.
+it earlier makes every page load. So does an `<img>` in the head, a tracking pixel in a `<noscript>`
+included: it ends the head for the parser, so put it in the body.
 
 Anything else loads the page: another shell or head, another policy header, a script or a
 declarative shadow root in the view (both need the browser's own parser), a status other than `200`,
@@ -2798,7 +2798,9 @@ Navigation API. The page is fetched before the browser is told of the navigation
 never shows the tab as loading; past 200 ms the navigation starts without it, and the browser shows
 the new address and the loading tab as for any slow link. A newer navigation gives up the one still
 waiting. Whichever way a page ends up loaded, it gets a document of its own, so Back from it is a
-real navigation even where no client answers (a 404 page). `?local` values start at the new page's
+real navigation even where no client answers (a 404 page). The entries app code pushes on a page stay
+that page's, after a reload too (kept in `sessionStorage`; without it, those whose URL differs only
+in its query): Back and Forward among them fetch nothing. `?local` values start at the new page's
 initial, as on a live navigate, hooks are destroyed and mounted, and the event names of every page
 visited stay proven. Unlike a live page's, Back and Forward do not replay a link's `az_transition`.
 

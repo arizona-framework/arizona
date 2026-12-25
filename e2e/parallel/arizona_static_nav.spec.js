@@ -325,6 +325,29 @@ test.describe('which navigation wins', () => {
         await seesPage(site, 'A');
     });
 
+    test('the page on its way, over a download', async ({ site, host }) => {
+        await site.evaluate(() => {
+            const a = Object.assign(document.createElement('a'), { id: 'file', download: '' });
+            a.href = '/plain.txt';
+            document.body.append(a);
+            window.scrollTo(0, 700);
+        });
+        const release = holdBack(host, '/b/');
+        await site.evaluate(() => document.getElementById('nav-b').click());
+        await expect.poll(() => path(site)).toBe('/b/');
+        const download = site.waitForEvent('download');
+        await site.evaluate(() => document.getElementById('file').click());
+        await download;
+        await seesPage(site, 'A');
+        release();
+        await seesPage(site, 'B');
+        await expect.poll(() => scrollY(site)).toBe(0);
+        expect(await swapped(site)).toBe(true);
+        expect(path(site)).toBe('/b/');
+        await site.goBack();
+        await seesPage(site, 'A');
+    });
+
     test('Back restores the scroll, over the entry a scroll-spy writes', async ({ site, host }) => {
         await site.evaluate(() => window.scrollTo(0, 700));
         await site.evaluate(() => document.getElementById('nav-b').click());
@@ -484,6 +507,114 @@ test.describe('the browser keeps', () => {
     });
 });
 
+// What is on screen is the document's, whichever page its history was made on.
+test.describe('the entries of a page, once it is reloaded', () => {
+    const query = (page) => new URL(page.url()).search;
+    /** Mark the page, so a test can tell it from one swapped in or loaded. */
+    const mark = async (page, host) => {
+        await page.waitForFunction(() => window.stop);
+        await page.evaluate(() => {
+            document.getElementById('local').textContent = 'mine';
+        });
+        host.log.length = 0;
+    };
+    const untouched = async (page, host) => {
+        await expect(page.locator('#local')).toHaveText('mine');
+        // The browser may ask for an icon.
+        expect(host.log.filter((asked) => !asked.startsWith('image'))).toEqual([]);
+    };
+
+    test('fetch nothing', async ({ site, host }) => {
+        await site.evaluate(() => {
+            history.pushState({}, '', '?q=1');
+            history.pushState({}, '', '?q=2');
+        });
+        await site.reload();
+        await mark(site, host);
+        await site.goBack();
+        await expect.poll(() => query(site)).toBe('?q=1');
+        await site.goBack();
+        await expect.poll(() => query(site)).toBe('');
+        await site.goForward();
+        await expect.poll(() => query(site)).toBe('?q=1');
+        await untouched(site, host);
+        // Another page is still one to swap in.
+        await site.click('#nav-b');
+        await seesPage(site, 'B');
+        await site.goBack();
+        await seesPage(site, 'A');
+    });
+
+    test('nor one whose URL is no file of the site', async ({ site, host }) => {
+        await site.evaluate(() => {
+            history.pushState({}, '', '/a/step/');
+            history.back();
+        });
+        await expect.poll(() => path(site)).toBe('/a/');
+        await site.reload();
+        await mark(site, host);
+        await site.goForward();
+        await expect.poll(() => path(site)).toBe('/a/step/');
+        await untouched(site, host);
+    });
+
+    test('but one whose URL is another page shows that page', async ({ site }) => {
+        await site.evaluate(() => {
+            history.pushState({}, '', '/b/');
+            history.pushState({}, '', '/b/#deep');
+            history.back();
+        });
+        await expect.poll(() => path(site)).toBe('/b/');
+        await site.reload();
+        await seesPage(site, 'B');
+        await site.waitForFunction(() => window.stop);
+        await site.goForward();
+        await expect.poll(() => path(site)).toBe('/b/#deep');
+        await seesPage(site, 'B');
+        await site.goBack();
+        await site.goBack();
+        await seesPage(site, 'A');
+    });
+
+    test('with no storage, by their URLs', async ({ page, host }) => {
+        await page.addInitScript(() => {
+            Object.defineProperty(window, 'sessionStorage', {
+                get() {
+                    throw new Error('denied');
+                },
+            });
+        });
+        await page.goto(`${host.url}/a/`);
+        await page.waitForFunction(() => window.stop);
+        await page.click('#nav-b');
+        await seesPage(page, 'B');
+        await page.evaluate(() => history.pushState({}, '', '?q=1'));
+        await page.reload();
+        await mark(page, host);
+        await page.goBack();
+        await expect.poll(() => query(page)).toBe('');
+        await untouched(page, host);
+        await page.goBack();
+        await seesPage(page, 'A');
+    });
+
+    test('are the ones made before start() too', async ({ page, host }) => {
+        await page.addInitScript(() => {
+            if (history.state === null) history.pushState({ early: true }, '', '/early/');
+        });
+        await page.goto(`${host.url}/a/`);
+        await mark(page, host);
+        // Playwright's own address stays behind in Firefox here.
+        const shown = () => page.evaluate(() => location.pathname);
+        expect(await shown()).toBe('/early/');
+        await page.evaluate(() => history.back());
+        await expect.poll(shown).toBe('/a/');
+        await page.evaluate(() => history.forward());
+        await expect.poll(shown).toBe('/early/');
+        await untouched(page, host);
+    });
+});
+
 // A document runs under the policy it was loaded with, whatever is swapped into it.
 test.describe('the policy of a page', () => {
     const NO_HANDLERS = { 'content-security-policy': "script-src-attr 'none'" };
@@ -517,6 +648,8 @@ test.describe('a load, and Back after it', () => {
         ['a root the compiler did not mark', '/helper/', 'HELPER'],
         ['another style in the head', '/style/', 'STYLE'],
         ['a <noscript> image before a meta in the head', '/pixel/', 'PIXEL'],
+        ['a style after a <noscript> image in the head', '/late-style/', 'LATE-STYLE'],
+        ['a script after an image in the head', '/late-script/', 'LATE-SCRIPT'],
         ['a script in the view', '/script/', 'SCRIPT'],
         ['another layout, at a fragment', '/shell/#deep', 'SHELL'],
     ])
@@ -526,7 +659,7 @@ test.describe('a load, and Back after it', () => {
             await seesPage(site, title);
             expect(await swapped(site)).toBe(false);
             expect(path(site)).toBe(url);
-            if (title === 'SCRIPT') expect(await site.evaluate(() => window.ran)).toBe(true);
+            if (title.endsWith('SCRIPT')) expect(await site.evaluate(() => window.ran)).toBe(true);
             await site.goBack();
             await seesPage(site, 'A');
             expect(path(site)).toBe('/a/');
@@ -591,6 +724,22 @@ test.describe('a load, and Back after it', () => {
         await seesPage(site, 'B');
         expect(await swapped(site)).toBe(false);
     });
+});
+
+test('a sandboxed frame, with no history entries: starts, and links load', async ({
+    page,
+    host,
+}) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    // Its origin is no other's, the script's included.
+    host.headers['/js/arizona-static.min.js'] = { 'access-control-allow-origin': '*' };
+    await page.setContent(`<iframe sandbox="allow-scripts" src="${host.url}/a/"></iframe>`);
+    const frame = page.frameLocator('iframe');
+    await expect.poll(() => page.frames()[1]?.evaluate(() => typeof window.stop)).toBe('function');
+    await frame.locator('#nav-b').click();
+    await expect(frame.locator('h1')).toHaveText('B');
+    expect(errors).toEqual([]);
 });
 
 test('no Navigation API: links and commands load', async ({ page, host }) => {
