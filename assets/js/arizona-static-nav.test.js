@@ -635,17 +635,24 @@ describe('the navigations answered', () => {
     });
 });
 
-// The browser's own scroll follows the stylesheet, and takes no behavior.
 // Firefox goes to a fragment once in a document, so a second time is the client's.
 describe('the fragment of a page that came', () => {
     /** @type {any} */
     let seen;
     beforeEach(() => {
         seen = vi.fn(function (/** @type {any} */ options) {
-            return [/** @type {any} */ (this).id, options];
+            const { id, name } = /** @type {any} */ (this);
+            return [id || name, options];
         });
         Element.prototype.scrollIntoView = seen;
-        serve(pageHtml('B', { view: '<h2 id="sec">S</h2><h2 id="caf\u00e9">C</h2>' }));
+        serve(
+            pageHtml('B', {
+                view:
+                    '<h2 id="sec">S</h2><h2 id="caf\u00e9">C</h2><h2 id="%41">%</h2><h2 id="A">A</h2>' +
+                    '<a name="old">O</a><details><p hidden="until-found"><i id="in">I</i></p></details>',
+            }),
+        );
+        vi.stubGlobal('CSS', { escape: (/** @type {string} */ id) => id });
     });
     afterEach(() => {
         delete (/** @type {any} */ (Element.prototype).scrollIntoView);
@@ -655,10 +662,28 @@ describe('the fragment of a page that came', () => {
     it('is scrolled to at once', async () => {
         await go('/b/#sec', { sourceElement: link() });
         await go('/b/?q#caf%C3%A9', { sourceElement: link() });
-        expect(at()).toEqual([
-            ['sec', { behavior: 'instant' }],
-            ['caf\u00e9', { behavior: 'instant' }],
-        ]);
+        // As written first, then unescaped.
+        await go('/b/?r#%41', { sourceElement: link() });
+        await go('/b/?s#old', { sourceElement: link() });
+        expect(at()).toEqual(
+            ['sec', 'caf\u00e9', '%41', 'old'].map((id) => [id, { behavior: 'instant' }]),
+        );
+    });
+
+    it('is shown with what holds it', async () => {
+        const visible = vi.fn(() => false);
+        /** @type {any} */ (Element.prototype).checkVisibility = visible;
+        const held = () => [
+            document.querySelector('details')?.open,
+            document.querySelector('details p')?.hasAttribute('hidden'),
+        ];
+        await go('/b/#in', { sourceElement: link() });
+        expect(held()).toEqual([true, false]);
+        // A `<summary>` is seen without.
+        visible.mockReturnValue(true);
+        await go('/b/?q#in', { sourceElement: link() });
+        expect(held()).toEqual([false, true]);
+        delete (/** @type {any} */ (Element.prototype).checkVisibility);
     });
 
     it('is left alone when nothing has it, on a Back and under az-noscroll', async () => {
@@ -670,6 +695,31 @@ describe('the fragment of a page that came', () => {
         expect(title()).toBe('B');
         expect(seen).not.toHaveBeenCalled();
     });
+});
+
+// No `navigate` comes for it.
+it('reloads on a Back to another page once the browser has lost its entry', async () => {
+    await go('/b/', { sourceElement: link() });
+    const pop = (/** @type {string} */ url) => {
+        History.prototype.replaceState.call(history, null, '', url);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+    };
+    pop('/a/');
+    expect(loads.reload).not.toHaveBeenCalled();
+    nav.currentEntry = null;
+    pop('/b/#x');
+    expect(loads.reload).not.toHaveBeenCalled();
+    pop('/a/');
+    expect(loads.reload).toHaveBeenCalledOnce();
+});
+
+it('leaves a page kept for Back alone once the browser has lost its entry', () => {
+    nav.currentEntry = null;
+    const failed = vi.fn((/** @type {Event} */ e) => e.preventDefault());
+    window.addEventListener('error', failed);
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    window.removeEventListener('error', failed);
+    expect(failed).not.toHaveBeenCalled();
 });
 
 // WebKit after a fragment, another site and Back twice: every navigation the client
@@ -686,6 +736,7 @@ it('leaves the page to loads once the browser has lost its entry', async () => {
     expect(nav.navigate).not.toHaveBeenCalled();
 });
 
+// The browser's own scroll follows the stylesheet, and takes no behavior.
 describe('the scroll of a page that came, under a smooth scroll-behavior', () => {
     const { style } = document.documentElement;
     const behavior = () =>

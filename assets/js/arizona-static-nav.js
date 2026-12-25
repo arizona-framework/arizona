@@ -143,18 +143,27 @@ function scrollAtOnce(scroll) {
 }
 
 /**
- * The element the fragment of `url` names, as the browser looks it up.
+ * Scroll to what the fragment of `url` names, as the browser does the first time.
  * @param {string} url
  */
-function fragmentOf(url) {
+function scrollToFragment(url) {
     const id = new URL(url).hash.slice(1);
-    const raw = document.getElementById(id);
-    if (raw) return raw;
+    const named = (/** @type {string} */ id) =>
+        document.getElementById(id) ?? document.querySelector(`a[name="${CSS.escape(id)}"]`);
+    let el = id ? named(id) : null;
     try {
-        return document.getElementById(decodeURIComponent(id));
+        el ??= named(decodeURIComponent(id));
     } catch {
-        return null; // `%` in it escapes nothing
+        /* a `%` in it escapes nothing */
     }
+    if (!el) return;
+    // The browser shows what holds it, too.
+    if (el.checkVisibility?.() === false)
+        for (let at = el.parentElement; at; at = at.parentElement) {
+            if (at instanceof HTMLDetailsElement) at.open = true;
+            if (at.getAttribute('hidden') === 'until-found') at.hidden = false;
+        }
+    el.scrollIntoView({ behavior: 'instant' });
 }
 
 /** @param {Document} doc */
@@ -350,10 +359,7 @@ function onNavigate(e) {
                 if (coming.noscroll) return;
                 scrollAtOnce(() => coming.event.scroll());
                 // Firefox goes to a fragment only once in a document.
-                if (!traverse)
-                    fragmentOf(coming.event.destination.url)?.scrollIntoView({
-                        behavior: 'instant',
-                    });
+                if (!traverse) scrollToFragment(coming.event.destination.url);
             };
             const { transition } = coming;
             if (!transition) put();
@@ -476,7 +482,7 @@ function leaveFor(to, doc) {
  * @param {PageTransitionEvent} e
  */
 function onPageShow(e) {
-    if (!e.persisted) return;
+    if (!e.persisted || lostEntry()) return;
     const page = _pageOf.get(navigation().currentEntry.key)?.[0] || withoutHash(location);
     if (page !== _shown) leaveFor(new URL(location.href));
 }
@@ -586,6 +592,11 @@ function swap(doc, id) {
     applyChoosers(view);
 }
 
+/** With its entry lost, a Back changes the address and nothing asks for the page. */
+function onPopState() {
+    if (lostEntry() && withoutHash(location) !== _shown) location.reload();
+}
+
 /**
  * Answer navigations until `signal` aborts, on a page `arizona_static` marked as
  * one of a site.
@@ -605,6 +616,7 @@ export function bindNavigation(signal) {
         // Else a page kept for Back would come back to a click made before it left.
         window.addEventListener('pagehide', giveUp, { signal });
         window.addEventListener('pageshow', onPageShow, { signal });
+        window.addEventListener('popstate', onPopState, { signal });
         signal.addEventListener('abort', () => {
             _shell = undefined;
         });

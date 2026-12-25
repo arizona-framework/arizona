@@ -182,6 +182,25 @@ test.describe('a swap', () => {
         expect(await swapped(site)).toBe(true);
     });
 
+    test('shows a fragment with what holds it each time', async ({ site }) => {
+        await site.route('**/b/', async (route) => {
+            const response = await route.fetch();
+            const held = '<details><p id="held">held</p></details></h1>';
+            await route.fulfill({
+                response,
+                body: (await response.text()).replace('</h1>', held),
+            });
+        });
+        await pointAt(site, '/b/#held');
+        for (let i = 0; i < 2; i++) {
+            await site.evaluate(() => document.getElementById('nav-b').click());
+            await expect(site.locator('#held')).toBeVisible();
+            await site.evaluate(() => document.getElementById('nav-a').click());
+            await expect(site.locator('#held')).toHaveCount(0);
+        }
+        expect(await swapped(site)).toBe(true);
+    });
+
     // WebKit loses the page's entry on the way, and aborts what the client navigates to.
     test('a link still goes somewhere after Back over a fragment from another site', async ({
         site,
@@ -200,6 +219,25 @@ test.describe('a swap', () => {
         await site.evaluate(() => document.getElementById('nav-b').click());
         await seesPage(site, 'B');
         expect(path(site)).toBe('/b/');
+    });
+
+    // The same, with the page swapped in before it: no `navigate` asks for the one gone to.
+    test('Back over a fragment from another site shows each page', async ({ site, host }) => {
+        await site.evaluate(() => document.getElementById('nav-b').click());
+        await seesPage(site, 'B');
+        await site.evaluate(() => document.getElementById('near').click());
+        await expect.poll(() => path(site)).toBe('/b/#deep');
+        await site.goto(`${host.url.replace('127.0.0.1', 'localhost')}/none/`);
+        for (const [title, at] of [
+            ['B', '/b/#deep'],
+            ['B', '/b/'],
+            ['A', '/a/'],
+        ]) {
+            await site.goBack();
+            await expect.poll(() => path(site)).toBe(at);
+            await seesPage(site, title);
+            await site.waitForFunction(() => window.stop);
+        }
     });
 
     // Any `history` write ends the navigation as the browser counts it.
