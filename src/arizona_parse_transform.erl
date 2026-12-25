@@ -6989,6 +6989,9 @@ fresh_each_var(Fingerprint, Name) ->
 %% structural walk renames every occurrence -- binder and reference alike.
 rename_var({Old, New}, {var, L, Old}) ->
     {var, L, New};
+%% A named fun's name is a bare atom in its node, and a variable where it calls itself.
+rename_var({Old, New} = R, {named_fun, L, Old, Clauses}) ->
+    {named_fun, L, New, rename_var(R, Clauses)};
 rename_var({_Old, _New} = R, Term) when is_tuple(Term) ->
     list_to_tuple([rename_var(R, E) || E <- tuple_to_list(Term)]);
 rename_var({_Old, _New} = R, Terms) when is_list(Terms) ->
@@ -7041,6 +7044,8 @@ collect_var_names({var, _, '_'}) ->
     [];
 collect_var_names({var, _, Name}) ->
     [Name];
+collect_var_names({named_fun, _, Name, Clauses}) when Name =/= '_' ->
+    [Name | collect_var_names(Clauses)];
 collect_var_names(Term) when is_tuple(Term) ->
     collect_var_names(tuple_to_list(Term));
 collect_var_names(Terms) when is_list(Terms) ->
