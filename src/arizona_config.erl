@@ -38,11 +38,14 @@ binary):
 | integer        | `list_to_integer/1` |
 | float          | `list_to_float/1`; an integer value (`"2"`) is accepted as `2.0` |
 | boolean        | `"true"`/`"false"` (case-insensitive) |
-| binary         | `list_to_binary/1` |
+| binary         | the variable's UTF-8 |
 | atom (non-boolean) | `list_to_existing_atom/1` |
-| list (`[]` or of binaries) | comma-split, each element trimmed `list_to_binary/1` |
+| list (`[]` or of binaries) | comma-split, each element ASCII-trimmed, a binary of its UTF-8 |
 | string (char list, e.g. a cert path) | the raw string, unchanged |
-| (required, no default) | `list_to_binary/1` |
+| (required, no default) | the variable's UTF-8, as a binary |
+
+A variable must hold **UTF-8**. Raw bytes are not reliably carried through, so write a random
+secret as text (Base64 or hex).
 
 A set-but-**empty** variable (`PORT=`) is treated as **unset**: the optional form
 falls back to `Default`, the required form raises `env_not_set`. A non-empty value
@@ -206,7 +209,7 @@ unset(_Var, {default, Default, _Type}) ->
 
 %% The required form carries no default, so the raw string is the value (binary).
 coerce(_Var, Value, required) ->
-    list_to_binary(Value);
+    to_binary(Value);
 %% Coerce to the type of the default. A malformed value (e.g. `PORT=abc` for an
 %% integer default) raises a `format_error`-rendered `env_invalid_value` at boot
 %% rather than a cryptic `badarg` from deep in the conversion.
@@ -243,7 +246,7 @@ default_type(Var, Default) ->
 convert(integer, Value) -> list_to_integer(Value);
 convert(float, Value) -> to_float(Value);
 convert(boolean, Value) -> to_boolean(Value);
-convert(binary, Value) -> list_to_binary(Value);
+convert(binary, Value) -> to_binary(Value);
 convert(atom, Value) -> list_to_existing_atom(Value);
 convert(binary_list, Value) -> comma_split(Value);
 convert(string, Value) -> Value.
@@ -262,8 +265,20 @@ type_label(binary_list) -> "comma-separated list";
 type_label(string) -> "string".
 
 comma_split(Value) ->
-    Parts = [string:trim(S) || S <- string:split(Value, ",", all)],
-    [list_to_binary(P) || P <- Parts, P =/= ""].
+    Parts = [trim_ascii(S) || S <- string:split(Value, ",", all)],
+    [to_binary(P) || P <- Parts, P =/= ""].
+
+%% ASCII whitespace only: under a Latin-1 locale the elements are UTF-8 bytes, and the
+%% default set would take one of them (16#85) for a line break.
+trim_ascii(Value) ->
+    string:trim(Value, both, [$\s, $\t, $\n, $\v, $\f, $\r, "\r\n"]).
+
+%% The UTF-8 a variable holds: `os:getenv/1` decodes it with the VM's native encoding
+%% (UTF-8, or Latin-1 when the locale is not UTF-8), so that same encoding undoes it.
+%% Under a UTF-8 locale, a value holding any byte that is not UTF-8 arrives whole as
+%% Latin-1 characters, indistinguishable from real ones, and so comes out as their UTF-8.
+to_binary(Value) ->
+    unicode:characters_to_binary(Value, unicode, file:native_name_encoding()).
 
 %% `list_to_float/1` demands a fraction, but `WEIGHT=2` for a `1.0` default
 %% plainly means 2.0.
