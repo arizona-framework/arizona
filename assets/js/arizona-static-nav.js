@@ -92,7 +92,7 @@ const _pageOf = /** @type {Map<string, [page: string, url: string]>} */ (new Map
 const navigation = () => /** @type {any} */ (window).navigation;
 
 /**
- * WebKit may lose the page's entry (Back twice, over a fragment, from another document).
+ * WebKit may lose the page's entry (Back twice, over a fragment, from another site).
  * It then aborts whatever the client starts or answers, but still loads a link.
  */
 const lostEntry = () => navigation().currentEntry === null;

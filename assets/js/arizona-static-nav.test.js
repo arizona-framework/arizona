@@ -672,7 +672,7 @@ describe('the fragment of a page that came', () => {
     });
 });
 
-// WebKit after a fragment, another document and Back twice: every navigation the client
+// WebKit after a fragment, another site and Back twice: every navigation the client
 // starts or answers is aborted, while the browser's own loads work.
 it('leaves the page to loads once the browser has lost its entry', async () => {
     nav.currentEntry = null;

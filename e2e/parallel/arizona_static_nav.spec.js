@@ -183,13 +183,13 @@ test.describe('a swap', () => {
     });
 
     // WebKit loses the page's entry on the way, and aborts what the client navigates to.
-    test('a link still goes somewhere after Back over a fragment from another document', async ({
+    test('a link still goes somewhere after Back over a fragment from another site', async ({
         site,
         host,
     }) => {
         await site.evaluate(() => document.getElementById('near').click());
         await expect.poll(() => path(site)).toBe('/a/#deep');
-        await site.goto(`${host.url}/none/`);
+        await site.goto(`${host.url.replace('127.0.0.1', 'localhost')}/none/`);
         await site.goBack();
         await seesPage(site, 'A');
         await site.waitForFunction(() => window.stop);
