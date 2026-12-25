@@ -31,6 +31,12 @@
 -export([layout_dropping_or_repeating_the_page/1]).
 -export([target_decides_how_a_document_carries_names/1]).
 -export([target_without_embed_attrs_embeds_nothing/1]).
+-export([pages_with_one_shell_carry_one_hash/1]).
+-export([shell_hash_tells_where_the_view_sits/1]).
+-export([shell_hash_covers_all_but_the_head/1]).
+-export([page_without_one_view_carries_no_shell/1]).
+-export([page_with_an_unmarked_root_carries_no_shell/1]).
+-export([target_without_embed_static_page_gets_the_document/1]).
 -export([leaves_the_collector_disarmed/1]).
 -export([names_are_the_bodys_last_child/1]).
 -export([body_close_in_content_does_not_move_the_names/1]).
@@ -91,6 +97,12 @@ groups() ->
             layout_dropping_or_repeating_the_page,
             target_decides_how_a_document_carries_names,
             target_without_embed_attrs_embeds_nothing,
+            pages_with_one_shell_carry_one_hash,
+            shell_hash_tells_where_the_view_sits,
+            shell_hash_covers_all_but_the_head,
+            page_without_one_view_carries_no_shell,
+            page_with_an_unmarked_root_carries_no_shell,
+            target_without_embed_static_page_gets_the_document,
             leaves_the_collector_disarmed,
             names_are_the_bodys_last_child,
             body_close_in_content_does_not_move_the_names,
@@ -411,6 +423,112 @@ html_embed_never_searches_the_document(Config) when is_list(Config) ->
         <<"<body><p></body></p><p>x</p>", Script/binary, "</body></html>">>,
         iolist_to_binary(arizona_html:embed_attrs(Mid, [~"az-click"]))
     ).
+
+%% The client swaps between two pages when their hashes match: a page's own title and
+%% content do not change it, something the layout shows of the page does.
+pages_with_one_shell_carry_one_hash(Config) when is_list(Config) ->
+    Shells = fun(Fun) ->
+        Opts = #{layouts => [{arizona_static_nav_layout, Fun}]},
+        {Written, []} = arizona_static:generate(
+            subdir(Config, atom_to_list(Fun)),
+            [
+                {arizona_static_nav_page, <<Title/binary, ".html">>, #{
+                    bindings => #{title => Title}
+                }}
+             || Title <- [~"one", ~"two"]
+            ],
+            Opts
+        ),
+        [shell(read(File)) || File <- Written]
+    end,
+    ?assertMatch([<<_:32/binary>> = Shell, Shell], Shells(render)),
+    [One, Two] = Shells(marks_page),
+    ?assertNotEqual(One, Two).
+
+shell_hash_tells_where_the_view_sits(Config) when is_list(Config) ->
+    [First, Last] = [
+        shell(
+            generate_in(Config, atom_to_list(Fun), arizona_static_page, [
+                {arizona_static_nav_layout, Fun}
+            ])
+        )
+     || Fun <- [view_first, view_last]
+    ],
+    ?assertNotEqual(First, Last).
+
+%% Only what is surely the document's head is left out.
+shell_hash_covers_all_but_the_head(Config) when is_list(Config) ->
+    Around = fun(Before, After) ->
+        View = ~"<p az=\"0\" az-view id=\"v\"></p>",
+        shell(iolist_to_binary(arizona_html:embed_static_page({Before, View, After}, [])))
+    end,
+    ?assertNotEqual(Around(~"<main>", ~"</main>a"), Around(~"<main>", ~"</main>b")),
+    Shell = fun(Before) -> Around(Before, ~"</body>") end,
+    Same = fun(A, B) -> Shell(A) =:= Shell(B) end,
+    ?assert(
+        Same(
+            ~"<!DOCTYPE html><html><head><title>a</title></head><body>",
+            ~"<!DOCTYPE html><html><head><title>b</title></head><body>"
+        )
+    ),
+    ?assert(Same(~"<HTML>\n<HEAD a='1'>a</HEAD><body>", ~"<HTML>\n<HEAD a='1'>b</HEAD><body>")),
+    ?assertNot(Same(~"<html lang=\"a\"><head></head>", ~"<html lang=\"b\"><head></head>")),
+    ?assertNot(Same(~"<html><head></head><body a>", ~"<html><head></head><body b>")),
+    %% A `<header>`, and a head shown inside the body.
+    ?assertNot(Same(~"<html><header>a</header></head>", ~"<html><header>b</header></head>")),
+    ?assertNot(
+        Same(
+            ~"<html><body><textarea><head>a</head></textarea>",
+            ~"<html><body><textarea><head>b</head></textarea>"
+        )
+    ),
+    %% One that never closes is not cut at all.
+    ?assertNot(Same(~"<html><head>a", ~"<html><head>b")).
+
+%% A layout that drops or repeats the page has no one view to swap; one that has no
+%% layout is all view. Each is written as rendered, but for the embed.
+page_without_one_view_carries_no_shell(Config) when is_list(Config) ->
+    [
+        begin
+            Layouts = [{arizona_doc_tail_layout, Fun}],
+            Content = generate_in(Config, atom_to_list(Fun), arizona_counter, Layouts),
+            Page = iolist_to_binary(
+                arizona_render:render_view_to_iolist(arizona_counter, #{layouts => Layouts})
+            ),
+            ?assertEqual(<<Page/binary, (embed(~"[\"az-click\"]"))/binary>>, Content)
+        end
+     || Fun <- [twice, ignore]
+    ],
+    Bare = generate_in(Config, "bare", arizona_counter, []),
+    ?assertMatch(<<_:32/binary>>, shell(Bare)).
+
+%% The client swaps the element marked `az-view`. A root a local helper returns is not
+%% marked, though a child in it is: that page must load.
+page_with_an_unmarked_root_carries_no_shell(Config) when is_list(Config) ->
+    Dir = subdir(Config, "unmarked"),
+    {[Helper, Nodiff], []} = arizona_static:generate(Dir, [
+        {arizona_static_helper_page, ~"helper.html"},
+        {arizona_static_nodiff_page, ~"nodiff.html"}
+    ]),
+    Content = read(Helper),
+    ?assertMatch({_, _}, binary:match(Content, ~"az-view")),
+    ?assertEqual(nomatch, binary:match(Content, ~"data-shell")),
+    ?assertMatch(<<_:32/binary>>, shell(read(Nodiff))),
+    %% Text naming the marker is no marker.
+    Fake = ~"<p title=\" az-view \"><i az-view></i></p>",
+    Embedded = iolist_to_binary(arizona_html:embed_static_page({<<>>, Fake, <<>>}, [])),
+    ?assertEqual(nomatch, binary:match(Embedded, ~"data-shell")).
+
+%% A target may embed names and know no swap: its callback gets the whole document.
+target_without_embed_static_page_gets_the_document(Config) when is_list(Config) ->
+    Dir = subdir(Config, "json"),
+    {[Out], []} = arizona_static:generate(Dir, [
+        {arizona_json_counter, ~"index.json", #{layouts => [{arizona_json_layout, render}]}}
+    ]),
+    Page = arizona_render:render_view_to_iolist(arizona_json_counter, #{
+        layouts => [{arizona_json_layout, render}]
+    }),
+    ?assertEqual(iolist_to_binary(Page), read(Out)).
 
 %% The collector is armed for each page's render only, so the caller's process is
 %% not left recording what it renders later.
@@ -866,13 +984,15 @@ embed_count(Content) ->
 last_embedded_attrs(Content) ->
     {match, Jsons} = re:run(
         Content,
-        ~"<script type=\"application/json\" id=\"arizona-attrs\">(.*?)</script>",
+        ~"<script type=\"application/json\" id=\"arizona-attrs\"[^>]*>(.*?)</script>",
         [global, {capture, all_but_first, binary}]
     ),
     [Json] = lists:last(Jsons),
     json:decode(Json).
 
-ends_with(Bin, Suffix) ->
+%% The page's shell hash aside.
+ends_with(Bin0, Suffix) ->
+    Bin = re:replace(Bin0, ~" data-shell=\"[^\"]*\"", <<>>, [global, {return, binary}]),
     Size = byte_size(Bin) - byte_size(Suffix),
     Size >= 0 andalso binary:part(Bin, Size, byte_size(Suffix)) =:= Suffix.
 
@@ -886,10 +1006,19 @@ generate_with_layout(Config, Name, Handler) ->
 embedded_attrs(Content) ->
     {match, [Json]} = re:run(
         Content,
-        ~"<script type=\"application/json\" id=\"arizona-attrs\">(.*?)</script>",
+        ~"<script type=\"application/json\" id=\"arizona-attrs\"[^>]*>(.*?)</script>",
         [{capture, all_but_first, binary}]
     ),
     json:decode(Json).
+
+%% The page's shell hash, by the element carrying the names.
+shell(Content) ->
+    {match, [Shell]} = re:run(
+        Content,
+        ~"id=\"arizona-attrs\" data-shell=\"([^\"]*)\"",
+        [{capture, all_but_first, binary}]
+    ),
+    Shell.
 
 subdir(Config, Name) ->
     filename:join(proplists:get_value(priv_dir, Config), Name).

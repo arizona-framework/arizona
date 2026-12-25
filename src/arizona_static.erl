@@ -139,8 +139,41 @@ last child: before the `</body>` that ends the document (only its last bytes are
 `</body>` earlier in the page never moves it), or after a document that ends otherwise, which the
 HTML parser moves into the body. A `?json` document is
 written as rendered, its client handed the names by `start({attrs})`. A
-`push_event` has no server to reach and is dropped with a warning; a
-`navigate`/`patch` loads its URL as a page.
+`push_event` has no server to reach and is dropped with a warning.
+
+## Navigation
+
+An `az_navigate` link (or `az_patch`, or an `arizona_js:navigate/1,2`,
+`patch/1,2` command) to another generated page swaps that page's view in without
+a load: the client fetches the file and replaces the view, so what the layout
+holds stays as it is -- a playing video, an open menu, a scrolled sidebar. The
+title, the `<meta name>`, `<meta property>` and `<meta itemprop>` tags, the
+canonical, `alternate`, `prev` and `next` links and the JSON scripts in the head
+become the new page's. A link's `az_transition` runs when it is followed, and not
+again on Back or Forward.
+
+The page is loaded as usual whenever a swap could show something a load would
+not:
+
+- its layouts rendered anything different around the view -- a menu that marks
+  the current page does, unless CSS or a hook marks it instead. `generate/2,3`
+  hands each page a hash of that markup, the `<head>` left out, through its render
+  target's optional `embed_static_page/2` callback
+- anything else in its `<head>` is different: a script, a style, an icon. The first
+  page's is read as the client starts, so a script that adds any element to it
+  before that makes every page load, and so does a tracking pixel (an `<img>` in a
+  `<noscript>`) with a title, meta or link after it
+- its root element is not written in the handler's `render/1` but returned by a
+  helper, which leaves it without the `az-view` the client swaps by
+- its view holds a script, which only a load would run
+- the answer is not a `200` HTML page: a redirect, a 404 page, a download
+- the host sent it with another `Content-Security-Policy` or `Permissions-Policy`
+  header than the first page, whose policy stays in force over every swap, or the
+  first page's cannot be read again
+- the browser has no Navigation API
+
+A script the layout loads runs once, on the first page: set up what a page's
+view needs in an `az-hook`, whose `mounted()` runs for every page.
 
 ## Caveats
 
@@ -438,9 +471,23 @@ generate_one(Handler, Filename, Opts) when is_atom(Handler), is_map(Opts) ->
 %% The page, carrying the `az-*` attribute names proven to hold commands, for the
 %% static client (`arizona-static.js`'s `start()`) to delegate: the names a live
 %% page receives on its socket's connect frame (`arizona_event_attrs:embed/2`).
+%% The layouts render around a view with a random mark at each end, which is where
+%% the document splits into what the layouts wrote and the view.
 render(Handler, RenderOpts) ->
     Layouts = [Mod || {Mod, _Fun} <:- maps:get(layouts, RenderOpts, [])],
+    Mark = binary:encode_hex(crypto:strong_rand_bytes(16)),
     {_Backend, Doc} = arizona_event_attrs:embed([Handler | Layouts], fun() ->
-        arizona_render:render_view(Handler, RenderOpts)
+        {Backend, Marked} = arizona_render:render_view(
+            Handler, RenderOpts, fun(View) -> mark_ends(View, Mark) end
+        ),
+        {Backend, page_parts(binary:split(iolist_to_binary(Marked), Mark, [global]))}
     end),
     Doc.
+
+mark_ends(#{s := [First | Rest]} = View, Mark) ->
+    [Last | Init] = lists:reverse([<<Mark/binary, First/binary>> | Rest]),
+    View#{s := lists:reverse(Init, [<<Last/binary, Mark/binary>>])}.
+
+%% A layout that drops or repeats the page leaves no one view to split around.
+page_parts([Before, View, After]) -> {Before, View, After};
+page_parts(Doc) -> Doc.

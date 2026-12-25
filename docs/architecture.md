@@ -278,7 +278,7 @@ The callbacks, by whether a backend must implement them (every one is documented
 | Kind | Callbacks |
 | --- | --- |
 | Required | `name/1`, `element_open/1`, `az_attr/1`, `element_open_end/2`, `element_void_close/0`, `element_close/1`, `attr/2`, `attr_bool/2`, `attr_command/2`, `attr_dynamic_prefix/1`, `children_sep/0`, `each_items/1`, `text_child/1`, `content_slot_az/2`, `content_slot_open/1`, `content_slot_close/0`, `is_void/1`, `raw_text_kind/2`, `content_context/2`, `scope_static/3`, `supports_list_patch/0`, `target/0`, `supports_live_root/0`, `content_type/0`, `error_template/1`, `supports_local/0`, `supports_nodiff_keep/0`, `implied_attrs/2`, `single_root_document/0`, `supports_keyed_item_ops/0`, `boolean_attrs/0`, `attr_names/0`, `escape/1`, `wire_escape/1`, `neutralize_raw_text/4`, `render_attr/2`, `wire_attr/2`, `format_error/1` |
-| Optional | `selection_role/2`, `controlled/3`, `embed_attrs/2` |
+| Optional | `selection_role/2`, `controlled/3`, `embed_attrs/2`, `embed_static_page/2` |
 | Required if | `markup_text/2` when `supports_local/0` is `true`; `mark_choices/2` when `selection_role/2` is implemented |
 
 A required-if callback a template needs but the backend lacks is the compile error
@@ -334,9 +334,9 @@ Chooser}}` with `selection_role/2`. Errors whose advice needs no element of the 
 `effect_in_content` a value raises where no backend is known.
 
 A few callbacks are optional, each a capability some targets lack by nature (`selection_role/2`,
-`mark_choices/2`, `markup_text/2`, `controlled/3`, `embed_attrs/2`), though `markup_text/2` is
-required of a backend whose `supports_local/0` is `true` and `mark_choices/2` of one implementing
-`selection_role/2`.
+`mark_choices/2`, `markup_text/2`, `controlled/3`, `embed_attrs/2`, `embed_static_page/2`), though
+`markup_text/2` is required of a backend whose `supports_local/0` is `true` and `mark_choices/2` of
+one implementing `selection_role/2`.
 `c:arizona_renderer:selection_role/2` is for a target whose output has no attribute for an element's
 chosen value. HTML is that target: `value` on a `<select>` is ignored by the parser, which loads on
 the first option (or the one marked `selected`), while a diff writes the `.value` property, so the
@@ -2773,6 +2773,40 @@ process, or WebSocket (built on `arizona_render:render_view_to_iolist/2`).
   `<script type="application/json" id="arizona-attrs">`, the body's last child, and
   `start()` delegates exactly those. The callback is optional: a target with no client script
   to read the names (a terminal) leaves it out and its page is written as rendered.
+
+**Navigating between generated pages.** An `az_navigate`/`az_patch` link or a `navigate`/`patch`
+command fetches the next page's file and swaps its view in, so the layout's DOM and state survive.
+That is right only when a load would have rendered the same layout, which the generator knows and
+the client could not tell cheaply: `arizona_static` renders the layouts around a view with a random
+mark at each end, splits the document there (no second render, and no search for bytes the page
+might repeat), and hands `{Before, View, After}` to the target's optional `embed_static_page/2`.
+HTML hashes `Before` and `After`, the `<head>` left out, into `data-shell` on the names element; a
+target with `embed_attrs/2` alone gets the document there, as does a page whose layout drops or
+repeats the view, and neither ever swaps. A view whose root carries no `az-view` (one a helper
+returns, as the compiler marks only a root written in `render/1`) gets no hash either, since the
+client would take a child's marker for it. The head stays out because pages differ there by design:
+the client replaces the title, the named, `property` and `itemprop` metas, the canonical,
+`alternate`, `prev` and `next` links and the JSON scripts, and requires every other element to be
+equal. It compares the head as it is when the client starts, so a script that adds any element to
+it earlier makes every page load. So does a tracking pixel in the head (an `<img>` in a
+`<noscript>`) with other tags after it.
+
+Anything else loads the page: another shell or head, another policy header, a script or a
+declarative shadow root in the view (both need the browser's own parser), a status other than `200`,
+a redirect, another media type, a failed fetch, a popped-out root view, a browser without the
+Navigation API. The page is fetched before the browser is told of the navigation, so a quick one
+never shows the tab as loading; past 200 ms the navigation starts without it, and the browser shows
+the new address and the loading tab as for any slow link. A newer navigation gives up the one still
+waiting. Whichever way a page ends up loaded, it gets a document of its own, so Back from it is a
+real navigation even where no client answers (a 404 page). `?local` values start at the new page's
+initial, as on a live navigate, hooks are destroyed and mounted, and the event names of every page
+visited stay proven. Unlike a live page's, Back and Forward do not replay a link's `az_transition`.
+
+A document runs under the `Content-Security-Policy` and `Permissions-Policy` it was loaded with,
+whatever is swapped into it, so a page the host sends with others is loaded. A document cannot read
+its own headers: the first navigation asks for them once, beside its page, from the HTTP cache at
+any age (the host is asked only when the cache holds nothing). When they cannot be told, every page
+is loaded.
 
 ## Roadrunner handlers
 

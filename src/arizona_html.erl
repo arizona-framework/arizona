@@ -51,6 +51,7 @@ identical to the previous inlined emission.
 -export([wire_escape/1]).
 -export([wire_attr/2]).
 -export([embed_attrs/2]).
+-export([embed_static_page/2]).
 -export([format_error/1]).
 
 %% A start tag that makes the parser leave foreign content (content_context_name/2).
@@ -584,6 +585,41 @@ raw_text_remedy(_TextElement) ->
 
 -spec embed_attrs(iodata(), [binary()]) -> iodata().
 embed_attrs(Doc, Names) ->
+    embed_attrs(Doc, Names, <<>>).
+
+%% The client compares the hash alone, so the zero byte keeps two layouts that put
+%% the view at different places of the same markup apart. It swaps the element marked
+%% `az-view`: a root written in a helper carries none, and one of its children may.
+-spec embed_static_page(arizona_renderer:page_parts(), [binary()]) -> iodata().
+embed_static_page({Before, View, After}, Names) ->
+    Doc = [Before, View, After],
+    case is_marked_root(iolist_to_binary(View)) of
+        true ->
+            Hash = crypto:hash(sha256, [without_head(iolist_to_binary(Before)), 0, After]),
+            Shell = binary:encode_hex(binary:part(Hash, 0, 16), lowercase),
+            embed_attrs(Doc, Names, [~" data-shell=\"", Shell, ~"\""]);
+        false ->
+            embed_attrs(Doc, Names)
+    end.
+
+%% The parse transform writes its own attributes ahead of the author's.
+is_marked_root(View) ->
+    Root = ~"^<[^\\s>]+(?: az(?:-[a-z]+)?(?:=\"[^\"]*\")?)*? az-view[\\s>]",
+    re:run(View, Root, [{capture, none}]) =:= match.
+
+%% Cuts at the first `</head>`, and only behind an opening it recognises: a head read
+%% wrong stays in the hash, whose worst case is a page loaded rather than swapped.
+without_head(Before) ->
+    Open = ~"^(?:<!doctype[^>]*>)?\\s*<html[^>]*>\\s*\\K<head[\\s>]",
+    maybe
+        {match, [{Start, _}]} ?= re:run(Before, Open, [caseless]),
+        {match, [{End, _}]} ?= re:run(Before, ~"</head", [caseless, {offset, Start}]),
+        [binary:part(Before, 0, Start), binary:part(Before, End, byte_size(Before) - End)]
+    else
+        nomatch -> Before
+    end.
+
+embed_attrs(Doc, Names, ScriptAttrs) ->
     %% The body's last child when the document ends with `</body>` (then optional
     %% whitespace and `</html>`): inserted before that close tag, so the document
     %% stays valid HTML. Only the document's last bytes are read, from the right of
@@ -597,7 +633,13 @@ embed_attrs(Doc, Names) ->
     %% script, which is how the client tells it from an element that merely shares
     %% its id. `<` is escaped so no name can close the script element.
     Json = binary:replace(iolist_to_binary(json:encode(Names)), ~"<", ~"\\u003c", [global]),
-    Script = [~"<script type=\"application/json\" id=\"arizona-attrs\">", Json, ~"</script>"],
+    Script = [
+        ~"<script type=\"application/json\" id=\"arizona-attrs\"",
+        ScriptAttrs,
+        ~">",
+        Json,
+        ~"</script>"
+    ],
     {Head, EndParts, _Left} = last_bytes(Doc, ?DOC_END_MAX),
     End = iolist_to_binary(EndParts),
     case body_close(End) of

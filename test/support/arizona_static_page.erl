@@ -6,7 +6,7 @@
 mount(Bindings) ->
     {
         #{
-            id => ~"static_page",
+            id => maps:get(id, Bindings, ~"static_page"),
             title => maps:get(title, Bindings, ~"Static")
         },
         #{}

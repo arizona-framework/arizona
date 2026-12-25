@@ -20,6 +20,7 @@ start() ->
         [{arizona_local, ~"index.html"}],
         #{layouts => [{arizona_static_layout, render}]}
     ),
+    ok = generate_nav_site(),
     {ok, _} = start_listener(),
     %% Set the server app env *after* the listener is up (arizona_app has already
     %% booted, so this won't double-start a server) so the dev MCP server's
@@ -594,6 +595,38 @@ flaky(Req0, Bindings) ->
     {Cookies, Req} = arizona_req:cookies(Req0),
     Flaky = proplists:is_defined(<<"az_e2e_flaky">>, Cookies),
     {cont, Req, Bindings#{crash_on_connect => Flaky}}.
+
+%% The site whose pages the static client swaps, on a plain host of its own
+%% (e2e/utils/static_host.js): 404s, redirects and slow answers are that host's.
+generate_nav_site() ->
+    Page = fun(Name, Extra) ->
+        Path = <<"/", Name/binary, "/">>,
+        Bindings = maps:merge(#{title => string:uppercase(Name), path => Path}, Extra),
+        {arizona_static_nav_page, <<Name/binary, "/index.html">>, #{bindings => Bindings}}
+    end,
+    {_Written, []} = arizona_static:generate(
+        filename:absname("_build/e2e-static-nav"),
+        [
+            Page(~"a", #{}),
+            Page(~"b", #{choice => ~"2", command => arizona_js:hide(~"#hook")}),
+            Page(~"script", #{markup => ~"<script>window.ran = true</script>"}),
+            {arizona_static_helper_page, ~"helper/index.html", #{
+                bindings => #{path => ~"/helper/"}
+            }},
+            %% A tracking pixel, and what follows it in the head.
+            Page(~"pixel", #{
+                head =>
+                    ~"<noscript><img src=\"/p.gif\"></noscript><meta name=\"late\" content=\"x\">"
+            }),
+            Page(~"style", #{head => ~"<style>h1 { color: green }</style>"}),
+            {arizona_static_nav_page, ~"shell/index.html", #{
+                bindings => #{title => ~"SHELL"},
+                layouts => [{arizona_static_nav_layout, marks_page}]
+            }}
+        ],
+        #{layouts => [{arizona_static_nav_layout, render}]}
+    ),
+    ok.
 
 static_site_dir() ->
     filename:absname("_build/e2e-static").
