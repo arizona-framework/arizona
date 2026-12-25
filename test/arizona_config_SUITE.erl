@@ -13,6 +13,7 @@
 -export([resolve_list_comma_split/1]).
 -export([resolve_string_default_kept/1]).
 -export([resolve_required_returns_binary/1]).
+-export([resolve_non_ascii_value_keeps_its_bytes/1]).
 -export([resolve_required_missing_crashes/1]).
 -export([resolve_default_when_unset/1]).
 -export([resolve_empty_uses_default/1]).
@@ -48,6 +49,7 @@ groups() ->
             resolve_list_comma_split,
             resolve_string_default_kept,
             resolve_required_returns_binary,
+            resolve_non_ascii_value_keeps_its_bytes,
             resolve_required_missing_crashes,
             resolve_default_when_unset,
             resolve_empty_uses_default,
@@ -137,6 +139,21 @@ resolve_string_default_kept(Config) when is_list(Config) ->
 resolve_required_returns_binary(Config) when is_list(Config) ->
     with_env("AZ_CFG_REQ", "s3cr3t", fun() ->
         ?assertEqual(~"s3cr3t", arizona_config:resolve({env, "AZ_CFG_REQ"}))
+    end).
+
+%% The variable holds UTF-8, which the VM hands over as characters or, under a locale
+%% that is not UTF-8, as bytes; it resolves to the same UTF-8 either way.
+resolve_non_ascii_value_keeps_its_bytes(Config) when is_list(Config) ->
+    Text = ~"é 日本, Å",
+    Value =
+        case file:native_name_encoding() of
+            utf8 -> unicode:characters_to_list(Text);
+            latin1 -> binary_to_list(Text)
+        end,
+    with_env("AZ_CFG_UTF8", Value, fun() ->
+        ?assertEqual(Text, arizona_config:resolve({env, "AZ_CFG_UTF8"})),
+        ?assertEqual(Text, arizona_config:resolve({env, "AZ_CFG_UTF8", ~"x"})),
+        ?assertEqual([~"é 日本", ~"Å"], arizona_config:resolve({env, "AZ_CFG_UTF8", []}))
     end).
 
 resolve_required_missing_crashes(Config) when is_list(Config) ->

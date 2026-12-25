@@ -38,11 +38,11 @@ binary):
 | integer        | `list_to_integer/1` |
 | float          | `list_to_float/1`; an integer value (`"2"`) is accepted as `2.0` |
 | boolean        | `"true"`/`"false"` (case-insensitive) |
-| binary         | `list_to_binary/1` |
+| binary         | the variable's bytes |
 | atom (non-boolean) | `list_to_existing_atom/1` |
-| list (`[]` or of binaries) | comma-split, each element trimmed `list_to_binary/1` |
+| list (`[]` or of binaries) | comma-split, each element trimmed, a binary of its bytes |
 | string (char list, e.g. a cert path) | the raw string, unchanged |
-| (required, no default) | `list_to_binary/1` |
+| (required, no default) | the variable's bytes, as a binary |
 
 A set-but-**empty** variable (`PORT=`) is treated as **unset**: the optional form
 falls back to `Default`, the required form raises `env_not_set`. A non-empty value
@@ -206,7 +206,7 @@ unset(_Var, {default, Default, _Type}) ->
 
 %% The required form carries no default, so the raw string is the value (binary).
 coerce(_Var, Value, required) ->
-    list_to_binary(Value);
+    to_binary(Value);
 %% Coerce to the type of the default. A malformed value (e.g. `PORT=abc` for an
 %% integer default) raises a `format_error`-rendered `env_invalid_value` at boot
 %% rather than a cryptic `badarg` from deep in the conversion.
@@ -243,7 +243,7 @@ default_type(Var, Default) ->
 convert(integer, Value) -> list_to_integer(Value);
 convert(float, Value) -> to_float(Value);
 convert(boolean, Value) -> to_boolean(Value);
-convert(binary, Value) -> list_to_binary(Value);
+convert(binary, Value) -> to_binary(Value);
 convert(atom, Value) -> list_to_existing_atom(Value);
 convert(binary_list, Value) -> comma_split(Value);
 convert(string, Value) -> Value.
@@ -262,8 +262,13 @@ type_label(binary_list) -> "comma-separated list";
 type_label(string) -> "string".
 
 comma_split(Value) ->
-    Parts = [string:trim(S) || S <- string:split(Value, ",", all)],
-    [list_to_binary(P) || P <- Parts, P =/= ""].
+    Parts = [string:trim(S) || S <- string:split(to_binary(Value), ~",", all)],
+    [P || P <- Parts, P =/= <<>>].
+
+%% The variable's own bytes: `os:getenv/1` decodes them with the VM's native encoding
+%% (UTF-8, or Latin-1 when the locale is not UTF-8), so that same encoding undoes it.
+to_binary(Value) ->
+    unicode:characters_to_binary(Value, unicode, file:native_name_encoding()).
 
 %% `list_to_float/1` demands a fraction, but `WEIGHT=2` for a `1.0` default
 %% plainly means 2.0.
