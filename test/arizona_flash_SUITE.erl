@@ -10,6 +10,7 @@
 -export([encode_bakes_a_signed_expiry/1]).
 -export([decode_rejects_tampered_signature/1]).
 -export([decode_rejects_malformed/1]).
+-export([decode_rejects_signed_payload_that_is_no_flash/1]).
 -export([key_normalizes_atom/1]).
 -export([resp_cookie_sets_when_flash_present/1]).
 -export([resp_cookie_clears_when_consumed/1]).
@@ -27,6 +28,7 @@ all() ->
         encode_bakes_a_signed_expiry,
         decode_rejects_tampered_signature,
         decode_rejects_malformed,
+        decode_rejects_signed_payload_that_is_no_flash,
         key_normalizes_atom,
         resp_cookie_sets_when_flash_present,
         resp_cookie_clears_when_consumed,
@@ -70,6 +72,15 @@ decode_rejects_tampered_signature(Config) when is_list(Config) ->
 decode_rejects_malformed(Config) when is_list(Config) ->
     ?assertEqual(#{}, arizona_flash:decode(~"not-a-flash")),
     ?assertEqual(#{}, arizona_flash:decode(~"")).
+
+%% The signature is good, but what it covers is not a flash map.
+decode_rejects_signed_payload_that_is_no_flash(Config) when is_list(Config) ->
+    Decode = fun(Payload) ->
+        arizona_flash:decode(arizona_crypto:sign(~"arizona.flash", Payload, #{ttl => 60}))
+    end,
+    ?assertEqual(#{~"info" => ~"x"}, Decode(~"{\"info\":\"x\"}")),
+    ?assertEqual(#{}, Decode(~"[1,2]")),
+    ?assertEqual(#{}, Decode(~"not json")).
 
 key_normalizes_atom(Config) when is_list(Config) ->
     ?assertEqual(~"error", arizona_flash:key(error)),

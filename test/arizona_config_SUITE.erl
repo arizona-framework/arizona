@@ -206,7 +206,21 @@ invalid_value_error_is_formatted(Config) when is_list(Config) ->
     ),
     Msg = unicode:characters_to_binary(General),
     ?assertMatch({_, _}, binary:match(Msg, ~"PORT")),
-    ?assertMatch({_, _}, binary:match(Msg, ~"not a valid integer")).
+    ?assertMatch({_, _}, binary:match(Msg, ~"not a valid integer")),
+    %% The other types a value can fail to convert to say what they expect.
+    [
+        with_env("AZ_CFG_INVALID", "nope_not_an_atom", fun() ->
+            Raised = formatted_error(fun() ->
+                arizona_config:resolve({env, "AZ_CFG_INVALID", Default})
+            end),
+            ?assertNotEqual(nomatch, binary:match(Raised, Expected), Raised)
+        end)
+     || {Default, Expected} <- [
+            {1.5, ~"not a valid float"},
+            {true, ~"not a valid boolean (expected \"true\" or \"false\")"},
+            {info, ~"not a valid atom (it must already be a known atom)"}
+        ]
+    ].
 
 %% A default with no coercion is a broken reference whether or not the variable
 %% is set, and says so through `format_error/2` instead of a bare function_clause.

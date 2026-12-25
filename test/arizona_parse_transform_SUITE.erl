@@ -350,6 +350,18 @@
     helper_param_in_map_key_and_bin_size/1,
     helper_param_in_fun_guard/1,
     helper_param_in_maybe_and_match/1,
+    helper_param_in_receive/1,
+    helper_param_in_maybe_without_else/1,
+    helper_param_in_zip_and_map_generators/1,
+    hoisted_var_in_receive_tracks/1,
+    hoisted_var_in_named_fun_tracks/1,
+    hoisted_var_in_catch_and_maybe_tracks/1,
+    branch_element_get_lazy_and_with_reads_tracked/1,
+    each_outside_target_reached_by_on_load/1,
+    live_root_with_american_behavior_attribute/1,
+    az_view_receive_without_after_in_render/1,
+    literal_non_name_tag_is_invalid_element/1,
+    local_attr_raw_string_and_computed_segments/1,
     helper_param_in_generator_key/1,
     helper_param_shadowed_by_fun_param/1,
     helper_param_in_each_guard_error/1,
@@ -1152,6 +1164,18 @@ groups() ->
             helper_param_in_map_key_and_bin_size,
             helper_param_in_fun_guard,
             helper_param_in_maybe_and_match,
+            helper_param_in_receive,
+            helper_param_in_maybe_without_else,
+            helper_param_in_zip_and_map_generators,
+            hoisted_var_in_receive_tracks,
+            hoisted_var_in_named_fun_tracks,
+            hoisted_var_in_catch_and_maybe_tracks,
+            branch_element_get_lazy_and_with_reads_tracked,
+            each_outside_target_reached_by_on_load,
+            live_root_with_american_behavior_attribute,
+            az_view_receive_without_after_in_render,
+            literal_non_name_tag_is_invalid_element,
+            local_attr_raw_string_and_computed_segments,
             helper_param_in_generator_key,
             helper_param_shadowed_by_fun_param,
             helper_param_in_each_guard_error,
@@ -12035,6 +12059,203 @@ helper_param_in_each_guard_error(Config) when is_list(Config) ->
     ),
     Message = arizona_parse_transform:format_error({helper_param_in_each_guard, row, 2}),
     ?assertNotEqual(nomatch, string:find(Message, "row/2")).
+
+%% The other expressions with patterns or guards of their own a helper parameter can be
+%% tested in: a `receive` (with and without `after`), a `maybe` with no `else`, and the map
+%% key of a zip or map generator's pattern. Each compares against the argument's value and
+%% tracks its read.
+helper_param_in_receive(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_helper_param_receive). "
+        "-export([render/1]). "
+        "chk(Want) -> {span, [], ["
+        "    receive {pt_no_after, V} when V =:= Want -> <<\"r-hit\">>; "
+        "        {pt_no_after, _} -> <<\"r-miss\">> end, "
+        "    receive {pt_after, Want} -> <<\"a-hit\">> after 0 -> <<\"a-miss\">> end]}. "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], ["
+        "        chk(arizona_template:get(want, Bindings))]}). "
+    ),
+    %% One message per render for the SSR, the live render and the diff.
+    Send = fun() -> _ = [self() ! {Tag, 1} || Tag <- [pt_no_after, pt_after], _ <- [1, 2, 3]] end,
+    Send(),
+    assert_helper_param_tracks(Mod, #{want => 1}, #{want => 2}, ~"r-hit", ~"r-miss"),
+    flush_pt_messages(),
+    Send(),
+    assert_helper_param_tracks(Mod, #{want => 1}, #{want => 2}, ~"a-hit", ~"a-miss"),
+    flush_pt_messages().
+
+helper_param_in_maybe_without_else(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_helper_param_maybe_no_else). "
+        "-export([render/1]). "
+        "chk(Want, Have) -> {span, [], [maybe Want ?= Have, <<\"match\">> end]}. "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], ["
+        "        chk(arizona_template:get(want, Bindings), arizona_template:get(have, Bindings))"
+        "    ]}). "
+    ),
+    B0 = #{want => ~"mine", have => ~"mine"},
+    %% With no `else`, the value that did not match is the result.
+    assert_helper_param_tracks(Mod, B0, #{have => ~"theirs"}, ~"match", ~"theirs"),
+    assert_helper_param_tracks(Mod, B0, #{want => ~"other"}, ~"match", ~"mine").
+
+helper_param_in_zip_and_map_generators(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_helper_param_generators). "
+        "-export([render/1]). "
+        "chk(Want, Rows) -> {span, [], ["
+        "    [[V, S] || #{Want := V} <- Rows && S <- [<<\"-zip \">>, <<\"-zip \">>]], "
+        "    [[V, <<\"-map \">>] || _ := #{Want := V} <- #{k => hd(Rows)}]]}. "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], ["
+        "        chk(arizona_template:get(want, Bindings), arizona_template:get(rows, Bindings))"
+        "    ]}). "
+    ),
+    B0 = #{want => a, rows => [#{a => ~"A1", b => ~"B1"}, #{a => ~"A2", b => ~"B2"}]},
+    assert_helper_param_tracks(Mod, B0, #{want => b}, ~"A1-zip A2-zip ", ~"B1-zip B2-zip "),
+    assert_helper_param_tracks(Mod, B0, #{want => b}, ~"A1-map ", ~"B1-map ").
+
+flush_pt_messages() ->
+    receive
+        {Tag, _} when Tag =:= pt_no_after; Tag =:= pt_after -> flush_pt_messages()
+    after 0 -> ok
+    end.
+
+%% A hoisted variable read in the same forms, in a slot: as a value and in a test.
+hoisted_var_in_receive_tracks(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_hoisted_receive). "
+        "-export([render/1]). "
+        "render(Bindings) -> "
+        "    Want = arizona_template:get(want, Bindings), "
+        "    arizona_template:target(arizona_html, {p, [], ["
+        "        receive {pt_no_after, Want} -> <<\"hit\">>; "
+        "            {pt_no_after, _} -> [<<\"miss \">>, Want] end]}). "
+    ),
+    _ = [self() ! {pt_no_after, ~"one"} || _ <- [1, 2, 3]],
+    assert_pattern_tracks(Mod, #{want => ~"one"}, #{want => ~"two"}, ~"hit", ~"miss two"),
+    flush_pt_messages().
+
+hoisted_var_in_named_fun_tracks(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_hoisted_named_fun). "
+        "-export([render/1]). "
+        "render(Bindings) -> "
+        "    Max = arizona_template:get(max, Bindings), "
+        "    arizona_template:target(arizona_html, {p, [], ["
+        "        (fun Up(N) when N >= Max -> [<<\"n\">>, integer_to_binary(N)]; "
+        "             Up(N) -> Up(N + 1) end)(0)]}). "
+    ),
+    assert_pattern_tracks(Mod, #{max => 3}, #{max => 5}, ~"n3", ~"n5").
+
+hoisted_var_in_catch_and_maybe_tracks(Config) when is_list(Config) ->
+    Mod = compile_module(
+        "-module(pt_hoisted_catch). "
+        "-export([render/1]). "
+        "render(Bindings) -> "
+        "    V = arizona_template:get(v, Bindings), "
+        "    arizona_template:target(arizona_html, {'div', [], ["
+        "        {p, [], [case catch binary_to_integer(V) of "
+        "            {'EXIT', _} -> <<\"bad\">>; N -> [<<\"int\">>, integer_to_binary(N)] end]}, "
+        "        {p, [], [maybe true ?= is_binary(V), [<<\"bin\">>, V] end]}]}). "
+    ),
+    assert_pattern_tracks(Mod, #{v => ~"1"}, #{v => ~"x"}, ~"int1", ~"bad"),
+    assert_pattern_tracks(Mod, #{v => ~"1"}, #{v => ~"x"}, ~"bin1", ~"binx").
+
+%% The reads of a branch's element are the slot's, through `get_lazy` and `with` too.
+branch_element_get_lazy_and_with_reads_tracked(Config) when is_list(Config) ->
+    Mod = compile_module_strict(
+        "-module(pt_branch_lazy_with). "
+        "-export([render/1]). "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {'div', [], ["
+        "        case arizona_template:get(on, Bindings) of "
+        "            true -> {p, [], ["
+        "                arizona_template:get_lazy(lazy, Bindings, fun() -> <<\"none\">> end), "
+        "                maps:get(b, arizona_template:with([a, b], Bindings))]}; "
+        "            false -> <<>> "
+        "        end]}). "
+    ),
+    B0 = #{on => true, lazy => ~"lazy0", a => ~"a0", b => ~"b0"},
+    assert_pattern_tracks(Mod, B0, #{lazy => ~"lazy1"}, ~"lazy0", ~"lazy1"),
+    assert_pattern_tracks(Mod, B0, #{b => ~"b1"}, ~"b0", ~"b1").
+
+%% A function only `-on_load` reaches still runs outside every template.
+each_outside_target_reached_by_on_load(Config) when is_list(Config) ->
+    Source = fun(OnLoad) ->
+        "-module(pt_each_on_load). " ++ OnLoad ++
+            "init() -> _ = arizona_template:each(fun(I) -> {li, [], [I]} end, [1]), ok. "
+    end,
+    assert_parse_error(Source("-on_load(init/0). "), fun(R) -> R =:= each_outside_target end),
+    %% Unreachable, it is left alone.
+    ?assertMatch([_ | _], arizona_parse_transform:parse_transform(parse_forms(Source("")), [])).
+
+%% `-behavior` is the same attribute as `-behaviour`: the root is live either way.
+live_root_with_american_behavior_attribute(Config) when is_list(Config) ->
+    Mod = compile_module(
+        "-module(pt_american_behavior). "
+        "-behavior(arizona_stateful). "
+        "-export([mount/1, render/1]). "
+        "mount(B) -> {B, #{}}. "
+        "render(Bindings) -> arizona_template:target(arizona_html, "
+        "    {'div', [{id, arizona_template:get(id, Bindings)}], []}). "
+    ),
+    Statics = iolist_to_binary(maps:get(s, Mod:render(#{id => ~"v"}))),
+    ?assertNotEqual(nomatch, binary:match(Statics, ~"az-view")).
+
+%% A live root returned from a `receive` with no `after` is a live root.
+az_view_receive_without_after_in_render(Config) when is_list(Config) ->
+    Mod = compile_module(
+        "-module(pt_az_view_recv_no_after). "
+        "-behaviour(arizona_stateful). "
+        "-export([mount/1, render/1]). "
+        "mount(B) -> {B, #{}}. "
+        "render(Bindings) -> "
+        "    receive {pt_no_after, _} -> "
+        "        arizona_template:target(arizona_html, "
+        "            {'div', [{id, arizona_template:get(id, Bindings)}], []}) "
+        "    end. "
+    ),
+    self() ! {pt_no_after, go},
+    Statics = iolist_to_binary(maps:get(s, Mod:render(#{id => ~"v"}))),
+    ?assertNotEqual(nomatch, binary:match(Statics, ~"az-view")).
+
+%% A tag that is a literal of another kind is a malformed element, not a computed tag.
+literal_non_name_tag_is_invalid_element(Config) when is_list(Config) ->
+    [
+        assert_parse_error(
+            "-module(pt_literal_tag). -export([render/1]). render(_) -> "
+            "arizona_template:target(arizona_html, {'div', [], [" ++ Element ++ "]}). ",
+            fun(R) -> R =:= invalid_element end
+        )
+     || Element <- ["{\"div\", [], []}", "{1.5, [], []}", "{$a, []}"]
+    ],
+    ok.
+
+%% A literal string `?raw` beside a `?local` is an affix as a binary one is; one whose
+%% size or value is read at runtime is a computed part.
+local_attr_raw_string_and_computed_segments(Config) when is_list(Config) ->
+    Source = fun(Raw) ->
+        "-module(pt_local_raw_parts). -export([render/1]). render(Bindings) -> "
+        "_ = Bindings, arizona_template:target(arizona_html, {a, [{href, ["
+        "arizona_template:raw(" ++ Raw ++
+            "), "
+            "arizona_template:local(<<\"id\">>, <<\"1\">>)]}], []}). "
+    end,
+    Mod = compile_module(Source("\"/u/\"")),
+    ?assertNotEqual(nomatch, binary:match(helper_param_ssr(Mod, #{}), ~"href=\"/u/1\"")),
+    [
+        assert_parse_error(Source(Raw), fun(R) -> R =:= Reason end)
+     || {Raw, Reason} <- [
+            {"<<(arizona_template:get(n, Bindings))>>", local_attr_mixed},
+            {"<<1:(arizona_template:get(n, Bindings))>>", local_attr_mixed},
+            {"arizona_template:get(n, Bindings)", local_attr_mixed},
+            {"<<(-1):16>>", local_attr_raw_layout},
+            {"<<1.5/float>>", local_attr_raw_layout}
+        ]
+    ],
+    ok.
 
 helper_param_ssr(Mod, Bindings) ->
     iolist_to_binary(arizona_render:render_to_iolist(Mod:render(Bindings))).

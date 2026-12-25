@@ -95,7 +95,22 @@ broadcast(Config) when is_list(Config) ->
 
 broadcast_from(Config) when is_list(Config) ->
     ok = arizona_pubsub:subscribe(test_group, self()),
+    Self = self(),
+    %% Every other subscriber still gets the message; it reports what it received.
+    Others = [
+        spawn_link(fun() ->
+            ok = arizona_pubsub:subscribe(test_group, self()),
+            Self ! {ready, self()},
+            receive
+                Msg -> Self ! {self(), Msg}
+            after 5000 -> exit(timeout)
+            end
+        end)
+     || _ <- [1, 2]
+    ],
+    [ok, ok] = [await({ready, Pid}) || Pid <- Others],
     ok = arizona_pubsub:broadcast_from(self(), test_group, excluded),
+    [ok, ok] = [await({Pid, excluded}) || Pid <- Others],
     timer:sleep(50),
     ?assertEqual([], flush()).
 
@@ -251,6 +266,12 @@ monitor_reports_join_and_leave(Config) when is_list(Config) ->
     end.
 
 %% Helpers
+
+await(Msg) ->
+    receive
+        Msg -> ok
+    after 1000 -> ct:fail({not_received, Msg})
+    end.
 
 flush() ->
     receive
