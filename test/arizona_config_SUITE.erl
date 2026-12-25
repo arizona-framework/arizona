@@ -14,6 +14,7 @@
 -export([resolve_string_default_kept/1]).
 -export([resolve_required_returns_binary/1]).
 -export([resolve_non_ascii_value_keeps_its_bytes/1]).
+-export([resolve_list_trims_ascii_whitespace_only/1]).
 -export([resolve_required_missing_crashes/1]).
 -export([resolve_default_when_unset/1]).
 -export([resolve_empty_uses_default/1]).
@@ -50,6 +51,7 @@ groups() ->
             resolve_string_default_kept,
             resolve_required_returns_binary,
             resolve_non_ascii_value_keeps_its_bytes,
+            resolve_list_trims_ascii_whitespace_only,
             resolve_required_missing_crashes,
             resolve_default_when_unset,
             resolve_empty_uses_default,
@@ -154,6 +156,13 @@ resolve_non_ascii_value_keeps_its_bytes(Config) when is_list(Config) ->
         ?assertEqual(Text, arizona_config:resolve({env, "AZ_CFG_UTF8"})),
         ?assertEqual(Text, arizona_config:resolve({env, "AZ_CFG_UTF8", ~"x"})),
         ?assertEqual([~"é 日本", ~"Å"], arizona_config:resolve({env, "AZ_CFG_UTF8", []}))
+    end).
+
+%% An element ending in "Å" ends in the byte 16#85 where the VM hands over bytes, which
+%% is no whitespace to trim, and one that is not UTF-8 does not fail the list.
+resolve_list_trims_ascii_whitespace_only(Config) when is_list(Config) ->
+    with_env("AZ_CFG_TRIM", "\t a\r\n, \xe9 ,b\n", fun() ->
+        ?assertMatch([~"a", _, ~"b"], arizona_config:resolve({env, "AZ_CFG_TRIM", []}))
     end).
 
 resolve_required_missing_crashes(Config) when is_list(Config) ->

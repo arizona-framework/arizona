@@ -38,11 +38,14 @@ binary):
 | integer        | `list_to_integer/1` |
 | float          | `list_to_float/1`; an integer value (`"2"`) is accepted as `2.0` |
 | boolean        | `"true"`/`"false"` (case-insensitive) |
-| binary         | the variable's bytes |
+| binary         | the variable's UTF-8 |
 | atom (non-boolean) | `list_to_existing_atom/1` |
-| list (`[]` or of binaries) | comma-split, each element trimmed, a binary of its bytes |
+| list (`[]` or of binaries) | comma-split, each element trimmed of ASCII whitespace, a binary of its UTF-8 |
 | string (char list, e.g. a cert path) | the raw string, unchanged |
-| (required, no default) | the variable's bytes, as a binary |
+| (required, no default) | the variable's UTF-8, as a binary |
+
+A variable must hold **UTF-8**. Raw bytes are not carried through, so write a random
+secret as text (Base64 or hex).
 
 A set-but-**empty** variable (`PORT=`) is treated as **unset**: the optional form
 falls back to `Default`, the required form raises `env_not_set`. A non-empty value
@@ -262,11 +265,18 @@ type_label(binary_list) -> "comma-separated list";
 type_label(string) -> "string".
 
 comma_split(Value) ->
-    Parts = [string:trim(S) || S <- string:split(to_binary(Value), ~",", all)],
-    [P || P <- Parts, P =/= <<>>].
+    Parts = [trim_ascii(S) || S <- string:split(Value, ",", all)],
+    [to_binary(P) || P <- Parts, P =/= ""].
 
-%% The variable's own bytes: `os:getenv/1` decodes them with the VM's native encoding
+%% ASCII whitespace only: under a Latin-1 locale the elements are UTF-8 bytes, and the
+%% default set would take one of them (16#85) for a line break.
+trim_ascii(Value) ->
+    string:trim(Value, both, [$\s, $\t, $\n, $\r, "\r\n"]).
+
+%% The UTF-8 a variable holds: `os:getenv/1` decodes it with the VM's native encoding
 %% (UTF-8, or Latin-1 when the locale is not UTF-8), so that same encoding undoes it.
+%% Under a UTF-8 locale, bytes that are not UTF-8 arrive as the characters they are in
+%% Latin-1, indistinguishable from those characters, and so come out as their UTF-8.
 to_binary(Value) ->
     unicode:characters_to_binary(Value, unicode, file:native_name_encoding()).
 
