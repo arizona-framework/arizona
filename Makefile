@@ -193,8 +193,17 @@ prof-at:
 
 cover: cover-erl cover-js
 
+# The project total is rebar.config's `--min_coverage`; this is the floor for each
+# module, which rebar3 cannot gate itself.
+COVER_ERL_MODULE_MIN := 80
+
 cover-erl:
-	rebar3 as test check_cover
+	@set -o pipefail; out=$$(rebar3 as test check_cover 2>&1); status=$$?; \
+		printf '%s\n' "$$out"; [ $$status -eq 0 ] || exit $$status; \
+		printf '%s\n' "$$out" | awk -F'|' -v min=$(COVER_ERL_MODULE_MIN) ' \
+			$$3 ~ /[0-9]+%/ && $$2 !~ /total/ { seen++; gsub(/[ %]/, "", $$2); pct = $$3 + 0; \
+				if (pct < min) { print "Error: " $$2 " is " pct "% covered, below " min "%"; bad = 1 } } \
+			END { if (!seen) { print "Error: no coverage table found"; exit 1 } exit bad }'
 
 cover-js:
 	npx vitest run --coverage
