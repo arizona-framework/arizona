@@ -350,10 +350,10 @@
     helper_param_in_map_key_and_bin_size/1,
     helper_param_in_fun_guard/1,
     helper_param_in_maybe_and_match/1,
-    helper_param_in_named_fun/1,
-    named_fun_name_is_renamed_with_its_calls/1,
     helper_param_in_generator_key/1,
     helper_param_shadowed_by_fun_param/1,
+    helper_param_in_named_fun/1,
+    named_fun_name_is_renamed_with_its_calls/1,
     helper_param_in_each_guard_error/1,
     helper_whole_body_html_unwraps_and_tracks/1,
     helper_nested_calls_inline/1,
@@ -1154,10 +1154,10 @@ groups() ->
             helper_param_in_map_key_and_bin_size,
             helper_param_in_fun_guard,
             helper_param_in_maybe_and_match,
-            helper_param_in_named_fun,
-            named_fun_name_is_renamed_with_its_calls,
             helper_param_in_generator_key,
             helper_param_shadowed_by_fun_param,
+            helper_param_in_named_fun,
+            named_fun_name_is_renamed_with_its_calls,
             helper_param_in_each_guard_error,
             helper_whole_body_html_unwraps_and_tracks,
             helper_nested_calls_inline,
@@ -12022,24 +12022,6 @@ helper_param_shadowed_by_fun_param(Config) when is_list(Config) ->
     ?assertMatch({_, _}, binary:match(SSR, ~"seven"), SSR),
     ?assertMatch({_, _}, binary:match(SSR, ~"S"), SSR).
 
-%% An `?each` callback must stay a fun literal, so there is no expression to bind a
-%% helper parameter ahead of when the callback's own guard reads it: a compile error
-%% naming the helper, instead of an unbound variable or a caller variable read in its place.
-helper_param_in_each_guard_error(Config) when is_list(Config) ->
-    assert_parse_error(
-        "-module(pt_helper_param_each_guard). "
-        "-export([render/1]). "
-        "row(Min, Items) -> {ul, [], [arizona_template:each("
-        "    fun(I) when I > Min -> {li, [], [integer_to_binary(I)]} end, Items)]}. "
-        "render(Bindings) -> "
-        "    arizona_template:target(arizona_html, "
-        "{'div', [], [row(arizona_template:get(min, Bindings), "
-        "        arizona_template:get(items, Bindings))]}). ",
-        fun(R) -> R =:= {helper_param_in_each_guard, row, 2} end
-    ),
-    Message = arizona_parse_transform:format_error({helper_param_in_each_guard, row, 2}),
-    ?assertNotEqual(nomatch, string:find(Message, "row/2")).
-
 %% A named fun in a helper's body: a guard tests the parameter's value, and the fun calls
 %% itself.
 helper_param_in_named_fun(Config) when is_list(Config) ->
@@ -12093,6 +12075,24 @@ named_fun_name_is_renamed_with_its_calls(Config) when is_list(Config) ->
     SSR = helper_param_ssr(Quiet, #{items => [~"one", ~"two"]}),
     [?assertNotEqual(nomatch, binary:match(SSR, Item), SSR) || Item <- [~"one", ~"two"]],
     ok.
+
+%% An `?each` callback must stay a fun literal, so there is no expression to bind a
+%% helper parameter ahead of when the callback's own guard reads it: a compile error
+%% naming the helper, instead of an unbound variable or a caller variable read in its place.
+helper_param_in_each_guard_error(Config) when is_list(Config) ->
+    assert_parse_error(
+        "-module(pt_helper_param_each_guard). "
+        "-export([render/1]). "
+        "row(Min, Items) -> {ul, [], [arizona_template:each("
+        "    fun(I) when I > Min -> {li, [], [integer_to_binary(I)]} end, Items)]}. "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, "
+        "{'div', [], [row(arizona_template:get(min, Bindings), "
+        "        arizona_template:get(items, Bindings))]}). ",
+        fun(R) -> R =:= {helper_param_in_each_guard, row, 2} end
+    ),
+    Message = arizona_parse_transform:format_error({helper_param_in_each_guard, row, 2}),
+    ?assertNotEqual(nomatch, string:find(Message, "row/2")).
 
 helper_param_ssr(Mod, Bindings) ->
     iolist_to_binary(arizona_render:render_to_iolist(Mod:render(Bindings))).
