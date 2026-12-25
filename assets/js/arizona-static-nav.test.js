@@ -641,18 +641,19 @@ describe('the fragment of a page that came', () => {
     let seen;
     beforeEach(() => {
         seen = vi.fn(function (/** @type {any} */ options) {
-            const { id, name } = /** @type {any} */ (this);
-            return [id || name, options];
+            const { id, localName } = /** @type {any} */ (this);
+            return [id || localName, options];
         });
         Element.prototype.scrollIntoView = seen;
         serve(
             pageHtml('B', {
                 view:
                     '<h2 id="sec">S</h2><h2 id="caf\u00e9">C</h2><h2 id="%41">%</h2><h2 id="A">A</h2>' +
-                    '<a name="old">O</a><details><p hidden="until-found"><i id="in">I</i></p></details>',
+                    '<a name="">-</a><input name="old"><a name="old">O</a>' +
+                    '<details><summary><i id="sum">S</i></summary><p hidden="until-found"><i id="in">I</i></p>' +
+                    '<p hidden id="off">H</p></details>',
             }),
         );
-        vi.stubGlobal('CSS', { escape: (/** @type {string} */ id) => id });
     });
     afterEach(() => {
         delete (/** @type {any} */ (Element.prototype).scrollIntoView);
@@ -666,27 +667,27 @@ describe('the fragment of a page that came', () => {
         await go('/b/?r#%41', { sourceElement: link() });
         await go('/b/?s#old', { sourceElement: link() });
         expect(at()).toEqual(
-            ['sec', 'caf\u00e9', '%41', 'old'].map((id) => [id, { behavior: 'instant' }]),
+            ['sec', 'caf\u00e9', '%41', 'a'].map((id) => [id, { behavior: 'instant' }]),
         );
     });
 
     it('is shown with what holds it', async () => {
-        const visible = vi.fn(() => false);
-        /** @type {any} */ (Element.prototype).checkVisibility = visible;
         const held = () => [
             document.querySelector('details')?.open,
             document.querySelector('details p')?.hasAttribute('hidden'),
+            document.getElementById('off')?.hidden,
         ];
         await go('/b/#in', { sourceElement: link() });
-        expect(held()).toEqual([true, false]);
-        // A `<summary>` is seen without.
-        visible.mockReturnValue(true);
-        await go('/b/?q#in', { sourceElement: link() });
-        expect(held()).toEqual([false, true]);
-        delete (/** @type {any} */ (Element.prototype).checkVisibility);
+        expect(held()).toEqual([true, false, true]);
+        await go('/b/?q#off', { sourceElement: link() });
+        expect(held()).toEqual([true, true, true]);
+        // Seen without: a `<details>` shows its summary.
+        await go('/b/?r#sum', { sourceElement: link() });
+        expect(held()).toEqual([false, true, true]);
     });
 
     it('is left alone when nothing has it, on a Back and under az-noscroll', async () => {
+        await go('/b/', { sourceElement: link() });
         await go('/b/#none', { sourceElement: link() });
         await go('/b/?q#%E0%A4%A', { sourceElement: link() });
         await go('/a/#sec', BACK);
@@ -704,10 +705,12 @@ it('reloads on a Back to another page once the browser has lost its entry', asyn
         History.prototype.replaceState.call(history, null, '', url);
         window.dispatchEvent(new PopStateEvent('popstate'));
     };
+    // App code's, on page B.
+    await go('/tab/', { destination: { sameDocument: true } });
     pop('/a/');
     expect(loads.reload).not.toHaveBeenCalled();
     nav.currentEntry = null;
-    pop('/b/#x');
+    for (const url of ['/b/#x', '/tab/', '/tab/#x', '/unknown/']) pop(url);
     expect(loads.reload).not.toHaveBeenCalled();
     pop('/a/');
     expect(loads.reload).toHaveBeenCalledOnce();

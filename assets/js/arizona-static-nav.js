@@ -143,26 +143,33 @@ function scrollAtOnce(scroll) {
 }
 
 /**
+ * What a fragment names in the page: an element by its id, else an `<a>` by its name.
+ * @param {string} id
+ */
+const named = (id) =>
+    document.getElementById(id) ??
+    Array.from(document.getElementsByName(id)).find((el) => el.localName === 'a');
+
+/**
  * Scroll to what the fragment of `url` names, as the browser does the first time.
  * @param {string} url
  */
 function scrollToFragment(url) {
     const id = new URL(url).hash.slice(1);
-    const named = (/** @type {string} */ id) =>
-        document.getElementById(id) ?? document.querySelector(`a[name="${CSS.escape(id)}"]`);
-    let el = id ? named(id) : null;
+    if (!id) return;
+    let el = named(id);
     try {
         el ??= named(decodeURIComponent(id));
     } catch {
         /* a `%` in it escapes nothing */
     }
     if (!el) return;
-    // The browser shows what holds it, too.
-    if (el.checkVisibility?.() === false)
-        for (let at = el.parentElement; at; at = at.parentElement) {
-            if (at instanceof HTMLDetailsElement) at.open = true;
-            if (at.getAttribute('hidden') === 'until-found') at.hidden = false;
-        }
+    // The browser shows it, too: a `<details>` hides all it holds but its summary.
+    for (let at = /** @type {HTMLElement|null} */ (el); at; at = at.parentElement) {
+        if (at.getAttribute('hidden') === 'until-found') at.hidden = false;
+        const box = at.parentElement;
+        if (box instanceof HTMLDetailsElement && at.localName !== 'summary') box.open = true;
+    }
     el.scrollIntoView({ behavior: 'instant' });
 }
 
@@ -592,9 +599,17 @@ function swap(doc, id) {
     applyChoosers(view);
 }
 
-/** With its entry lost, a Back changes the address and nothing asks for the page. */
+/**
+ * With its entry lost, a Back to another page changes the address alone: nothing asks for
+ * the page. A URL app code gave this one, or that nothing recorded, is this page's.
+ */
 function onPopState() {
-    if (lostEntry() && withoutHash(location) !== _shown) location.reload();
+    if (!lostEntry()) return;
+    const here = withoutHash(location);
+    const pages = Array.from(keptPages().values())
+        .filter(([, url]) => url === here)
+        .map(([page]) => page);
+    if (pages.length > 0 && !pages.includes(_shown)) location.reload();
 }
 
 /**

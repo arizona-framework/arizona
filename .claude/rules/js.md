@@ -68,7 +68,7 @@ aborts a navigation a newer one overtakes (`e.signal`, checked after every wait)
 - **Two browsers need help.** Firefox scrolls to a fragment once in a document, so a swap scrolls to
   it again itself (`scrollToFragment`). WebKit may lose the page's entry (`currentEntry` is null after Back
   twice, over a fragment, from another site) and then aborts whatever the client starts or answers:
-  a page like that is left to loads (`lostEntry`), and a Back on it reloads (`onPopState`).
+  a page like that is left to loads (`lostEntry`), and a Back on it to another page reloads (`onPopState`).
 - **The view swapped is the page's root**, by identity on screen (`_view`) and as the one `az-view`
   no other holds in the fetched page. The generator emits no `data-shell` for a page whose root
   carries no `az-view` (one a helper returns), as a child's would be taken for it.

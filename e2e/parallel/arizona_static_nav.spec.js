@@ -222,6 +222,28 @@ test.describe('a swap', () => {
     });
 
     // The same, with the page swapped in before it: no `navigate` asks for the one gone to.
+    test('Back over a fragment from another site keeps a page app code wrote entries for', async ({
+        site,
+        host,
+    }) => {
+        await site.evaluate(() => document.getElementById('near').click());
+        await site.goto(`${host.url.replace('127.0.0.1', 'localhost')}/none/`);
+        for (const at of ['/a/#deep', '/a/']) {
+            await site.goBack();
+            await expect.poll(() => path(site)).toBe(at);
+            await seesPage(site, 'A');
+            await site.waitForFunction(() => window.stop);
+        }
+        await site.fill('#chrome', 'typed');
+        await site.evaluate(() => {
+            history.pushState(null, '', '/a/?tab=1');
+            document.getElementById('near').click();
+        });
+        await expect.poll(() => path(site)).toBe('/a/#deep');
+        await site.waitForTimeout(200);
+        await expect(site.locator('#chrome')).toHaveValue('typed');
+    });
+
     test('Back over a fragment from another site shows each page', async ({ site, host }) => {
         await site.evaluate(() => document.getElementById('nav-b').click());
         await seesPage(site, 'B');
