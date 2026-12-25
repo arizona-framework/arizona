@@ -535,7 +535,7 @@ export function applyOps(ops, resync = false) {
     // OP_REPLACE: it scrolls on its own reply, which the frame handler recognises
     // by the patch's reply ref.
     if (_pendingScroll && didReplace) {
-        applyScroll(_pendingScroll);
+        applyScroll(_pendingScroll, 'instant');
         setPendingScroll(null);
     }
 }

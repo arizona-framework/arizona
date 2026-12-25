@@ -104,6 +104,38 @@ const bare = (url) => withoutHash(new URL(url));
  */
 const sameFile = (a, b) => a?.split(/[?#]/)[0] === b.split(/[?#]/)[0];
 
+/** The `scroll-behavior` `<html>` has of its own, while one is set over it. */
+let _ownBehavior = ['', ''];
+
+/** The calls of `scrollAtOnce` whose scroll may still be on. */
+let _atOnce = 0;
+
+/**
+ * Run `scroll`, the browser's own to where a page that just came is to be, as a load
+ * does: at once, whatever `scroll-behavior` the stylesheet gives the page. The browser's
+ * takes no behavior.
+ * @param {() => void} scroll
+ */
+function scrollAtOnce(scroll) {
+    const name = 'scroll-behavior';
+    const { style } = document.documentElement;
+    const current = () => [style.getPropertyValue(name), style.getPropertyPriority(name)];
+    /** Whether what is set is ours: app code may set its own over it at any time. */
+    const isOurs = () => current().join() === 'auto,important';
+    if (_atOnce++ === 0 || !isOurs()) _ownBehavior = current();
+    style.setProperty(name, 'auto', 'important');
+    // The browser goes by the style it last laid the page out with.
+    document.documentElement.getBoundingClientRect();
+    scroll();
+    // Put back once the next frame is drawn: Chromium restores the scroll of a Back in it.
+    requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+            if (--_atOnce === 0 && isOurs())
+                style.setProperty(name, _ownBehavior[0], _ownBehavior[1]);
+        }),
+    );
+}
+
 /** @param {Document} doc */
 const shellOf = (doc) => embedOf(doc)?.dataset.shell;
 
@@ -272,6 +304,9 @@ function onNavigate(e) {
     );
     _signal = e.signal;
     _outlived = false;
+    // Firefox starts for the scroll of a Back now, before its page is here: a slide would
+    // still be on its way there when it is.
+    if (traverse) scrollAtOnce(() => {});
     e.intercept({
         // A write has no scroll position of its own, where Back has one to restore.
         scroll: coming.noscroll || written ? 'manual' : 'after-transition',
@@ -290,7 +325,7 @@ function onNavigate(e) {
             const put = () => {
                 if (over()) return;
                 swap(doc, coming.id);
-                if (!coming.noscroll) coming.event.scroll();
+                if (!coming.noscroll) scrollAtOnce(() => coming.event.scroll());
             };
             const { transition } = coming;
             if (!transition) put();

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { expectStaysConnected } from '../utils/helpers.js';
+import { scrollBehavior, scrollOnceShown, scrollSmoothly } from '../utils/scroll.js';
 
 // ---------------------------------------------------------------------------
 // Helpers -- shared
@@ -1097,6 +1098,25 @@ test.describe('SPA navigation', () => {
             .catch(() => {});
         const y = await page.evaluate(() => window.scrollY);
         expect(Math.abs(y - 600)).toBeLessThanOrEqual(2);
+    });
+
+    // As a load does: the page must not slide there under the reader's eyes.
+    test('navigate and back scroll at once under a smooth scroll-behavior', async ({ page }) => {
+        await page.goto('/scroll-home');
+        await page.waitForSelector('#status:has-text("Connected")');
+        await scrollSmoothly(page);
+        await page.evaluate(() => {
+            window.scrollTo({ top: 600, behavior: 'instant' });
+            const a = document.createElement('a');
+            a.setAttribute('href', '/scroll-about');
+            a.setAttribute('az-navigate', '');
+            document.body.appendChild(a);
+            a.click();
+        });
+        expect(await scrollOnceShown(page, 'Scroll About')).toBe(0);
+        await page.evaluate(() => history.back());
+        expect(await scrollOnceShown(page, 'Scroll Home')).toBe(600);
+        await expect.poll(() => scrollBehavior(page)).toBe('smooth');
     });
 
     test('navigate to /scroll-about#section scrolls to the anchor', async ({ page }) => {

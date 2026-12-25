@@ -7237,6 +7237,63 @@ describe('navigation scroll', () => {
         expect(history.state?._azNav).toBe('patch');
     });
 
+    // The stylesheet may ask for smooth scrolling: a page that just came must not slide.
+    describe('the behavior a scroll asks for', () => {
+        /** @type {string[]} */
+        let by;
+        beforeEach(() => {
+            by = [];
+            const note = (/** @type {any} */ options) => {
+                by.push(options.behavior);
+            };
+            scrollSpy.mockImplementation(note);
+            Element.prototype.scrollIntoView = vi.fn(note);
+        });
+        async function connected() {
+            vi.resetModules();
+            const mod = await import('./arizona.js');
+            setupView('page', '<span az="0">x</span>');
+            mock = setupMockWorker(mod);
+            mock.simulateOpen();
+        }
+        const frame = () => new Promise((done) => requestAnimationFrame(done));
+
+        it('is instant on a page that came', async () => {
+            await connected();
+            for (const href of ['/next', '/other#s']) {
+                clickLink(href);
+                mock.simulateMessage(
+                    [[OP.REPLACE, 'page', '<div id="page" az-view><i id="s">y</i></div>']],
+                    null,
+                    false,
+                    mock.lastRef(),
+                );
+            }
+            expect(by).toEqual(['instant', 'instant']);
+        });
+
+        it('is instant on a page loaded again', async () => {
+            history.replaceState({ _azScroll: { x: 0, y: 320 } }, '', '/start');
+            await connected();
+            await frame();
+            expect(scrollSpy).toHaveBeenCalledWith({ left: 0, top: 320, behavior: 'instant' });
+            history.replaceState(null, '', '/start#s');
+            mock.restore();
+            await connected();
+            await frame();
+            expect(by.length).toBeGreaterThan(1);
+            expect(new Set(by)).toEqual(new Set(['instant']));
+        });
+
+        it('is left to the stylesheet on a page that stays', async () => {
+            await connected();
+            clickPatchLink('/next');
+            mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, mock.lastRef());
+            clickLink('#');
+            expect(by).toEqual(['auto', 'auto']);
+        });
+    });
+
     it('patch scrolls to top after a non-empty diff batch (no OP_REPLACE)', async () => {
         vi.resetModules();
         const mod = await import('./arizona.js');
@@ -7248,7 +7305,7 @@ describe('navigation scroll', () => {
         // A patch reply is a diff (OP_TEXT), never an OP_REPLACE.
         mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, mock.lastRef());
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     // The reply is the frame carrying the patch's ref: a push landing first is
@@ -7265,7 +7322,7 @@ describe('navigation scroll', () => {
         mock.simulateMessage([[OP.TEXT, 'page:1', 'tick']]);
         expect(scrollSpy).not.toHaveBeenCalled();
         mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, ref);
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     // A patch that changes nothing is answered by its ref alone; before, it got
@@ -7334,7 +7391,7 @@ describe('navigation scroll', () => {
         mock.simulateMessage(null, [[24, '/to']]);
         mock.simulateMessage([[OP.TEXT, 'page:0', 'y']], null, false, mock.lastRef());
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     it('JS_PATCH effect ([24, path]) sends a patch frame', async () => {
@@ -7418,7 +7475,7 @@ describe('navigation scroll', () => {
         // OP_REPLACE simulates server-rendered new page content arriving.
         mod.applyOps([[OP.REPLACE, 'page', '<div id="page" az-view></div>']]);
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     it('push nav with az-noscroll does not scroll', async () => {
@@ -7937,7 +7994,7 @@ describe('navigation scroll', () => {
         window.dispatchEvent(popEvent);
         mod.applyOps([[OP.REPLACE, 'page', '<div id="page" az-view></div>']]);
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 320);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 320 }));
     });
 
     it('popstate without saved state falls through to #hash target', async () => {
@@ -7970,7 +8027,7 @@ describe('navigation scroll', () => {
         window.dispatchEvent(popEvent);
         mod.applyOps([[OP.REPLACE, 'page', '<div id="page" az-view></div>']]);
 
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
     });
 
     it('modifier-click (ctrl) lets the browser handle the link', async () => {
@@ -8076,7 +8133,7 @@ describe('navigation scroll', () => {
 
         // A same-page fragment change needs no server -- restore scroll locally.
         expect(reload).not.toHaveBeenCalled();
-        expect(scrollSpy).toHaveBeenCalledWith(0, 70);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 70 }));
     });
 
     it('a hash-less link to the current URL is a real navigate/patch, like the effect', async () => {
@@ -8119,7 +8176,7 @@ describe('navigation scroll', () => {
 
         expect(location.pathname + location.search).toBe('/same');
         expect(scrollSpy).toHaveBeenCalledTimes(2);
-        expect(scrollSpy).toHaveBeenCalledWith(0, 0);
+        expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ left: 0, top: 0 }));
         expect(mock.getSentMessages().some((m) => m[0] === 'navigate' || m[0] === 'patch')).toBe(
             false,
         );
