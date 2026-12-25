@@ -12076,12 +12076,12 @@ helper_param_in_receive(Config) when is_list(Config) ->
         "    arizona_template:target(arizona_html, {'div', [], ["
         "        chk(arizona_template:get(want, Bindings))]}). "
     ),
-    %% One message per render for the SSR, the live render and the diff.
-    Send = fun() -> _ = [self() ! {Tag, 1} || Tag <- [pt_no_after, pt_after], _ <- [1, 2, 3]] end,
-    Send(),
+    ok = send_pt_messages(pt_no_after, 1),
+    ok = send_pt_messages(pt_after, 1),
     assert_helper_param_tracks(Mod, #{want => 1}, #{want => 2}, ~"r-hit", ~"r-miss"),
     flush_pt_messages(),
-    Send(),
+    ok = send_pt_messages(pt_no_after, 1),
+    ok = send_pt_messages(pt_after, 1),
     assert_helper_param_tracks(Mod, #{want => 1}, #{want => 2}, ~"a-hit", ~"a-miss"),
     flush_pt_messages().
 
@@ -12116,6 +12116,11 @@ helper_param_in_zip_and_map_generators(Config) when is_list(Config) ->
     assert_helper_param_tracks(Mod, B0, #{want => b}, ~"A1-zip A2-zip ", ~"B1-zip B2-zip "),
     assert_helper_param_tracks(Mod, B0, #{want => b}, ~"A1-map ", ~"B1-map ").
 
+%% More than the renders of one assertion take (the SSR, the live render and the diff), so
+%% an extra one fails an assertion rather than waiting forever.
+send_pt_messages(Tag, Value) ->
+    lists:foreach(fun(_) -> self() ! {Tag, Value} end, lists:seq(1, 10)).
+
 flush_pt_messages() ->
     receive
         {Tag, _} when Tag =:= pt_no_after; Tag =:= pt_after -> flush_pt_messages()
@@ -12133,7 +12138,7 @@ hoisted_var_in_receive_tracks(Config) when is_list(Config) ->
         "        receive {pt_no_after, Want} -> <<\"hit\">>; "
         "            {pt_no_after, _} -> [<<\"miss \">>, Want] end]}). "
     ),
-    _ = [self() ! {pt_no_after, ~"one"} || _ <- [1, 2, 3]],
+    ok = send_pt_messages(pt_no_after, ~"one"),
     assert_pattern_tracks(Mod, #{want => ~"one"}, #{want => ~"two"}, ~"hit", ~"miss two"),
     flush_pt_messages().
 

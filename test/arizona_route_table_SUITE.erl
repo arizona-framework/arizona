@@ -142,7 +142,10 @@ shadowing_follows_the_pattern(Config) when is_list(Config) ->
 
 %% arizona_fake_server declares no optional route kind.
 unsupported_route_kind_is_refused(Config) when is_list(Config) ->
-    ?assertError(_, arizona_route_table:compile([{reload, ~"/reload"}], #{}, arizona_fake_server)),
+    ?assertError({unsupported_route, reload, arizona_fake_server}, compile([{reload, ~"/r", #{}}])),
+    ?assertError(
+        {unsupported_route, mcp, arizona_fake_server}, compile([{mcp, ~"/m", a_handler, #{}}])
+    ),
     ?assertMatch([_], compile([get_route(~"/a")])).
 
 %% --------------------------------------------------------------------

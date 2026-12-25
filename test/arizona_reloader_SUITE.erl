@@ -20,6 +20,7 @@
     join_without_pg_scope/1,
     join_with_pg_scope/1,
     join_idempotent/1,
+    leave_stops_broadcasts/1,
     broadcast_no_members/1,
     broadcast_single/1,
     broadcast_multiple/1,
@@ -105,6 +106,7 @@ groups() ->
             join_without_pg_scope,
             join_with_pg_scope,
             join_idempotent,
+            leave_stops_broadcasts,
             broadcast_no_members,
             broadcast_single,
             broadcast_multiple,
@@ -231,7 +233,8 @@ end_per_testcase(_TC, Config) ->
 
 join_without_pg_scope(Config) when is_list(Config) ->
     ?assertEqual(undefined, erlang:whereis(arizona_pubsub)),
-    ?assertEqual(ok, arizona_reloader:join(self())).
+    ?assertEqual(ok, arizona_reloader:join(self())),
+    ?assertEqual(ok, arizona_reloader:leave(self())).
 
 join_with_pg_scope(Config) when is_list(Config) ->
     ?assertEqual(ok, arizona_reloader:join(self())),
@@ -246,6 +249,14 @@ join_idempotent(Config) when is_list(Config) ->
     Count = length([P || P <- Subscribers, P =:= self()]),
     ?assertEqual(1, Count),
     arizona_pubsub:unsubscribe(arizona_reloader, self()).
+
+leave_stops_broadcasts(Config) when is_list(Config) ->
+    ok = arizona_reloader:join(self()),
+    ?assertEqual(ok, arizona_reloader:leave(self())),
+    ok = arizona_reloader:broadcast(),
+    assert_no_messages(),
+    %% Leaving again is no error.
+    ?assertEqual(ok, arizona_reloader:leave(self())).
 
 broadcast_no_members(Config) when is_list(Config) ->
     ?assertEqual(ok, arizona_reloader:broadcast()),
@@ -847,6 +858,7 @@ own_app(App, Mods) ->
 pubsub_tests() ->
     [
         join_without_pg_scope,
+        leave_stops_broadcasts,
         join_with_pg_scope,
         join_idempotent,
         broadcast_no_members,

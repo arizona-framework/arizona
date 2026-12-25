@@ -531,7 +531,7 @@ reload_socket_frame_failure_is_located(Config) when is_list(Config) ->
 %% child's.
 reload_socket_child_failure_is_located_in_the_child(Config) when is_list(Config) ->
     Child = arizona_utf8_mount_child,
-    with_reload_url(fun() ->
+    ok = with_reload_url(fun() ->
         ?assertEqual(
             {arizona_loc, {Child, line_of(Child, ~"?get(text)")}, {non_utf8_render, 16#E9, 3}},
             socket_crash_reason(arizona_utf8_mount_page, #{notify => self()}, ~"mc", ~"text")
@@ -559,7 +559,7 @@ locate_live_without_a_live_process_keeps_the_error(Config) when is_list(Config) 
             {'DOWN', Ref, process, Dead, normal} -> ok
         after 5000 -> ct:fail(still_alive)
         end,
-    with_reload_url(fun() ->
+    ok = with_reload_url(fun() ->
         ?assertEqual(Failure, arizona_utf8:locate_live(Reason, ST, undefined)),
         _ = put('$arizona_connected', kept),
         ?assertEqual(Failure, arizona_utf8:locate_live(Reason, ST, Dead)),
@@ -580,7 +580,12 @@ layout_value_is_refused_with_its_place_in_the_document(Config) when is_list(Conf
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Msg), Shown)),
     %% A long value is cut, and a failure whose raising call holds no binary shows none.
     Long = <<(binary:copy(~"a", 40))/binary, 16#E9>>,
-    {LongReason, LongST} = caught(fun() -> arizona_utf8:refuse(Long, unexpected_end, []) end),
+    {LongReason, LongST} =
+        try
+            arizona_utf8:refuse(Long, unexpected_end, [])
+        catch
+            error:R:S -> {R, S}
+        end,
     #{general := LongMsg} = arizona_utf8:format_error(LongReason, LongST),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(LongMsg), ~",97,97>>...")),
     #{general := NoPreview} = arizona_utf8:format_error(LongReason, []),
