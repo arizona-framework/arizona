@@ -288,7 +288,7 @@ describe('a navigation while down', () => {
             return { ready: Promise.resolve(), finished: Promise.resolve() };
         });
         /** @type {any} */ (document).startViewTransition = vt;
-        window.matchMedia = /** @type {any} */ (vi.fn().mockReturnValue({ matches: false }));
+        vi.stubGlobal('matchMedia', () => ({ matches: false }));
         try {
             await down();
             mod.applyEffects([[JS_TRANSITION, {}, [[JS_NAVIGATE, '/next', {}]]]]);
@@ -1687,7 +1687,7 @@ describe('a navigation whose reply is lost', () => {
             return { ready: Promise.resolve(), finished: Promise.resolve() };
         });
         /** @type {any} */ (document).startViewTransition = vt;
-        window.matchMedia = /** @type {any} */ (vi.fn().mockReturnValue({ matches: false }));
+        vi.stubGlobal('matchMedia', () => ({ matches: false }));
         try {
             await connected();
             mod.applyEffects([[JS_TRANSITION, {}, [[JS_NAVIGATE, '/next', {}]]]]);
