@@ -325,6 +325,35 @@ test.describe('which navigation wins', () => {
         await seesPage(site, 'A');
     });
 
+    test('Back restores the scroll, over the entry a scroll-spy writes', async ({ site, host }) => {
+        await site.evaluate(() => window.scrollTo(0, 700));
+        await site.evaluate(() => document.getElementById('nav-b').click());
+        await seesPage(site, 'B');
+        await expect.poll(() => scrollY(site)).toBe(0);
+        const release = holdBack(host, '/a/');
+        await site.goBack();
+        await expect.poll(() => path(site)).toBe('/a/');
+        await site.evaluate(() => history.replaceState(null, '', '?spied'));
+        release();
+        await seesPage(site, 'A');
+        await expect.poll(() => scrollY(site)).toBe(700);
+    });
+
+    test('a page left for another while on its way, over a write', async ({ site, host }) => {
+        await pointAt(site, '/style/');
+        const release = holdBack(host, '/style/');
+        await site.click('#nav-b');
+        await expect.poll(() => path(site)).toBe('/style/');
+        await site.evaluate(() => {
+            document.getElementById('patch').click();
+            history.replaceState(null, '', '#one');
+        });
+        await seesPage(site, 'B');
+        release();
+        await site.goBack();
+        await seesPage(site, 'STYLE');
+    });
+
     test('a fragment clicked while the next page is on its way', async ({ site, host }) => {
         const release = holdBack(host, '/b/');
         await site.click('#nav-b');
@@ -487,6 +516,7 @@ test.describe('a load, and Back after it', () => {
         ['another layout', '/shell/', 'SHELL'],
         ['a root the compiler did not mark', '/helper/', 'HELPER'],
         ['another style in the head', '/style/', 'STYLE'],
+        ['a <noscript> image before a meta in the head', '/pixel/', 'PIXEL'],
         ['a script in the view', '/script/', 'SCRIPT'],
         ['another layout, at a fragment', '/shell/#deep', 'SHELL'],
     ])

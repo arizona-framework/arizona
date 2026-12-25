@@ -211,6 +211,9 @@ describe('the pages swapped in', () => {
                     '<meta itemprop="name" content="B">',
             },
         ],
+        ['a <noscript> image in the view', { view: '<noscript><img src="/p.gif"></noscript>' }],
+        ['microdata in the view', { view: '<meta itemprop="name" content="B">' }],
+        ['an SVG title in the view', { view: '<svg><title>B</title></svg>' }],
         ['data in the view', { view: '<script type="application/json">{}</script>' }],
         [
             'a script no browser with scripts runs',
@@ -247,30 +250,20 @@ describe('the pages swapped in', () => {
         });
 
     // An <img> ends the head for a parser that takes no script to run.
-    it('keeps what follows a <noscript> image in the head', async () => {
-        const pixel = '<noscript><img src="/p.gif"></noscript>';
-        const late = '<link rel="canonical" href="/b/"><meta name="late" content="B">';
-        serve(pageHtml('B', { head: pixel + late }));
-        await go('/b/', { sourceElement: link() });
-        expect(title()).toBe('B');
-        expect(document.head.querySelector('[name=late]')?.getAttribute('content')).toBe('B');
-        expect(document.head.querySelector('[rel=canonical]')?.getAttribute('href')).toBe('/b/');
-    });
-
-    it('takes text for no <noscript>', async () => {
-        const text = '<noscript>1</noscript>';
-        serve(
-            pageHtml('B', {
-                head: `<script type="application/json">${JSON.stringify(text)}</script>`,
-                view: `<p title="1 > 0 ${text}">t</p><textarea>${text}</textarea><!--${text}--><b>b</b>`,
-            }),
-        );
-        await go('/b/', { sourceElement: link() });
-        expect(document.head.querySelector('script')?.textContent).toBe(JSON.stringify(text));
-        expect(document.querySelector('p')?.title).toBe(`1 > 0 ${text}`);
-        expect(document.querySelector('textarea')?.value).toBe(text);
-        expect(document.querySelector('b')?.previousSibling?.nodeValue).toBe(text);
-    });
+    for (const late of [
+        '<meta name="late" content="B">',
+        '<meta property="og:late" content="B">',
+        '<link rel="canonical" href="/b/">',
+        '<link rel="alternate" href="/b.rss">',
+        '<title>late</title>',
+    ])
+        it(`loads a page whose head loses ${late} to a <noscript> image`, async () => {
+            serve(pageHtml('B', { head: `<noscript><img src="/p.gif"></noscript>${late}` }));
+            await go('/b/', { sourceElement: link() });
+            expect(title()).toBe('A');
+            expect(document.head.querySelector('[name=description]')).not.toBeNull();
+            expect(loads.assign).toHaveBeenCalledOnce();
+        });
 
     it('loads an answer that is no page of its own URL', async () => {
         const html = pageHtml('B');
@@ -404,10 +397,10 @@ describe('the policy a document was loaded with', () => {
         ['not a 200', () => from({ [CSP]: 'x' }, 404)],
         ['redirected', () => from({ [CSP]: 'x' }, 200, true)],
     ]))
-        it(`cannot be told (${what}): loads a page with one, swaps one without`, async () => {
+        it(`cannot be told (${what}): loads every page`, async () => {
             fail();
             expect(await swaps({ [CSP]: 'x' })).toBe(false);
-            expect(await swaps({})).toBe(true);
+            expect(await swaps({})).toBe(false);
         });
 
     // Neither an entry app code wrote, nor a client started again, nor a swap changes it.
@@ -734,7 +727,40 @@ describe('a page fetched before its navigation', () => {
         await land();
         expect(pages).toHaveBeenCalledOnce();
         expect(title()).toBe('B');
-        expect(events.map((e) => e.scroll.mock.calls.length)).toEqual([0, 0, 0, 1]);
+        // By the navigation of the page: the entry's own scroll, on Back.
+        expect(events.map((e) => e.scroll.mock.calls.length)).toEqual([0, 1, 0, 0]);
+        expect(events.at(-1).intercept.mock.calls[0][0].scroll).toBe('manual');
+    });
+
+    // A slow A has its entry when C is asked for: a write then is still of A's entry.
+    it("leaves A's entry to A while another page is waited for", async () => {
+        /** @type {any[]} */
+        const events = [];
+        nav.addEventListener('navigate', (/** @type {any} */ e) => events.push(e));
+        await go('/slow/', { sourceElement: link(), hold: true });
+        vi.advanceTimersByTime(200);
+        const { key } = nav.currentEntry;
+        events.at(-1).abort();
+        await go('/c/', { sourceElement: link(), hold: true });
+        const write = await go('/slow/#one', {
+            navigationType: 'replace',
+            destination: { sameDocument: true },
+            hold: true,
+        });
+        expect(write.intercept).not.toHaveBeenCalled();
+        serve(pageHtml('C'));
+        await land();
+        expect(title()).toBe('C');
+        serve(pageHtml('SLOW'));
+        const back = await go('/slow/#one', {
+            navigationType: 'traverse',
+            destination: { sameDocument: true, key },
+        });
+        expect(back.intercept).toHaveBeenCalled();
+        expect(title()).toBe('SLOW');
+        // And it is that page on screen now, not the one the write was made on.
+        const first = await go('/a/', { ...BACK, destination: { sameDocument: true, key: 'a' } });
+        expect(first.intercept).toHaveBeenCalled();
     });
 
     it('keeps the page asked for next when the browser ends the last one', async () => {

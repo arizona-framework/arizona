@@ -2787,7 +2787,9 @@ returns, as the compiler marks only a root written in `render/1`) gets no hash e
 client would take a child's marker for it. The head stays out because pages differ there by design:
 the client replaces the title, the named, `property` and `itemprop` metas, the canonical,
 `alternate`, `prev` and `next` links and the JSON scripts, and requires every other element to be
-equal.
+equal. It compares the head as it is when the client starts, so a script that adds any element to
+it earlier makes every page load. So does a tracking pixel in the head (an `<img>` in a
+`<noscript>`) with other tags after it.
 
 Anything else loads the page: another shell or head, another policy header, a script or a
 declarative shadow root in the view (both need the browser's own parser), a status other than `200`,
@@ -2803,8 +2805,8 @@ visited stay proven. Unlike a live page's, Back and Forward do not replay a link
 A document runs under the `Content-Security-Policy` and `Permissions-Policy` it was loaded with,
 whatever is swapped into it, so a page the host sends with others is loaded. A document cannot read
 its own headers: the first navigation asks for them once, beside its page, from the HTTP cache at
-any age (the host is asked only when the cache holds nothing). When they cannot be told, a page
-that comes with either header is loaded.
+any age (the host is asked only when the cache holds nothing). When they cannot be told, every page
+is loaded.
 
 ## Roadrunner handlers
 

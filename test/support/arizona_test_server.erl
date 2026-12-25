@@ -613,6 +613,11 @@ generate_nav_site() ->
             {arizona_static_helper_page, ~"helper/index.html", #{
                 bindings => #{path => ~"/helper/"}
             }},
+            %% A tracking pixel, and what follows it in the head.
+            Page(~"pixel", #{
+                head =>
+                    ~"<noscript><img src=\"/p.gif\"></noscript><meta name=\"late\" content=\"x\">"
+            }),
             Page(~"style", #{head => ~"<style>h1 { color: green }</style>"}),
             {arizona_static_nav_page, ~"shell/index.html", #{
                 bindings => #{title => ~"SHELL"},

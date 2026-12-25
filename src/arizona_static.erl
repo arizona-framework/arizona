@@ -159,13 +159,17 @@ not:
   the current page does, unless CSS or a hook marks it instead. `generate/2,3`
   hands each page a hash of that markup, the `<head>` left out, through its render
   target's optional `embed_static_page/2` callback
-- anything else in its `<head>` is different: a script, a style, an icon
+- anything else in its `<head>` is different: a script, a style, an icon. The first
+  page's is read as the client starts, so a script that adds any element to it
+  before that makes every page load, and so does a tracking pixel (an `<img>` in a
+  `<noscript>`) with a title, meta or link after it
 - its root element is not written in the handler's `render/1` but returned by a
   helper, which leaves it without the `az-view` the client swaps by
 - its view holds a script, which only a load would run
 - the answer is not a `200` HTML page: a redirect, a 404 page, a download
 - the host sent it with another `Content-Security-Policy` or `Permissions-Policy`
-  header than the first page, whose policy stays in force over every swap
+  header than the first page, whose policy stays in force over every swap, or the
+  first page's cannot be read again
 - the browser has no Navigation API
 
 A script the layout loads runs once, on the first page: set up what a page's

@@ -16,10 +16,13 @@ import { host } from './arizona-host.js';
 import { parseTransitionAttr, runTransition } from './arizona-transitions.js';
 import { isFragmentOfPage, loadPage, pageUrl } from './arizona-util.js';
 
-/** The head elements that go with the page: a swap puts the new page's in. */
-const PAGE_HEAD =
-    'title,meta[name],meta[property],meta[itemprop],script[type$=json],' +
+/** Head elements that go with the page and belong nowhere else. */
+const HEAD_ONLY =
+    'title:not(svg *),meta[name],meta[property],' +
     'link:is([rel=canonical],[rel=alternate],[rel=prev],[rel=next])';
+
+/** The head elements that go with the page: a swap puts the new page's in. */
+const PAGE_HEAD = `${HEAD_ONLY},meta[itemprop],script[type$=json]`;
 
 /** What only the browser's own parser runs or attaches. */
 const NEEDS_LOAD = 'script:not([type$=json]),template[shadowrootmode]';
@@ -30,13 +33,6 @@ const NEEDS_LOAD = 'script:not([type$=json]),template[shadowrootmode]';
  * nothing feels ignored.
  */
 const PATIENCE = 200;
-
-/**
- * Matches the tokens a `<noscript>` may only be the text of, and a `<noscript>`: the
- * one alternative with no `$1`.
- */
-const NOSCRIPT =
-    /(<!--[\s\S]*?-->|<(script|style|title|textarea|xmp|iframe|noembed|noframes)\b[\s\S]*?<\/\2\s*>|<(?!noscript\b)[a-z](?:"[^"]*"|'[^']*'|[^"'>])*>)|<noscript\b[\s\S]*?<\/noscript\s*>/gi;
 
 /** What `arizona_static` rendered around the view, hashed: none while not bound. */
 let _shell = /** @type {string|undefined} */ (undefined);
@@ -61,8 +57,9 @@ let _shown = '';
 let _ahead = false;
 
 /**
- * A page on its way: `doc` once it is here, `id` its URL without a fragment.
- * @typedef {{id: string, page: Promise<Document|null>, doc?: Document,
+ * A page on its way: `doc` once it is here, `id` its URL without a fragment, `event`
+ * the navigation to it once that started.
+ * @typedef {{id: string, page: Promise<Document|null>, doc?: Document, event?: any,
  *   fetching: AbortController, noscroll?: boolean,
  *   transition?: {types?: string[]}|null}} Coming
  */
@@ -73,8 +70,8 @@ let _coming = null;
 /** Of the navigation answered last. @type {AbortSignal|null} */
 let _signal = null;
 
-/** What the navigation starting now was answered with, until its page is on screen. */
-let _answer = /** @type {Coming|null} */ (null);
+/** The page the entry of the navigation starting now is of, when not the one on screen. */
+let _answer = /** @type {{id: string}|null} */ (null);
 
 /** The page each entry shows, by its key: app code may push any URL for one. */
 const _pageOf = /** @type {Map<string, string>} */ (new Map());
@@ -228,8 +225,15 @@ function onNavigate(e) {
     const id = (traverse && _pageOf.get(key)) || withoutHash(to);
     const ours = traverse ? id !== _shown : _ahead && !(written && !_coming);
     if (!command && !(sameDocument && ours)) return;
+    if (written && !_coming?.event) {
+        // The page on its way gets an entry of its own: this one is still of the page
+        // it was made for.
+        _answer = { id: _pageOf.get(navigation().currentEntry.key) ?? id };
+        return;
+    }
     /** @type {Coming} */
     const coming = command ?? (written ? _coming : fetchComing(to, id));
+    coming.event ??= e;
     _answer = coming;
     // Ended with no navigation in its place: the browser's Stop, or an app listener.
     e.signal.addEventListener('abort', () =>
@@ -239,7 +243,8 @@ function onNavigate(e) {
     );
     _signal = e.signal;
     e.intercept({
-        scroll: coming.noscroll ? 'manual' : 'after-transition',
+        // A write has no scroll position of its own, where Back has one to restore.
+        scroll: coming.noscroll || written ? 'manual' : 'after-transition',
         handler: async () => {
             // Nothing to await with the page at hand: a transition around this
             // captures the new page as soon as its callback returns.
@@ -254,7 +259,7 @@ function onNavigate(e) {
             const put = () => {
                 if (over()) return;
                 swap(doc, coming.id);
-                if (!coming.noscroll) e.scroll();
+                if (!coming.noscroll) coming.event.scroll();
             };
             const { transition } = coming;
             if (!transition) put();
@@ -341,12 +346,12 @@ async function fetchPage(url, signal) {
         const r = await fetch(url, { signal });
         const type = r.headers.get('content-type') || '';
         if (r.status !== 200 || r.redirected || !/^text\/html\b/i.test(type)) return null;
+        const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
         // Parsed with scripting off, which makes elements of what a page with scripts
-        // holds as text, and ends the head at the first that is none of its own.
-        const html = (await r.text()).replace(NOSCRIPT, (_, other) => other ?? '');
-        const doc = new DOMParser().parseFromString(html, 'text/html');
-        // One that cannot be told is taken for none.
-        if (policyOf(r) !== ((await own) ?? '\n')) _otherPolicy.add(doc);
+        // holds as text.
+        for (const el of doc.querySelectorAll('noscript')) el.replaceChildren();
+        // Nor is one that cannot be told the same as any.
+        if (policyOf(r) !== (await own)) _otherPolicy.add(doc);
         return doc;
     } catch {
         return null;
@@ -364,6 +369,9 @@ function fits(doc) {
         shellOf(doc) === _shell &&
         headOf(doc) === _head &&
         !_otherPolicy.has(doc) &&
+        // An <img> in a head's <noscript> (a tracking pixel) ends the head for a parser
+        // with scripting off: a swap would lose what follows it.
+        !doc.body.querySelector(HEAD_ONLY) &&
         view !== null &&
         !view.querySelector(NEEDS_LOAD) &&
         // A popped-out root is not in this document to swap.
