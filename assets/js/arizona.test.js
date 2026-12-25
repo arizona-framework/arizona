@@ -8036,21 +8036,19 @@ describe('navigation scroll', () => {
         mock.simulateClose(1000);
 
         // No socket comes back to serve it: load the URL the browser now shows.
-        const replace = vi.fn();
+        const reload = vi.fn();
         vi.stubGlobal('location', {
             origin: window.location.origin,
             href: `${window.location.origin}/other`,
             pathname: '/other',
             search: '',
             hash: '',
-            replace,
+            reload,
         });
         window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
-        // Once the traversal is over.
-        await new Promise((r) => setTimeout(r, 0));
         vi.unstubAllGlobals();
 
-        expect(replace.mock.calls).toEqual([[`${window.location.origin}/other`]]);
+        expect(reload).toHaveBeenCalledOnce();
         expect(mock.getSentMessages().some((m) => m[0] === 'navigate')).toBe(false);
     });
 

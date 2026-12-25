@@ -2948,8 +2948,8 @@ A navigation the socket cannot carry waits for that page to be live again:
   the last one wins -- with the scroll and view transition they were issued with, and send nothing.
   One naming the page on screen (Back to it) leaves nothing to carry: it drops the pending one.
   Before a first mount nothing proves a socket will ever open (a proxy that never upgrades), so
-  the page a navigation names loads (a click is left to the browser, a popstate loads its entry), as
-  with no socket at all.
+  the page a navigation names loads (a click is left to the browser, a popstate reloads), as with
+  no socket at all.
 - **Owed a reply a close lost.** A close of any code (or `pagehide`) makes the last navigate/patch
   still owed the pending one (none is pending then: a navigation sent on a live socket supersedes
   the pending one). A navigation the server failed is never among them: it is answered before
@@ -2979,31 +2979,38 @@ path and query the frame carried, compared as the frame carried them rather than
 to `/x?` asks for `qs: ''`, and the server answers with `/x`), and no fragment of its own (the frame
 carries none). The entry keeps its history state, its URL as the link wrote it and its fragment,
 which the loaded page scrolls to; one whose path is not in the form its route declares is redirected
-as it loads, which drops its state. A load the reply runs inside
-a `transition`, in the transition's update callback after the reply has been applied, still answers
-the navigation: it loads the entry the same way and is bounded as the reply's own load. So does a
-recovery load of the address bar's own URL (a pending navigation's fallback, the resync of a view
-the page does not hold), which by URL would only scroll when it has a fragment. Any other load (a
-URL that differs, a fragment of the page on screen included, an app's `full` navigate outside a
+as it loads, which drops its state. A load the reply runs inside a `transition`, in the transition's
+update callback after the reply has been applied, still answers the navigation: it loads the entry
+the same way and is bounded as the reply's own load. A recovery load of the address bar's own URL (a
+pending navigation's fallback, the resync of a view the page does not hold) loads a new entry the
+same way. For an entry that was there before, it goes by URL, except with a fragment, where that
+would only scroll: an entry the client stamped (`_azIdx`/`_azScroll` in its state) reloads with its
+fragment, an unstamped one loads without it, since it may be a form POST's. Any other load (a URL
+that differs, a fragment of the page on screen included, an app's `full` navigate outside a
 navigation's reply, a `fetch` response's load, which is also unbounded) goes by URL, as the browser
 takes it. Cancelled in a `beforeunload` prompt, the navigation is settled: the `4500` reconnects the
-page on screen, which stays live under its own address, and nothing asks again. A navigate queued
-behind a crashing event did not run, so it goes out again once the page on screen is live: two pages
-that crash and navigate to each other on connect loop over the socket under the worker's backoff,
-loading nothing.
+page on screen, which stays live, and nothing asks again. A navigate queued behind a crashing event
+did not run, so it goes out again once the page on screen is live: two pages that crash and navigate
+to each other on connect loop over the socket under the worker's backoff, loading nothing.
 
-Loading an entry gives it a document of its own (`loadEntry` in `arizona-connection.js`). Entries an
-SPA navigation pushed share the document they were pushed from, and a `location.reload()` replaces it
-for all of them, so Back from a loaded page that runs no Arizona client (a 404, a controller's page)
-would change the address and leave that page on screen. The client names the entry after the page on
-screen, then runs `location.replace` with the entry's own URL: a page left on screen after all (a
-cancelled `beforeunload` prompt, a download, a `204`) is under its own address, or under another
-spelling of it (a trailing `?` or `&`) when the entry was that page's already. The entry's state
-crosses the load in `sessionStorage` (`arizona:entry`), as JSON, and `connect` puts it back; a loaded
-page with no client leaves it there, for the next `connect` in the tab to drop. The same load serves
-a Back or Forward with no socket to carry it. It is a GET under the ordinary cache rules, so it never
-posts a form again, and a page sent with a `max-age` may come from the browser's cache, where a
-reload would revalidate it.
+How an entry is loaded (`loadEntry` in `arizona-connection.js`) depends on whether it is new.
+Entries an SPA navigation pushed share the document they were pushed from, and a `location.reload()`
+replaces it for all of them, so Back from a loaded page that runs no Arizona client (a 404, a
+controller's page) would change the address and leave that page on screen. So a **new** entry (one a
+link or a command pushed, or replaced the page on screen in) gets a document of its own: the client
+names the entry after the page on screen, then runs `location.replace` with the entry's own URL. A
+page left on screen after all (a cancelled `beforeunload` prompt, a download, a `204`) is then under
+its own address, or under another spelling of it (a trailing `?` or `&`) when the entry named that
+page already, and a user who leaves before the load arrives finds no entry for the page that never
+came, as with a plain link. An entry a **Back or Forward** led to is reloaded instead, with or
+without a socket: under another name, it would lose its page for good if the user left before the
+load arrived or cancelled it. There a loaded page with no client does stay on screen across the
+entries that shared its document.
+
+The new entry's state crosses the load in `sessionStorage` (`arizona:entry`), as JSON, and `connect`
+puts it back when the URL, the history length and the time the document started (within 5 s of the
+load) all match; a loaded page with no client leaves it there, for the next `connect` in the tab to
+drop. The load runs under the ordinary cache rules, as a link's does.
 
 Newer wins: the reply to a navigation older than the last one issued runs no navigation it carries
 (a halt redirect, the full load the server answered it with), since replies keep frame order and it

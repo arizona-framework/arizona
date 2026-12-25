@@ -377,7 +377,7 @@ describe('a navigation before the page has mounted', () => {
             hash,
         });
         try {
-            await fn();
+            fn();
         } finally {
             await Promise.resolve();
             vi.unstubAllGlobals();
@@ -411,15 +411,13 @@ describe('a navigation before the page has mounted', () => {
             expect(evt.defaultPrevented).toBe(false);
         });
 
-        it(`loads the entry of a cross-page popstate (socket ${when})`, async () => {
+        it(`reloads on a cross-page popstate (socket ${when})`, async () => {
             await unmounted(opened);
             history.pushState(null, '', '/other');
-            const l = await loads(async () => {
-                window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
-                // Once the traversal is over.
-                await new Promise((r) => setTimeout(r, 0));
-            });
-            expectEntryLoad(l, '/other');
+            const { reload } = await loads(() =>
+                window.dispatchEvent(new PopStateEvent('popstate', { state: null })),
+            );
+            expect(reload).toHaveBeenCalledOnce();
         });
     }
 });
@@ -772,6 +770,8 @@ describe('a navigation and a crash', () => {
             const l = await loads(() =>
                 mock.frame(null, [[JS_NAVIGATE, '/next', { full: true }]], false, ref),
             );
+            // The handover was tried: this is its fallback.
+            expect(set).toHaveBeenCalledWith('arizona:entry', expect.any(String));
             expect(l.reload).toHaveBeenCalledOnce();
             expect(l.count).toBe(1);
         } finally {
@@ -779,6 +779,67 @@ describe('a navigation and a crash', () => {
         }
         expect(location.pathname).toBe('/next');
         expect(history.state._azIdx).toBe(1);
+    });
+
+    /** Answer the last navigation with the full load of `url`. */
+    const answered = (/** @type {string} */ url) =>
+        loads(() =>
+            mock.frame(
+                null,
+                [[JS_NAVIGATE, url, { full: true, replace: true }]],
+                false,
+                mock.navs().at(-1)[2],
+            ),
+        );
+
+    it('a full load answering a Back reloads its entry, which was there before', async () => {
+        await connected();
+        navigate('/next');
+        mock.frame([[OP_REPLACE, 'page', PAGE]], null, false, mock.navs()[0][2]);
+        history.back();
+        await vi.waitFor(() => expect(mock.navs().length).toBe(2));
+        const l = await answered('/start');
+        expect(l.reload).toHaveBeenCalledOnce();
+        expect(l.count).toBe(1);
+        expect(location.pathname).toBe('/start');
+        expect(sessionStorage.getItem('arizona:entry')).toBe(null);
+    });
+
+    it('a full load answering a replace navigation loads its entry', async () => {
+        await connected();
+        mod.applyEffects([[JS_NAVIGATE, '/next', { replace: true }]]);
+        // Until then the entry names what it held: the page on screen.
+        expectEntryLoad(await answered('/next'), '/next');
+    });
+
+    it('a full load answering a replace of the entry a Back led to reloads it', async () => {
+        await connected();
+        navigate('/next');
+        mock.frame([[OP_REPLACE, 'page', PAGE]], null, false, mock.navs()[0][2]);
+        history.back();
+        await vi.waitFor(() => expect(mock.navs().length).toBe(2));
+        // The page on screen is still /next: its name is not what the entry held.
+        mod.applyEffects([[JS_NAVIGATE, '/other', { replace: true }]]);
+        const l = await answered('/other');
+        expect(l.reload).toHaveBeenCalledOnce();
+        expect(location.pathname).toBe('/other');
+    });
+
+    it('a cancelled load of the page on screen leaves an address that still names it', async () => {
+        await connected();
+        navigate('/start');
+        expectEntryLoad(await answered('/start'), '/start', '/start?');
+        const sent = mock.navs().length;
+        navigate('#a');
+        expect(location.href).toBe('http://localhost:3000/start?#a');
+        navigate('/start#b');
+        history.back();
+        await vi.waitFor(() => expect(location.hash).toBe('#a'));
+        history.back();
+        await vi.waitFor(() => expect(location.href).toBe('http://localhost:3000/start?'));
+        history.back();
+        await vi.waitFor(() => expect(location.href).toBe('http://localhost:3000/start'));
+        expect(mock.navs().length).toBe(sent);
     });
 
     it('a full load answering a navigation to page#fragment loads its entry too', async () => {
@@ -1427,7 +1488,7 @@ describe('a resync of a view the page does not hold', () => {
         expect(mock.navs().length).toBe(1);
     });
 
-    it("loads the address bar's page with its fragment, which by URL would only scroll", async () => {
+    it("loads the address bar's page without its fragment, which by URL would only scroll", async () => {
         // An entry this client did not push may be a form POST's: no reload.
         history.replaceState(null, '', '/start#x');
         await connected();
@@ -1451,11 +1512,12 @@ describe('a resync of a view the page does not hold', () => {
             await Promise.resolve();
             vi.unstubAllGlobals();
         }
-        // The entry has the page's own URL: another spelling of it, until the load.
-        expectEntryLoad({ replace, reload }, '/start#x', '/start?');
+        expect(reload).not.toHaveBeenCalled();
+        expect(replace).toHaveBeenCalledWith('http://localhost:3000/start');
     });
 
-    it("loads the address bar's page with the state this client stamped on its entry", async () => {
+    it("reloads the address bar's page with its fragment when this client stamped the entry", async () => {
+        // A stamped entry (`_azIdx`) was rewritten by this client: it is no form POST's.
         history.replaceState({ _azIdx: 0 }, '', '/start#x');
         await connected();
         mock.close(1006);
@@ -1478,10 +1540,11 @@ describe('a resync of a view the page does not hold', () => {
             await Promise.resolve();
             vi.unstubAllGlobals();
         }
-        expect(expectEntryLoad({ replace, reload }, '/start#x', '/start?')).toEqual({ _azIdx: 0 });
+        expect(reload).toHaveBeenCalledOnce();
+        expect(replace).not.toHaveBeenCalled();
     });
 
-    it("loads the address bar's page with an entry's scroll stamp", async () => {
+    it("reloads the address bar's page with its fragment when the entry carries only a scroll stamp", async () => {
         history.replaceState({ _azScroll: { x: 0, y: 0 } }, '', '/start#x');
         await connected();
         mock.close(1006);
@@ -1504,9 +1567,8 @@ describe('a resync of a view the page does not hold', () => {
             await Promise.resolve();
             vi.unstubAllGlobals();
         }
-        expect(expectEntryLoad({ replace, reload }, '/start#x', '/start?')).toEqual({
-            _azScroll: { x: 0, y: 0 },
-        });
+        expect(reload).toHaveBeenCalledOnce();
+        expect(replace).not.toHaveBeenCalled();
     });
 
     it('sends no pending navigation from the page it leaves', async () => {
@@ -2369,11 +2431,11 @@ describe('a refused reconnect (4502)', () => {
         expect(n).toBe(0);
     });
 
-    it('keeps the fragment on screen, and the state of its entry', async () => {
+    it('keeps the fragment on screen, reloading an entry this client stamped', async () => {
         await down();
         history.replaceState({ _azIdx: 0 }, '', '/start#sec');
         expect(await during(() => refuse())).toBe(1);
-        expect(expectEntryLoad(loads, '/start#sec', '/start?')).toEqual({ _azIdx: 0 });
+        expect(reloads()).toBe(1);
     });
 
     it('names the page on screen when the address bar names one a cancelled load left', async () => {
@@ -2952,6 +3014,7 @@ describe('the state handed over to the page loaded in its entry', () => {
                 href: 'http://localhost:3000/start#sec',
                 state: STATE,
                 length: history.length,
+                at: performance.timeOrigin - 100,
                 ...over,
             }),
         );
@@ -2974,6 +3037,8 @@ describe('the state handed over to the page loaded in its entry', () => {
     for (const [name, over, state] of [
         ['of another URL', { href: 'http://localhost:3000/start' }, null],
         ['left behind by an earlier entry', { length: 99 }, null],
+        ['of an older load', { at: performance.timeOrigin - 6000 }, null],
+        ['with no time', { at: undefined }, null],
         ['under a state of its own', {}, { own: 1 }],
         ['that is none', { state: null }, null],
     ]) {
@@ -2989,5 +3054,6 @@ describe('the state handed over to the page loaded in its entry', () => {
         sessionStorage.setItem(KEY, '{');
         await load();
         expect(history.state).toBe(null);
+        expect(sessionStorage.getItem(KEY)).toBe(null);
     });
 });

@@ -86,10 +86,10 @@ test('a navigate during an outage to page#fragment loads its page too', async ({
             timeout: 20000,
         })
         .toBe(200);
-    // Tried again, the entry is the one the navigation pushed: its fragment and state.
+    // Tried again, the entry is the one the navigation pushed, fragment included. (Its
+    // state is not: it is dropped 5 s after the load began.)
     await page.reload();
     await expect(page.locator('main h1')).toHaveText('About');
     await wsReady(page);
     expect(new URL(page.url()).hash).toBe('#team');
-    expect(await page.evaluate(() => history.state?._azIdx)).toBe(1);
 });

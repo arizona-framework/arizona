@@ -86,24 +86,80 @@ test('a load answering a navigate to the page on screen leaves the pages behind 
     await expect(heading(page)).toHaveText('Welcome');
 });
 
-test('Back while disconnected to a page that has no client leaves Forward right', async ({
-    page,
-}) => {
+// `/`, `/crash-nav-slow` (whose load takes 1.5 s) and `/about`, all SPA pages, the
+// socket then ended for good: Back and Forward load pages.
+async function threePagesOffline(page) {
     await page.goto('/');
     await wsReady(page);
+    await follow(page, '/crash-nav-slow');
+    await expect(page.locator('#crash_nav')).toBeVisible();
     await follow(page, '/about');
     await expect(heading(page)).toHaveText('About');
     await page.evaluate(() => window._ws.close(1000));
     await page.waitForFunction(() =>
         document.documentElement.classList.contains('az-disconnected'),
     );
-    await servePlain(page, (url) => url.pathname === '/');
+}
+
+/** The three entries still name their pages: Back to the first, then Forward. */
+async function keepsEntries(page) {
+    const settle = () => page.waitForTimeout(2500); // past a load of the slow page
+    for (let i = 0; i < 4 && path(page)() !== '/'; i++) {
+        await back(page);
+        await settle();
+    }
+    const seen = [path(page)()];
+    for (let i = 0; i < 2; i++) {
+        await forward(page);
+        await settle();
+        seen.push(path(page)());
+    }
+    expect(seen).toEqual(['/', '/crash-nav-slow', '/about']);
+}
+
+for (const [name, leave] of [
+    ['Back', back],
+    ['Forward', forward],
+]) {
+    test(`Back to a slow page, then ${name} before it arrives, keeps its entry`, async ({
+        page,
+        browserName,
+    }) => {
+        // WebKit puts a page reloading as the user goes Forward in the entry gone to.
+        test.skip(browserName === 'webkit' && name === 'Forward');
+        test.setTimeout(45000);
+        await threePagesOffline(page);
+        await back(page);
+        await page.waitForTimeout(500);
+        // Where this ends is up to the browser: it may finish the load first.
+        await leave(page);
+        await page.waitForTimeout(2000);
+        await keepsEntries(page);
+    });
+}
+
+test('a cancelled load on Back keeps the entry it was for', async ({ page }) => {
+    test.setTimeout(45000);
+    await threePagesOffline(page);
+    await page.mouse.click(5, 5); // a beforeunload prompt needs a user gesture
+    await page.evaluate(() => {
+        window.__guard = (e) => {
+            e.preventDefault();
+            e.returnValue = '';
+        };
+        window.addEventListener('beforeunload', window.__guard);
+    });
+    let prompts = 0;
+    page.on('dialog', async (d) => {
+        prompts++;
+        await d.dismiss();
+    });
     await back(page);
-    await expect(heading(page)).toHaveText('Plain');
-    expect(path(page)()).toBe('/');
-    await forward(page);
+    await expect.poll(() => prompts).toBe(1);
+    await expect.poll(path(page)).toBe('/crash-nav-slow');
     await expect(heading(page)).toHaveText('About');
-    expect(path(page)()).toBe('/about');
+    await page.evaluate(() => window.removeEventListener('beforeunload', window.__guard));
+    await keepsEntries(page);
 });
 
 test('the entry keeps its state, fragment and scroll when the loaded page has the client', async ({

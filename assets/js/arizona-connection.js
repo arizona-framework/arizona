@@ -479,10 +479,22 @@ let _shownPath = '';
 let _shownQs = '';
 
 // Its URL, an empty query included: popstate tells a fragment change on it from a
-// page change by `isSamePage`, the rule the az-navigate click handler's
+// page change by `isShownPage`, the rule the az-navigate click handler's
 // `isFragmentOfPage` applies to the address bar.
 /** @type {string} */
 let _shownHref = '';
+
+// The other spelling of it `loadEntry` gave the address, which a cancelled load leaves.
+/** @type {string|null} */
+let _shownAlias = null;
+
+/**
+ * Whether `u` names the page on screen, its fragment aside.
+ * @param {URL|Location} u
+ */
+function isShownPage(u) {
+    return [_shownHref, _shownAlias].some((href) => href && isSamePage(u, new URL(href)));
+}
 
 /**
  * The address bar names the page on screen again (a navigation's reply put a page
@@ -698,7 +710,7 @@ let _teardown = null;
  * Set right before an unload the framework starts while the current history
  * entry already names a page the DOM is not showing: a `leavePage` replace (a
  * navigate the server answered with a full load, its entry pushed before asking)
- * and a popstate served by a page load (the browser already moved to the
+ * and a popstate served by `location.reload()` (the browser already moved to the
  * destination entry). A full load that is not a replace leaves this page's
  * entry in place, so its scroll is stamped for Back to restore. The scroll on
  * screen belongs to the previous page, so the unload stamp must not write it onto
@@ -758,6 +770,12 @@ function saveCurrentScroll(navKind, own = null) {
  * jump has no transition).
  */
 let _historyIdx = 0;
+
+/**
+ * This client made the current entry, or put another page in it, and no traversal led
+ * to it since: renaming it (`loadEntry`) loses no page the history held before.
+ */
+let _entryIsNew = false;
 
 // --------------------------------------------------------------------------
 // View transitions
@@ -1457,6 +1475,9 @@ function navigateTo(path, qs, hash, opts, own = null) {
         navState._azIdx = _historyIdx;
         if (cur._azTransitionPrev) navState._azTransitionPrev = cur._azTransitionPrev;
         if (cur._azTransitionNext) navState._azTransitionNext = cur._azTransitionNext;
+        // Over the page on screen, that page is what the entry held; over another,
+        // the entry is new or not as before.
+        if (isShownPage(location)) _entryIsNew = true;
         history.replaceState(navState, '', fullUrl);
     } else {
         // One replaceState: saveCurrentScroll stamps scroll, patch tag, index
@@ -1466,6 +1487,7 @@ function navigateTo(path, qs, hash, opts, own = null) {
         navState._azIdx = _historyIdx;
         if (own) navState._azTransitionPrev = own;
         history.pushState(navState, '', fullUrl);
+        _entryIsNew = true;
         if (!opts.noscroll) {
             setPendingScroll({ kind: 'push', hash, patch: kind === 'patch', ref });
         }
@@ -1681,15 +1703,26 @@ function leavePage(url, replace, recover = false) {
         const bare = location.href.split('#')[0];
         if (own && isOwnPage(u, own)) {
             // The load answering this page's own navigation, of the page its frame
-            // asked for, loads the entry it pushed, not the server's URL: the entry
-            // keeps its state (`_azIdx`, the transition edges), its fragment (the frame
-            // carries none), which the loaded page scrolls to, and its URL as the link
-            // spelled it (`/x?`, whose frame asks for `qs: ''`).
+            // asked for, loads the entry it left history on, not the server's URL: the
+            // entry keeps its state (`_azIdx`, the transition edges), its fragment (the
+            // frame carries none), which the loaded page scrolls to, and its URL as the
+            // link spelled it (`/x?`, whose frame asks for `qs: ''`).
             reloadPage(loadEntry);
-        } else if (recover && target.split('#')[0] === bare) {
-            // A recovery load of the address bar's own URL cannot go by URL: with a
-            // fragment that only scrolls.
+        } else if (recover && _entryIsNew && target.split('#')[0] === bare) {
             reloadPage(loadEntry);
+        } else if (
+            recover &&
+            target.split('#')[0] === bare &&
+            (target.includes('#') || location.href.includes('#'))
+        ) {
+            // A recovery load of the address bar's own URL with a fragment cannot go
+            // by URL: that is a same-document fragment navigation, which loads
+            // nothing. An entry this client stamped (it rewrote its state, so it is no
+            // form POST's) reloads, its fragment kept; any other loads the page
+            // without its fragment, since a reload would post a form again.
+            const st = history.state;
+            if (typeof st?._azIdx === 'number' || st?._azScroll) reloadPage();
+            else loadPage(target.split('#')[0], replace);
         } else {
             // A load an effect or a link asked for goes by URL, a fragment of the page
             // on screen included (which only scrolls, as the browser does).
@@ -1719,6 +1752,15 @@ function leavePage(url, replace, recover = false) {
 const ENTRY_KEY = 'arizona:entry';
 
 /**
+ * How far from the start of the load the document taking the state may have started. A
+ * page with no client leaves the state behind, and nothing in a document says which
+ * load made it. Its own start does not count the server's time to answer, so a slow
+ * page still takes its state; a long wait at a `beforeunload` prompt, or a retry of a
+ * load that failed, loses it.
+ */
+const ENTRY_MAX_AGE = 5000;
+
+/**
  * Load the page the current entry names, in a document of its own.
  *
  * Entries made by `pushState` share the document they were pushed from, and a reload
@@ -1730,24 +1772,32 @@ const ENTRY_KEY = 'arizona:entry';
  * and a load that never replaces that page (a prompt the user cancels, a download)
  * leaves the address naming it.
  *
+ * Only for an entry that is new (`_entryIsNew`): one Back or Forward led to would lose
+ * its page for good if the user leaves before the load arrives, so it is reloaded.
+ *
  * The new document starts with no state, so the state is handed over (`takeEntryState`).
- * A GET whatever served the entry before, so it never posts a form again.
  */
 function loadEntry() {
+    if (!_entryIsNew) {
+        location.reload();
+        return;
+    }
     const { href } = location;
     const { state, length } = history;
     let shown = (_shownHref || href).split('#')[0];
     // The page on screen itself (a navigate to it the server failed): the entries of
     // other pages behind it share its document too, so it needs another spelling.
-    if (shown === href.split('#')[0]) shown += shown.includes('?') ? '&' : '?';
+    const same = shown === href.split('#')[0];
+    if (same) shown += shown.includes('?') ? '&' : '?';
     try {
-        sessionStorage.setItem(ENTRY_KEY, JSON.stringify({ href, state, length }));
+        sessionStorage.setItem(ENTRY_KEY, JSON.stringify({ href, state, length, at: Date.now() }));
         history.replaceState(state, '', shown);
     } catch {
         // No storage, or Safari's limit on history writes: a reload keeps the state.
         location.reload();
         return;
     }
+    _shownAlias = same ? shown : null;
     _unloadingToOtherPage = false;
     location.replace(href);
 }
@@ -1758,13 +1808,15 @@ function loadEntry() {
  */
 function takeEntryState() {
     try {
-        const kept = JSON.parse(sessionStorage.getItem(ENTRY_KEY) ?? 'null');
+        const stored = sessionStorage.getItem(ENTRY_KEY);
         sessionStorage.removeItem(ENTRY_KEY);
+        const kept = JSON.parse(stored ?? 'null');
         if (
             kept?.state &&
             history.state === null &&
             kept.href === location.href &&
-            kept.length === history.length
+            kept.length === history.length &&
+            Math.abs(performance.timeOrigin - kept.at) < ENTRY_MAX_AGE
         ) {
             history.replaceState(kept.state, '');
         }
@@ -1809,6 +1861,8 @@ function isOwnPage(u, owed) {
 function navRoute(u) {
     if (u.origin !== location.origin) return 'leave';
     if (isFragmentOfPage(u)) return 'hash';
+    // The address may spell the page on screen another way.
+    if (_shownAlias && u.hash && isShownPage(u) && isShownPage(location)) return 'hash';
     return 'server';
 }
 
@@ -1844,6 +1898,7 @@ function navigateEffect(full, opts, kind, transition) {
         } else {
             saveCurrentScroll();
             history.pushState(null, '', u.href);
+            _entryIsNew = true;
         }
         if (!opts.noscroll) applyScroll({ kind: 'push', hash });
         return;
@@ -2267,6 +2322,8 @@ export function connect(endpoint, params = {}) {
     _shownPath = location.pathname;
     _shownQs = location.search.slice(1);
     _shownHref = location.href;
+    _shownAlias = null;
+    _entryIsNew = false;
     // Resume the entry index a reload or a full-document return lands on.
     _historyIdx = typeof history.state?._azIdx === 'number' ? history.state._azIdx : 0;
 
@@ -2349,6 +2406,7 @@ export function connect(endpoint, params = {}) {
             // Taken now: the navigate event that set it belongs to this traversal.
             const byUser = navApi?.addEventListener ? _traverseByUser : true;
             _traverseByUser = false;
+            _entryIsNew = false;
             const path = location.pathname;
             const qs = location.search ? location.search.slice(1) : '';
             const hash = location.hash ? location.hash.slice(1) : '';
@@ -2375,11 +2433,7 @@ export function connect(endpoint, params = {}) {
             // just scroll. Mirrors the click handler's same-page fast path so
             // in-page anchors don't trigger a full OP_REPLACE. Needs no
             // connection either, so it runs even while disconnected.
-            if (
-                isSamePage(location, new URL(_shownHref)) &&
-                _navOwed.size === 0 &&
-                _pendingNav === null
-            ) {
+            if (isShownPage(location) && _navOwed.size === 0 && _pendingNav === null) {
                 shownAgain();
                 applyScroll({ kind: 'pop', hash, saved });
                 return;
@@ -2397,12 +2451,7 @@ export function connect(endpoint, params = {}) {
             // the browser.
             if (!_connected && !navWaits()) {
                 _unloadingToOtherPage = true;
-                // Once the traversal is over: during popstate Firefox still writes
-                // history to the entry being left. Unless it went back meanwhile.
-                setTimeout(() => {
-                    if (signal.aborted || isSamePage(location, new URL(_shownHref))) return;
-                    loadEntry();
-                }, 0);
+                location.reload();
                 return;
             }
             // Replay the same mode the edge was navigated with (tagged `_azNav`),
@@ -2538,6 +2587,7 @@ export function connect(endpoint, params = {}) {
                             _shownPath = owed.path;
                             _shownQs = owed.qs;
                             _shownHref = owed.href;
+                            _shownAlias = null;
                             shownAgain();
                             // A newer navigation went live: a load still waiting
                             // out the failsafe would override it.
@@ -2850,7 +2900,7 @@ export function connect(endpoint, params = {}) {
     // reload of it to restore.
     const stampUnloadScroll = () => {
         if (_unloadingToOtherPage) return;
-        if (_shownHref && !isSamePage(location, new URL(_shownHref))) return;
+        if (_shownHref && !isShownPage(location)) return;
         try {
             const st = history.state || {};
             history.replaceState(
@@ -2916,6 +2966,7 @@ export function connect(endpoint, params = {}) {
             // worker. A restore is semantically a reconnect: the DOM exists
             // with evolved live state, so the server must resync it.
             _traverseByUser = false;
+            if (e.persisted) _entryIsNew = false;
             if (e.persisted && !_worker) spawnWorker(true);
         },
         { signal },
