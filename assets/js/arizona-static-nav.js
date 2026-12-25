@@ -91,6 +91,12 @@ const _pageOf = /** @type {Map<string, [page: string, url: string]>} */ (new Map
 /** @returns {any} */
 const navigation = () => /** @type {any} */ (window).navigation;
 
+/**
+ * WebKit may lose the page's entry (Back twice, over a fragment, from another document).
+ * It then aborts whatever the client starts or answers, but still loads a link.
+ */
+const lostEntry = () => navigation().currentEntry === null;
+
 /** @param {URL|Location} u */
 const withoutHash = (u) => u.origin + u.pathname + u.search;
 
@@ -136,6 +142,21 @@ function scrollAtOnce(scroll) {
     );
 }
 
+/**
+ * The element the fragment of `url` names, as the browser looks it up.
+ * @param {string} url
+ */
+function fragmentOf(url) {
+    const id = new URL(url).hash.slice(1);
+    const raw = document.getElementById(id);
+    if (raw) return raw;
+    try {
+        return document.getElementById(decodeURIComponent(id));
+    } catch {
+        return null; // `%` in it escapes nothing
+    }
+}
+
 /** @param {Document} doc */
 const shellOf = (doc) => embedOf(doc)?.dataset.shell;
 
@@ -164,7 +185,8 @@ export function canSwap(url) {
     const u = pageUrl(url);
     // `loadPage` refuses any other scheme: a `blob:` URL has this page's origin.
     if (!/^https?:$/.test(u.protocol)) return false;
-    return _shell !== undefined && u.origin === location.origin && !isFragmentOfPage(u);
+    if (_shell === undefined || lostEntry()) return false;
+    return u.origin === location.origin && !isFragmentOfPage(u);
 }
 
 /**
@@ -255,7 +277,7 @@ function giveUp() {
  * @param {any} e
  */
 function onNavigate(e) {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || lostEntry()) return;
     if (e.downloadRequest !== null || !PAGE_URL.test(e.destination.url)) {
         // The browser ended the navigation under way for it, though it takes the user
         // nowhere: the page on its way still comes.
@@ -325,7 +347,13 @@ function onNavigate(e) {
             const put = () => {
                 if (over()) return;
                 swap(doc, coming.id);
-                if (!coming.noscroll) scrollAtOnce(() => coming.event.scroll());
+                if (coming.noscroll) return;
+                scrollAtOnce(() => coming.event.scroll());
+                // Firefox goes to a fragment only once in a document.
+                if (!traverse)
+                    fragmentOf(coming.event.destination.url)?.scrollIntoView({
+                        behavior: 'instant',
+                    });
             };
             const { transition } = coming;
             if (!transition) put();

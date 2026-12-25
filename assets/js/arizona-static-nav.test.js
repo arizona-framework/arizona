@@ -636,6 +636,56 @@ describe('the navigations answered', () => {
 });
 
 // The browser's own scroll follows the stylesheet, and takes no behavior.
+// Firefox goes to a fragment once in a document, so a second time is the client's.
+describe('the fragment of a page that came', () => {
+    /** @type {any} */
+    let seen;
+    beforeEach(() => {
+        seen = vi.fn(function (/** @type {any} */ options) {
+            return [/** @type {any} */ (this).id, options];
+        });
+        Element.prototype.scrollIntoView = seen;
+        serve(pageHtml('B', { view: '<h2 id="sec">S</h2><h2 id="caf\u00e9">C</h2>' }));
+    });
+    afterEach(() => {
+        delete (/** @type {any} */ (Element.prototype).scrollIntoView);
+    });
+    const at = () => seen.mock.results.map((/** @type {any} */ r) => r.value);
+
+    it('is scrolled to at once', async () => {
+        await go('/b/#sec', { sourceElement: link() });
+        await go('/b/?q#caf%C3%A9', { sourceElement: link() });
+        expect(at()).toEqual([
+            ['sec', { behavior: 'instant' }],
+            ['caf\u00e9', { behavior: 'instant' }],
+        ]);
+    });
+
+    it('is left alone when nothing has it, on a Back and under az-noscroll', async () => {
+        await go('/b/#none', { sourceElement: link() });
+        await go('/b/?q#%E0%A4%A', { sourceElement: link() });
+        await go('/a/#sec', BACK);
+        link()?.closest('a')?.setAttribute('az-noscroll', '');
+        await go('/b/?r#sec', { sourceElement: link() });
+        expect(title()).toBe('B');
+        expect(seen).not.toHaveBeenCalled();
+    });
+});
+
+// WebKit after a fragment, another document and Back twice: every navigation the client
+// starts or answers is aborted, while the browser's own loads work.
+it('leaves the page to loads once the browser has lost its entry', async () => {
+    nav.currentEntry = null;
+    const e = await go('/b/', { sourceElement: link(), hold: true });
+    expect(e.defaultPrevented).toBe(false);
+    expect(e.intercept).not.toHaveBeenCalled();
+    expect(pages).not.toHaveBeenCalled();
+    mod.executeJS(document.body, null, [10, '/b/']);
+    await Promise.resolve();
+    expect(loads.assign).toHaveBeenCalledWith(`${location.origin}/b/`);
+    expect(nav.navigate).not.toHaveBeenCalled();
+});
+
 describe('the scroll of a page that came, under a smooth scroll-behavior', () => {
     const { style } = document.documentElement;
     const behavior = () =>

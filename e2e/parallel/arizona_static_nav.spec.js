@@ -169,6 +169,39 @@ test.describe('a swap', () => {
         await expect.poll(() => scrollBehavior(site)).toBe('smooth');
     });
 
+    // Firefox goes to a fragment once in a document.
+    test('scrolls to a fragment of the page each time', async ({ site }) => {
+        for (let i = 0; i < 2; i++) {
+            await site.evaluate(() => document.getElementById('far').click());
+            await seesPage(site, 'B');
+            await expect.poll(() => scrollY(site)).toBeGreaterThan(500);
+            await site.evaluate(() => document.getElementById('nav-a').click());
+            await seesPage(site, 'A');
+            await expect.poll(() => scrollY(site)).toBe(0);
+        }
+        expect(await swapped(site)).toBe(true);
+    });
+
+    // WebKit loses the page's entry on the way, and aborts what the client navigates to.
+    test('a link still goes somewhere after Back over a fragment from another document', async ({
+        site,
+        host,
+    }) => {
+        await site.evaluate(() => document.getElementById('near').click());
+        await expect.poll(() => path(site)).toBe('/a/#deep');
+        await site.goto(`${host.url}/none/`);
+        await site.goBack();
+        await seesPage(site, 'A');
+        await site.waitForFunction(() => window.stop);
+        await site.goBack();
+        await expect.poll(() => path(site)).toBe('/a/');
+        await seesPage(site, 'A');
+        await site.waitForFunction(() => window.stop);
+        await site.evaluate(() => document.getElementById('nav-b').click());
+        await seesPage(site, 'B');
+        expect(path(site)).toBe('/b/');
+    });
+
     // Any `history` write ends the navigation as the browser counts it.
     test('scrolls a page whose hook writes its entry as it mounts', async ({ site }) => {
         await site.evaluate(() => {
