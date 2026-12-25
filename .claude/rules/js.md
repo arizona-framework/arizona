@@ -85,6 +85,10 @@ aborts a navigation a newer one overtakes (`e.signal`, checked after every wait)
 - **The fetched page is parsed with scripting off** (`DOMParser`), so a `<noscript>` holds elements
   there and an `<img>` in one ends the head: each is cut from the text before it is parsed, past
   the comments, attributes and raw-text elements that may only mention one (`NOSCRIPT`).
+- **The document's policy is the first page's** (`ownPolicy`), so a page sent with another
+  `Content-Security-Policy` or `Permissions-Policy` loads. It is asked for once per document, with
+  `cache: 'force-cache'`: the cached answer is the one the document was loaded from, and a `HEAD`
+  always goes to the host. WebKit may still ask the host, that once.
 - **The first page's head is read before any hook mounts**, since a hook may add a style to it.
 - `swap` follows `OP_REPLACE`'s order, `host.newPage()` included: the epoch is what drops a
   debounced event, or the answer of a fetch, the old page raised. `swapping` stays false, as the

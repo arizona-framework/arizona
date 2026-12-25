@@ -2789,16 +2789,22 @@ the client replaces the title, the named, `property` and `itemprop` metas, the c
 `alternate`, `prev` and `next` links and the JSON scripts, and requires every other element to be
 equal.
 
-Anything else loads the page: another shell or head, a script or a declarative shadow root in the
-view (both need the browser's own parser), a status other than `200`, a redirect, another media
-type, a failed fetch, a popped-out root view, a browser without the Navigation API. The page is
-fetched before the browser is told of the navigation, so a quick one never shows the tab as
-loading; past 200 ms the navigation starts without it, and the browser shows the new address and
-the loading tab as for any slow link. A newer navigation gives up the one still waiting. Whichever
-way a page ends up loaded, it gets a document of its own, so Back from it is a real navigation even
-where no client answers (a 404 page). `?local` values start at the new page's initial, as on a live
-navigate, hooks are destroyed and mounted, and the event names of every page visited stay proven.
-Unlike a live page's, Back and Forward do not replay a link's `az_transition`.
+Anything else loads the page: another shell or head, another policy header, a script or a
+declarative shadow root in the view (both need the browser's own parser), a status other than `200`,
+a redirect, another media type, a failed fetch, a popped-out root view, a browser without the
+Navigation API. The page is fetched before the browser is told of the navigation, so a quick one
+never shows the tab as loading; past 200 ms the navigation starts without it, and the browser shows
+the new address and the loading tab as for any slow link. A newer navigation gives up the one still
+waiting. Whichever way a page ends up loaded, it gets a document of its own, so Back from it is a
+real navigation even where no client answers (a 404 page). `?local` values start at the new page's
+initial, as on a live navigate, hooks are destroyed and mounted, and the event names of every page
+visited stay proven. Unlike a live page's, Back and Forward do not replay a link's `az_transition`.
+
+A document runs under the `Content-Security-Policy` and `Permissions-Policy` it was loaded with,
+whatever is swapped into it, so a page the host sends with others is loaded. A document cannot read
+its own headers: the first navigation asks for them once, beside its page, from the HTTP cache at
+any age (the host is asked only when the cache holds nothing). When they cannot be told, a page
+that comes with either header is loaded.
 
 ## Roadrunner handlers
 

@@ -34,6 +34,11 @@ function show(html) {
 let nav;
 /** @type {{replace: any, assign: any, reload: any}} */
 let loads;
+/** The fetches of pages, and what the page asks for its own policy answers. */
+/** @type {any} */
+let pages;
+/** @type {any} */
+let own;
 /** The answer of the host. @type {{body: string, init: ResponseInit, redirected: boolean}} */
 let answer;
 /** @type {typeof import('./arizona-static.js')} */
@@ -58,6 +63,10 @@ const outcomes = () =>
     nav.navigate.mock.calls.length +
     loads.assign.mock.calls.length +
     loads.replace.mock.calls.length;
+
+/** @param {typeof answer} a */
+const respond = ({ body, init, redirected }) =>
+    Object.defineProperty(new Response(body, init), 'redirected', { value: redirected });
 
 /**
  * Dispatch a `navigate` event and run the handler it is given, if any. One cancelled
@@ -144,13 +153,10 @@ beforeEach(async () => {
         ...loads,
     });
     serve(pageHtml('B'));
-    vi.stubGlobal(
-        'fetch',
-        vi.fn(async () =>
-            Object.defineProperty(new Response(answer.body, answer.init), 'redirected', {
-                value: answer.redirected,
-            }),
-        ),
+    pages = vi.fn(async () => respond(answer));
+    own = vi.fn(async () => respond({ body: '', init: {}, redirected: false }));
+    vi.stubGlobal('fetch', (/** @type {any} */ url, /** @type {any} */ init) =>
+        (init?.cache === 'force-cache' ? own : pages)(url, init),
     );
     const write = history.replaceState.bind(history);
     vi.spyOn(history, 'replaceState').mockImplementation((state, unused, url) => {
@@ -279,7 +285,7 @@ describe('the pages swapped in', () => {
             serve(html, init, redirected);
             await go('/b/', { sourceElement: link() });
         }
-        /** @type {any} */ (fetch).mockRejectedValueOnce(new TypeError('offline'));
+        pages.mockRejectedValueOnce(new TypeError('offline'));
         await go('/b/', { sourceElement: link() });
         expect(loads.assign).toHaveBeenCalledTimes(answers.length + 1);
         expect(title()).toBe('A');
@@ -356,6 +362,78 @@ describe('the pages swapped in', () => {
     });
 });
 
+describe('the policy a document was loaded with', () => {
+    const CSP = 'content-security-policy';
+    /** @param {Record<string, string>} headers */
+    const from = (headers, status = 200, redirected = false) =>
+        own.mockImplementation(async () =>
+            respond({ body: '', init: { status, headers }, redirected }),
+        );
+    /** Whether B, answered with `headers`, is swapped in. @param {Record<string, string>} headers */
+    async function swaps(headers) {
+        serve(pageHtml('B'), { headers: { 'content-type': 'text/html', ...headers } });
+        await go('/b/', { sourceElement: link() });
+        return title() === 'B';
+    }
+
+    for (const name of [CSP, 'permissions-policy']) {
+        it(`${name}: swaps under the same`, async () => {
+            from({ [name]: 'x' });
+            expect(await swaps({ [name]: 'x' })).toBe(true);
+        });
+        it(`${name}: loads under another`, async () => {
+            from({ [name]: 'x' });
+            expect(await swaps({ [name]: 'y' })).toBe(false);
+        });
+        it(`${name}: loads the page without it`, async () => {
+            from({ [name]: 'x' });
+            expect(await swaps({})).toBe(false);
+        });
+        it(`${name}: loads the page with it from one without`, async () => {
+            expect(await swaps({ [name]: 'x' })).toBe(false);
+        });
+    }
+
+    it('tells one policy from the other', async () => {
+        from({ [CSP]: 'x' });
+        expect(await swaps({ 'permissions-policy': 'x' })).toBe(false);
+    });
+
+    for (const [what, fail] of /** @type {Array<[string, () => void]>} */ ([
+        ['offline', () => own.mockRejectedValue(new TypeError('offline'))],
+        ['not a 200', () => from({ [CSP]: 'x' }, 404)],
+        ['redirected', () => from({ [CSP]: 'x' }, 200, true)],
+    ]))
+        it(`cannot be told (${what}): loads a page with one, swaps one without`, async () => {
+            fail();
+            expect(await swaps({ [CSP]: 'x' })).toBe(false);
+            expect(await swaps({})).toBe(true);
+        });
+
+    // Neither an entry app code wrote, nor a client started again, nor a swap changes it.
+    it('is asked for once, of the URL the document was loaded from', async () => {
+        history.pushState(null, '', '/written/');
+        stop();
+        stop = mod.start();
+        expect(own).not.toHaveBeenCalled();
+        await go('/b/', { sourceElement: link() });
+        serve(pageHtml('C'));
+        await go('/c/', { sourceElement: link() });
+        expect(title()).toBe('C');
+        expect(own).toHaveBeenCalledExactlyOnceWith(`${location.origin}/a/`, {
+            cache: 'force-cache',
+        });
+    });
+
+    it('outlives the navigation that asked for it', async () => {
+        await go('/b/', { sourceElement: link(), hold: true });
+        await go('/x/', {});
+        await go('/b/', { sourceElement: link() });
+        expect(title()).toBe('B');
+        expect(own).toHaveBeenCalledOnce();
+    });
+});
+
 describe('the navigations answered', () => {
     it('leaves the rest to the browser', async () => {
         const plain = document.createElement('a');
@@ -378,7 +456,7 @@ describe('the navigations answered', () => {
             expect(e.intercept).not.toHaveBeenCalled();
             expect(e.defaultPrevented).toBe(false);
         }
-        expect(fetch).not.toHaveBeenCalled();
+        expect(pages).not.toHaveBeenCalled();
     });
 
     it('does nothing on a page with no shell', async () => {
@@ -558,7 +636,7 @@ describe('commands', () => {
         run([10, `blob:${location.origin}/0-1-2`, {}]);
         await microtask();
         expect(warn).toHaveBeenCalledOnce();
-        expect(fetch).not.toHaveBeenCalled();
+        expect(pages).not.toHaveBeenCalled();
         expect(loads.assign).not.toHaveBeenCalled();
     });
 
@@ -585,8 +663,8 @@ describe('a page fetched before its navigation', () => {
         const slow = new Promise((done) => {
             arrive = () => done(undefined);
         });
-        const answerNow = /** @type {any} */ (fetch).getMockImplementation();
-        /** @type {any} */ (fetch).mockImplementation(async (/** @type {any} */ _, init) => {
+        const answerNow = pages.getMockImplementation();
+        pages.mockImplementation(async (/** @type {any} */ _, init) => {
             await slow;
             init.signal.throwIfAborted();
             return answerNow();
@@ -615,7 +693,7 @@ describe('a page fetched before its navigation', () => {
         await land();
         expect(title()).toBe('B');
         expect(nav.navigate).toHaveBeenCalledOnce();
-        expect(fetch).toHaveBeenCalledOnce();
+        expect(pages).toHaveBeenCalledOnce();
     });
 
     it('starts it once', async () => {
@@ -630,7 +708,7 @@ describe('a page fetched before its navigation', () => {
         nav.addEventListener('navigate', (/** @type {any} */ e) => events.push(e));
         await ask();
         vi.advanceTimersByTime(200);
-        const { signal } = /** @type {any} */ (fetch).mock.calls[0][1];
+        const { signal } = pages.mock.calls[0][1];
         expect(signal.aborted).toBe(false);
         /** @type {any} */ (events.at(-1)).abort();
         vi.advanceTimersByTime(0);
@@ -654,7 +732,7 @@ describe('a page fetched before its navigation', () => {
         }
         vi.advanceTimersByTime(0);
         await land();
-        expect(fetch).toHaveBeenCalledOnce();
+        expect(pages).toHaveBeenCalledOnce();
         expect(title()).toBe('B');
         expect(events.map((e) => e.scroll.mock.calls.length)).toEqual([0, 0, 0, 1]);
     });
@@ -714,7 +792,7 @@ describe('a page fetched before its navigation', () => {
     ]))
         it(`gives way to ${what}`, async () => {
             await ask();
-            const { signal } = /** @type {any} */ (fetch).mock.calls[0][1];
+            const { signal } = pages.mock.calls[0][1];
             await go(url, props);
             expect(signal.aborted).toBe(true);
             vi.advanceTimersByTime(1000);
@@ -763,7 +841,7 @@ describe('a page fetched before its navigation', () => {
             capture: true,
         });
         await ask();
-        expect(fetch).not.toHaveBeenCalled();
+        expect(pages).not.toHaveBeenCalled();
     });
 });
 
@@ -771,14 +849,14 @@ describe('a page fetched before its navigation', () => {
 it('applies nothing of a fetch the swapped-out page raised', async () => {
     /** @type {(r: Response) => void} */
     let respond = () => {};
-    /** @type {any} */ (fetch).mockReturnValueOnce(
+    pages.mockReturnValueOnce(
         new Promise((done) => {
             respond = done;
         }),
     );
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     mod.executeJS(document.body, null, [22, '/api', { method: 'post', body: {} }]);
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(pages).toHaveBeenCalledOnce();
     await go('/b/', { sourceElement: link() });
     respond(new Response(JSON.stringify([[1, '#v']]), { status: 200 }));
     await vi.waitFor(() => expect(console.warn).toHaveBeenCalled());

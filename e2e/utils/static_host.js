@@ -7,19 +7,22 @@ const JS = 'priv/static/assets/js';
 /**
  * A plain file host for the site at `root`, with the static client under `/js`: a
  * directory is its `index.html`, one asked for without its last slash redirects there.
- * `slow` holds an answer back, by path, until its promise settles; `log` names what
- * was asked for.
+ * `slow` holds an answer back, by path, until its promise settles; `headers` adds
+ * headers to one, by path; `log` names what was asked for.
  * @param {string} root
  */
 export async function serveStatic(root) {
-    /** @type {{log: string[], slow: Record<string, Promise<void>>}} */
-    const ctl = { log: [], slow: {} };
+    /** @type {{log: string[], slow: Record<string, Promise<void>>,
+     *   headers: Record<string, Record<string, string>>}} */
+    const ctl = { log: [], slow: {}, headers: {} };
     const server = http.createServer(async (req, res) => {
         const { pathname } = new URL(/** @type {string} */ (req.url), 'http://host');
         ctl.log.push(`${req.headers['sec-fetch-dest']} ${pathname}`);
         await ctl.slow[pathname];
         const send = (status, type, body, headers = {}) =>
-            res.writeHead(status, { 'content-type': type, ...headers }).end(body);
+            res
+                .writeHead(status, { 'content-type': type, ...ctl.headers[pathname], ...headers })
+                .end(body);
         const file = async (type, ...path) => {
             try {
                 send(200, type, await readFile(join(...path)));

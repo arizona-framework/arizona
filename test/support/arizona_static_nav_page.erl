@@ -49,6 +49,7 @@ render(Bindings) ->
                         arizona_js:transition(arizona_js:navigate(~"/b/"), #{types => [~"slide"]})}
                 ],
                 [~"slide"]},
+            {button, [{id, ~"inline"}, {onclick, ~"window.inline = true"}], [~"inline"]},
             {a, [{id, ~"plain"}, {href, ~"/b/"}], [~"plain"]},
             {a, [{id, ~"patch"}, {href, ~"/b/"}, az_patch], [~"patch"]},
             {a, [{id, ~"noscroll"}, {href, ~"/b/"}, az_navigate, az_noscroll], [~"noscroll"]},

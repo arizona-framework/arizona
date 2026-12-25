@@ -38,6 +38,11 @@ const path = (page) => {
     const u = new URL(page.url());
     return u.pathname + u.hash;
 };
+/**
+ * The pages asked for, without the request for page A's own policy, which the first
+ * navigation makes before its page's: WebKit asks the host, the others their cache.
+ */
+const asked = ({ log }) => (log[0] === 'empty /a/' ? log.slice(1) : log);
 /** Give the link in the layout another target. */
 const pointAt = (page, href) =>
     page.evaluate((href) => document.getElementById('nav-b').setAttribute('href', href), href);
@@ -58,7 +63,7 @@ test.describe('a swap', () => {
         expect(await swapped(site)).toBe(true);
         expect(path(site)).toBe('/b/');
         await expect(site.locator('#chrome')).toHaveValue('typed');
-        expect(host.log).toEqual(['empty /b/']);
+        expect(asked(host)).toEqual(['empty /b/']);
     });
 
     test('brings the title and the metadata of the new page', async ({ site }) => {
@@ -298,7 +303,7 @@ test.describe('which navigation wins', () => {
         await site.goForward();
         await expect.poll(() => path(site)).toBe('/a/#deep');
         // Nothing was asked for to stay on the page on screen.
-        expect(host.log).toEqual(['empty /b/', 'empty /b/']);
+        expect(asked(host)).toEqual(['empty /b/', 'empty /b/']);
         await site.click('#nav-b');
         await seesPage(site, 'B');
         expect(await swapped(site)).toBe(true);
@@ -314,7 +319,7 @@ test.describe('which navigation wins', () => {
         });
         release();
         await seesPage(site, 'B');
-        expect(host.log).toEqual(['empty /b/']);
+        expect(asked(host)).toEqual(['empty /b/']);
         expect(await swapped(site)).toBe(true);
         await site.goBack();
         await seesPage(site, 'A');
@@ -372,7 +377,7 @@ test.describe('before the page is here', () => {
             await site.evaluate(() => new Promise((done) => setTimeout(done, 50)));
             if (loading) expect(total).toBeGreaterThan(300);
             else expect(total).toBeLessThan(50);
-            expect(host.log).toEqual(['empty /b/']);
+            expect(asked(host)).toEqual(['empty /b/']);
         });
 
     test('a fragment or Back wins: the page on screen stays', async ({ site, host }) => {
@@ -446,8 +451,33 @@ test.describe('the browser keeps', () => {
         expect(new URL(site.url()).search).toBe('?q=2');
         await site.goBack();
         await expect.poll(() => new URL(site.url()).search).toBe('?q=1');
-        expect(host.log).toEqual(['empty /b/', 'empty /a/']);
+        expect(asked(host)).toEqual(['empty /b/', 'empty /a/']);
     });
+});
+
+// A document runs under the policy it was loaded with, whatever is swapped into it.
+test.describe('the policy of a page', () => {
+    const NO_HANDLERS = { 'content-security-policy': "script-src-attr 'none'" };
+
+    for (const [what, headers, swaps, runs] of [
+        ['only on the next page: loads', { '/b/': NO_HANDLERS }, false, false],
+        ['only on the first: loads', { '/a/': NO_HANDLERS }, false, true],
+        ['on both: swaps', { '/a/': NO_HANDLERS, '/b/': NO_HANDLERS }, true, false],
+        ['on neither: swaps', {}, true, true],
+    ])
+        test(what, async ({ page, host }) => {
+            Object.assign(host.headers, headers);
+            await page.goto(`${host.url}/a/`);
+            await page.waitForFunction(() => window.stop);
+            await page.evaluate(() => {
+                window.first = true;
+            });
+            await page.click('#nav-b');
+            await seesPage(page, 'B');
+            expect(await swapped(page)).toBe(swaps);
+            await page.click('#inline');
+            expect(await page.evaluate(() => window.inline === true)).toBe(runs);
+        });
 });
 
 test.describe('a load, and Back after it', () => {
@@ -510,6 +540,8 @@ test.describe('a load, and Back after it', () => {
         await seesPage(site, 'A');
         await site.goForward();
         await seesPage(site, 'SCRIPT');
+        // The entries share its document, so going on needs its client.
+        await site.waitForFunction(() => window.stop);
         await site.goForward();
         await seesPage(site, 'B');
     });

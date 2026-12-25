@@ -164,6 +164,8 @@ not:
   helper, which leaves it without the `az-view` the client swaps by
 - its view holds a script, which only a load would run
 - the answer is not a `200` HTML page: a redirect, a 404 page, a download
+- the host sent it with another `Content-Security-Policy` or `Permissions-Policy`
+  header than the first page, whose policy stays in force over every swap
 - the browser has no Navigation API
 
 A script the layout loads runs once, on the first page: set up what a page's

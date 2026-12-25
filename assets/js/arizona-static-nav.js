@@ -42,6 +42,15 @@ const NOSCRIPT =
 let _shell = /** @type {string|undefined} */ (undefined);
 let _head = '';
 
+/** The URL this document was loaded from: a swap changes the address, not its policy. */
+let _loadedFrom = '';
+
+/** The policy this document runs under, once asked for: null when it cannot be told. */
+let _policy = /** @type {Promise<string|null>|null} */ (null);
+
+/** The fetched pages that came with another policy. @type {WeakSet<Document>} */
+const _otherPolicy = new WeakSet();
+
 /** The root view on screen, wherever it is now. @type {Element|null} */
 let _view = null;
 
@@ -297,6 +306,29 @@ function onPageShow(e) {
     if (e.persisted && page !== _shown) leaveFor(new URL(location.href));
 }
 
+/** The headers that decide what a page may do. @param {Response} r */
+const policyOf = (r) =>
+    ['content-security-policy', 'permissions-policy']
+        .map((name) => r.headers.get(name) ?? '')
+        .join('\n');
+
+/**
+ * The policy of this document, which cannot read its own headers. They are asked for
+ * once, of the HTTP cache at any age: what it holds is the answer the document was
+ * loaded from, where the host may have another by now. A HEAD request would go to the
+ * host each time, and some hosts answer one with other headers.
+ */
+function ownPolicy() {
+    _policy ??= fetch(_loadedFrom, { cache: 'force-cache' }).then(
+        (r) => {
+            r.body?.cancel();
+            return r.status === 200 && !r.redirected ? policyOf(r) : null;
+        },
+        () => null,
+    );
+    return _policy;
+}
+
 /**
  * The page at `url`, or null when there is none of that URL.
  * @param {URL} url
@@ -305,13 +337,17 @@ function onPageShow(e) {
  */
 async function fetchPage(url, signal) {
     try {
+        const own = ownPolicy();
         const r = await fetch(url, { signal });
         const type = r.headers.get('content-type') || '';
         if (r.status !== 200 || r.redirected || !/^text\/html\b/i.test(type)) return null;
         // Parsed with scripting off, which makes elements of what a page with scripts
         // holds as text, and ends the head at the first that is none of its own.
         const html = (await r.text()).replace(NOSCRIPT, (_, other) => other ?? '');
-        return new DOMParser().parseFromString(html, 'text/html');
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        // One that cannot be told is taken for none.
+        if (policyOf(r) !== ((await own) ?? '\n')) _otherPolicy.add(doc);
+        return doc;
     } catch {
         return null;
     }
@@ -327,6 +363,7 @@ function fits(doc) {
     return (
         shellOf(doc) === _shell &&
         headOf(doc) === _head &&
+        !_otherPolicy.has(doc) &&
         view !== null &&
         !view.querySelector(NEEDS_LOAD) &&
         // A popped-out root is not in this document to swap.
@@ -371,6 +408,7 @@ export function bindNavigation(signal) {
         _head = headOf(document);
         _view = rootOf(document);
         _shown = withoutHash(location);
+        _loadedFrom ||= _shown;
         navigation().addEventListener('navigate', onNavigate, { signal });
         navigation().addEventListener('currententrychange', onEntryChange, { signal });
         // Else a page kept for Back would come back to a click made before it left.
