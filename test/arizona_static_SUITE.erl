@@ -8,6 +8,7 @@
 
 -export([all/0]).
 -export([groups/0]).
+-export([init_per_testcase/2]).
 
 -export([writes_file_and_returns_path/1]).
 -export([applies_bindings/1]).
@@ -132,6 +133,10 @@ groups() ->
             a_file_is_written_once
         ]}
     ].
+
+%% The cases run side by side: each writes under a directory of its own.
+init_per_testcase(Case, Config) ->
+    [{case_dir, filename:join(proplists:get_value(priv_dir, Config), Case)} | Config].
 
 %% A `"` in a literal `?raw` attribute value would end the value; the page holds it
 %% as `&quot;`, the author's `"` as text.
@@ -1021,7 +1026,7 @@ shell(Content) ->
     Shell.
 
 subdir(Config, Name) ->
-    filename:join(proplists:get_value(priv_dir, Config), Name).
+    filename:join(proplists:get_value(case_dir, Config), Name).
 
 read(Path) ->
     {ok, Bin} = file:read_file(Path),
