@@ -13585,6 +13585,32 @@ describe('ops of a view holding a view with the same markup', () => {
         expect(kidText()).toBe('kidkid tail');
     });
 
+    // No marker names these, so only the element lookup can find the right one.
+    it('patches its own void element, not the nested one before it', () => {
+        document.body.innerHTML =
+            '<div id="page" az-view az="K-0"><div id="kid" az-view az="K-0">' +
+            '<img az="K-1" alt="kid"></div><img az="K-1" alt="page"></div>';
+        applyOps([[OP.SET_ATTR, 'page:K-1', 'alt', 'new']]);
+        const alts = [...document.querySelectorAll('img')].map((e) => e.getAttribute('alt'));
+        expect(alts).toEqual(['kid', 'new']);
+    });
+
+    it('patches and removes in an item past a view the item holds', () => {
+        const kid = '<div id="kid" az-view az="K-0"><b az="K-1">kid</b><i az="K-2">kid</i></div>';
+        document.body.innerHTML =
+            '<div id="page" az-view az="P-0"><ul az="P-1"><!--az:P-1-->' +
+            `<li az-key="a">${kid}<b az="K-1">one <!--az:K-1:1-->item<!--/az--></b>` +
+            '<i az="K-2">item</i></li><!--/az--></ul></div>';
+        const inner = [
+            [OP.TEXT, 'K-1:1', 'new'],
+            [OP.REMOVE_NODE, 'K-2'],
+        ];
+        applyOps([[OP.ITEM_PATCH, 'page:P-1', 'a', inner]]);
+        expect(document.querySelector('li > b')?.textContent).toBe('one new');
+        expect(document.querySelector('li > i')).toBeNull();
+        expect(kidText()).toBe('kidkid');
+    });
+
     it('drops an op whose az only the nested view holds', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         document.querySelector('#page > i')?.remove();

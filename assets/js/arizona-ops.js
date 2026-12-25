@@ -608,14 +608,14 @@ function azOf(target) {
 /**
  * Whether `el`, under `root`, is `root`'s own and not a view's nested in it. An az names
  * a place in the markup, so a view rendered inside another with the same markup (a
- * comment tree) holds the same ones.
+ * comment tree) holds the same ones. A view is known by its `az-view`, which one whose
+ * root is written in a helper does not carry.
  * @param {Element} root
  * @param {Element|null} el
  * @returns {boolean}
  */
 function ownedBy(root, el) {
-    const view = el?.closest('[az-view]');
-    return !view || view === root || !root.contains(view);
+    return el?.closest('[az-view]') === root.closest('[az-view]');
 }
 
 /**
@@ -695,7 +695,7 @@ export function resolveEl(target) {
 
 /**
  * Find the `<!--az:X-->` opening marker in `root`'s subtree, views nested in it left
- * out. The
+ * out (`ownedBy`). The
  * fallback arm of `resolveEl` -- element lookups run first, so this walk only
  * happens for a slot no element anchors, and `applyOps`' per-batch `els` memo
  * keeps it to once per target per batch. Same view-wide scope as the
