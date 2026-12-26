@@ -1262,6 +1262,14 @@ runs writes through. To tell a reply's echo from a push, the socket ships the pu
 drains ahead of an event/patch reply as their own frame, and answers the ref of a frame it
 cannot decode.
 
+**A page loaded again.** Browsers put back what the controls of a page showed when they load it
+again: all of them on a Back, Firefox on a reload too. The view behind it is a new one, so a
+restored checkbox would disagree with it, and its next click would ask for the opposite of what it
+shows. When the page connects, a marked checkbox, radio or select that is in no form therefore
+shows what the server rendered. Text fields and everything in a form keep what the browser put
+back, as a draft. A choice the user makes after the client started is kept too; one made before
+that, while the page was still loading, cannot be told from one the browser put back, and is reset.
+
 ## Client-owned slots -- `?local`
 
 A `?local(Key, Init)` slot is **static to the server, dynamic to the client**: the server

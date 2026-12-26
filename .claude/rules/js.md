@@ -518,6 +518,20 @@ the field shows the server's state, which is the point.
   checkbox or radio, `value` on another input, `content` on a textarea (it has no `value`
   attribute), a select's `value` or an `option[az-ctl~="selected"]`. A checkbox whose only rendered part is its `value`
   is not held or settled: the server does not render its checkedness.
+- **Restored choices (`dropRestored`).** A browser puts back what controls showed when it loads a
+  page again: every one on a Back with no bfcache, Firefox on a reload too. The view starts over,
+  so as the first socket opens, before the hooks mount, the marked checkboxes, radios and selects
+  in no form go back to their defaults. Text and whatever a form holds is a draft and stays, as does a control
+  an `input` or `change` event reached since `connect` (`_changed`): a browser restores with no
+  event. A choice made before `connect` ran cannot be told from a restored one, and is reset. So is
+  one app code made with no event before the socket opened (a hook's `mounted` comes after).
+  Chromium restores right after `DOMContentLoaded`, which a slow deferred script holds past the
+  open, over what the user may have chosen by then: `undoLateRestore` notes the choices at the event
+  (one changed until then is noted again) and puts them back a task later. A control or radio group
+  a server frame wrote to in between is left as it is: right on a plain load, where nothing was put
+  back, while on a Back it may keep the restored choice until its next event (it takes an event
+  answered while that script runs). What an app's own listener of `DOMContentLoaded` chooses with no
+  event of its own is undone too.
 - **Carry.** `JS_PUSH_EVENT` asks `host.carry(el, event)` when the command is raised (not when
   a debounce fires): the trigger if it is a marked control (a radio brings its marked group --
   same name, same form or same root without one, looked up by name, so a big radio grid
