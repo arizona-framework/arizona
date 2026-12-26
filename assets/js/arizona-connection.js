@@ -2426,17 +2426,19 @@ export function connect(endpoint, params = {}) {
     // load of an existing entry (a reload, a Back with no bfcache), so restore
     // the position its unload stamped onto this entry. A new entry carries no
     // stamp and falls through to the hash (or stays at the top).
+    // Once disconnected, a scroll not drawn yet is dropped: the page is the host's again.
+    const scrollNextFrame = (/** @type {Parameters<typeof applyScroll>[0]} */ intent) =>
+        requestAnimationFrame(() => {
+            if (!signal.aborted) applyScroll(intent, 'instant');
+        });
     const savedScroll = history.state?._azScroll;
     if (savedScroll) {
-        requestAnimationFrame(() =>
-            applyScroll({ kind: 'pop', hash: '', saved: savedScroll }, 'instant'),
-        );
+        scrollNextFrame({ kind: 'pop', hash: '', saved: savedScroll });
     } else if (location.hash) {
         // On initial load with a URL hash, honor it -- with scrollRestoration
         // set to 'manual', the browser may have skipped or raced its native
         // anchor jump, so we take care of it ourselves.
-        const hash = location.hash.slice(1);
-        requestAnimationFrame(() => applyScroll({ kind: 'push', hash }, 'instant'));
+        scrollNextFrame({ kind: 'push', hash: location.hash.slice(1) });
     }
 
     // SPA navigation: az-navigate (replace the view) or az-patch (keep the view,

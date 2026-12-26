@@ -9443,8 +9443,6 @@ describe('form submit', () => {
         );
         mock = setupMockWorker(mod);
         mock.simulateOpen();
-        // connect() scrolls to a fragment in the next frame: drawn here, not in a later test.
-        if (location.hash) await new Promise((done) => requestAnimationFrame(done));
         const real = window.location;
         /** @type {Array<[string, string]>} */
         const loads = [];
@@ -11843,6 +11841,43 @@ describe('window._ws proxy', () => {
 // ---------------------------------------------------------------------------
 // disconnect -- scrollRestoration restore
 // ---------------------------------------------------------------------------
+
+describe('disconnect -- the scroll of the first frame', () => {
+    // connect() leaves the scroll of a loaded page to the next frame; once disconnected
+    // the page is the host's again and must not move.
+    it.each([
+        ['to the fragment', null, '/start#s'],
+        ['back to a saved position', { _azScroll: { x: 0, y: 320 } }, '/start'],
+    ])('drops a scroll %s not drawn yet', async (_label, state, url) => {
+        const originalHref = location.href;
+        const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+        const original = Element.prototype.scrollIntoView;
+        const scrollIntoView = vi.fn();
+        Element.prototype.scrollIntoView = scrollIntoView;
+        const frame = () => new Promise((done) => requestAnimationFrame(done));
+        const scrolls = () => scrollTo.mock.calls.length + scrollIntoView.mock.calls.length;
+        try {
+            history.replaceState(state, '', url);
+            setupView('page', '<i id="s">x</i>');
+            vi.resetModules();
+            const mod = await import('./arizona.js');
+
+            setupMockWorker(mod).restore();
+            await frame();
+            expect(scrolls()).toBe(0);
+
+            // Left connected, the same page scrolls once.
+            const mock = setupMockWorker(mod);
+            await frame();
+            mock.restore();
+            expect(scrolls()).toBe(1);
+        } finally {
+            Element.prototype.scrollIntoView = original;
+            scrollTo.mockRestore();
+            history.replaceState(null, '', originalHref);
+        }
+    });
+});
 
 describe('disconnect -- scrollRestoration restore', () => {
     it('resets scrollRestoration to previous value on disconnect', async () => {
