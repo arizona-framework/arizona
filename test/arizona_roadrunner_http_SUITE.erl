@@ -24,6 +24,9 @@
 -export([stopped_reload_listener_clears_the_reload_url/1]).
 -export([loop_disconnect_reaches_the_controller_as_arizona_disconnect/1]).
 
+%% The longest trailer line and block, and the most fields, a chunked body may end with.
+-define(TRAILER_LIMITS, {8192, 10240, 100}).
+
 all() ->
     [
         handle_returns_the_threaded_raw_request,
@@ -122,18 +125,15 @@ end_per_suite(Config) ->
 %% Request threading
 %% --------------------------------------------------------------------
 
-%% A middleware that consumes the body advances the raw request's body_reader.
+%% A middleware that consumes the body advances the raw request's body reader.
 %% `handle/1` hands roadrunner back THAT request, not the one it was called
-%% with, as roadrunner's handler contract asks.
+%% with, as roadrunner's handler contract asks: read again, it has nothing left.
 handle_returns_the_threaded_raw_request(Config) when is_list(Config) ->
     Body = ~"body-bytes",
     Req = manual_body_req(Body, arizona_about, #{}),
     {{Status, _Headers, _RespBody}, ReqOut} = arizona_roadrunner_http:handle(Req),
     ?assertEqual(200, Status),
-    ?assertMatch(
-        #{body_reader := #{bytes_read := Read}} when Read =:= byte_size(Body),
-        ReqOut
-    ).
+    ?assertMatch({ok, <<>>, _}, roadrunner_req:read_body(ReqOut)).
 
 %% Same threading on the error arm: a render crash still returns the advanced
 %% request.
@@ -142,10 +142,7 @@ handle_returns_the_threaded_raw_request_on_a_render_crash(Config) when is_list(C
     Req = manual_body_req(Body, arizona_crashable, #{crash_on_mount => true}),
     {{Status, _Headers, _RespBody}, ReqOut} = arizona_roadrunner_http:handle(Req),
     ?assertEqual(500, Status),
-    ?assertMatch(
-        #{body_reader := #{bytes_read := Read}} when Read =:= byte_size(Body),
-        ReqOut
-    ).
+    ?assertMatch({ok, <<>>, _}, roadrunner_req:read_body(ReqOut)).
 
 %% --------------------------------------------------------------------
 %% Manual-mode body read failures
@@ -168,23 +165,22 @@ manual_body_cut_short_halts_with_400(Config) when is_list(Config) ->
 %% A chunked body's trailer block obeys the request-header limits; auto mode
 %% answers an oversized trailer field 431, like an oversized header.
 manual_body_oversized_trailer_halts_with_431(Config) when is_list(Config) ->
-    #{body_reader := Reader} =
-        Raw0 = framed_body_req(<<>>, <<>>, 1024, arizona_about, #{}),
-    Raw = Raw0#{
-        body_reader := Reader#{
-            framing := chunked,
-            buffered := ~"0\r\nx-trailer: far-longer-than-the-line-limit\r\n\r\n",
-            trailer_limits := {16, 10240, 100}
-        }
-    },
-    ?assertMatch({{431, _, _}, _}, arizona_roadrunner_http:handle(Raw)).
+    Reader = body_reader(
+        chunked,
+        ~"0\r\nx-trailer: far-longer-than-the-line-limit\r\n\r\n",
+        fun closed/1,
+        1024,
+        {16, 10240, 100}
+    ),
+    Req = body_req(Reader, arizona_about, #{}),
+    ?assertMatch({{431, _, _}, _}, arizona_roadrunner_http:handle(Req)).
 
 %% Roadrunner hands back a body that arrived in several socket reads as
 %% iodata; `arizona_req:body()` is a binary, so the adapter flattens it.
 body_read_across_recvs_is_a_binary(Config) when is_list(Config) ->
-    #{body_reader := Reader} =
-        Raw0 = framed_body_req(~"0123456789", ~"01234", 1024, arizona_about, #{}),
-    Raw = Raw0#{body_reader := Reader#{recv := fun(_Deadline) -> {ok, ~"56789"} end}},
+    Recv = fun(_Deadline) -> {ok, ~"56789"} end,
+    Reader = body_reader({content_length, 10}, ~"01234", Recv, 1024, ?TRAILER_LIMITS),
+    Raw = body_req(Reader, arizona_about, #{}),
     ?assertMatch(
         {ok, ~"0123456789", _}, arizona_req:body(arizona_roadrunner_req:new(Raw))
     ).
@@ -237,6 +233,19 @@ manual_body_req(Body, Handler, Bindings) ->
 %% `Declared` sizes the content-length framing; `Buffered` is what actually
 %% arrived (the socket then reports closed); `Max` is the body cap.
 framed_body_req(Declared, Buffered, Max, Handler, Bindings) ->
+    Framing = {content_length, byte_size(Declared)},
+    Reader = body_reader(Framing, Buffered, fun closed/1, Max, ?TRAILER_LIMITS),
+    body_req(Reader, Handler, Bindings).
+
+%% The socket has nothing past the buffer.
+closed(_Deadline) -> {error, closed}.
+
+%% Built by roadrunner itself, since what a reader is made of is its own.
+body_reader(Framing, Buffered, Recv, Max, TrailerLimits) ->
+    Deadline = erlang:monotonic_time(millisecond) + 5000,
+    roadrunner_conn:make_body_reader(Framing, Buffered, Recv, Max, TrailerLimits, Deadline).
+
+body_req(Reader, Handler, Bindings) ->
     #{
         method => ~"GET",
         path => ~"/echo_body",
@@ -246,16 +255,7 @@ framed_body_req(Declared, Buffered, Max, Handler, Bindings) ->
         bindings => #{},
         %% Roadrunner gives every request it parses an ID.
         request_id => ~"0123456789abcdef",
-        %% Built by roadrunner itself, so the reader keeps the shape its body
-        %% functions read; the socket reports closed past the buffer.
-        body_reader => roadrunner_conn:make_body_reader(
-            {content_length, byte_size(Declared)},
-            Buffered,
-            fun(_Deadline) -> {error, closed} end,
-            Max,
-            {8192, 10240, 100},
-            erlang:monotonic_time(millisecond) + 5000
-        ),
+        body_reader => Reader,
         state => #{
             arizona => #{
                 handler => Handler,
