@@ -57,22 +57,22 @@
     "test:unit": "vitest run"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@playwright/test": "1.66.1",
     "@vitest/coverage-v8": "5.1.2",
     "jsdom": "31.3.0",
     "markdownlint-cli2": "0.25.0",
-    "rollup": "5.2.0",
+    "rollup": "5.2.1",
     "rollup-plugin-license": "3.8.0",
     "rollup-plugin-visualizer": "7.3.0",
     "terser": "5.51.4",
-    "vite": "8.4.5",
+    "vite": "8.4.6",
     "vite-plugin-compression2": "2.5.4",
     "vitest": "5.1.2"
   },
   "overrides": {
-    "katex": "0.19.1",
+    "katex": "0.19.2",
     "rollup-plugin-visualizer": {
       "rollup": "$rollup"
     }
