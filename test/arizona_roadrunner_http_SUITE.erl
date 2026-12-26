@@ -168,7 +168,7 @@ manual_body_oversized_trailer_halts_with_431(Config) when is_list(Config) ->
     Reader = body_reader(
         chunked,
         ~"0\r\nx-trailer: far-longer-than-the-line-limit\r\n\r\n",
-        fun closed/1,
+        closed(),
         1024,
         {16, 10240, 100}
     ),
@@ -234,11 +234,11 @@ manual_body_req(Body, Handler, Bindings) ->
 %% arrived (the socket then reports closed); `Max` is the body cap.
 framed_body_req(Declared, Buffered, Max, Handler, Bindings) ->
     Framing = {content_length, byte_size(Declared)},
-    Reader = body_reader(Framing, Buffered, fun closed/1, Max, ?TRAILER_LIMITS),
+    Reader = body_reader(Framing, Buffered, closed(), Max, ?TRAILER_LIMITS),
     body_req(Reader, Handler, Bindings).
 
-%% The socket has nothing past the buffer.
-closed(_Deadline) -> {error, closed}.
+%% A socket with nothing past the buffer.
+closed() -> fun(_Deadline) -> {error, closed} end.
 
 %% Built by roadrunner itself, since what a reader is made of is its own.
 body_reader(Framing, Buffered, Recv, Max, TrailerLimits) ->
