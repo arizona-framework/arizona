@@ -133,6 +133,7 @@ handle_returns_the_threaded_raw_request(Config) when is_list(Config) ->
     Req = manual_body_req(Body, arizona_about, #{}),
     {{Status, _Headers, _RespBody}, ReqOut} = arizona_roadrunner_http:handle(Req),
     ?assertEqual(200, Status),
+    ?assertMatch(#{body_reader := _}, ReqOut),
     ?assertMatch({ok, <<>>, _}, roadrunner_req:read_body(ReqOut)).
 
 %% Same threading on the error arm: a render crash still returns the advanced
@@ -142,6 +143,7 @@ handle_returns_the_threaded_raw_request_on_a_render_crash(Config) when is_list(C
     Req = manual_body_req(Body, arizona_crashable, #{crash_on_mount => true}),
     {{Status, _Headers, _RespBody}, ReqOut} = arizona_roadrunner_http:handle(Req),
     ?assertEqual(500, Status),
+    ?assertMatch(#{body_reader := _}, ReqOut),
     ?assertMatch({ok, <<>>, _}, roadrunner_req:read_body(ReqOut)).
 
 %% --------------------------------------------------------------------
