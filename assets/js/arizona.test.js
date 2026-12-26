@@ -25,12 +25,41 @@ import { shadowNamedControls } from './test-shadow.js';
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Reset DOM and hooks between tests. */
+/** The mocked connections the running test opened (see setupMockWorker). */
+/** @type {Set<() => void>} */
+const openMocks = new Set();
+
+/** Reset DOM, hooks and the tab's page state between tests. */
 beforeEach(() => {
+    // A new tab's: the client reads the URL and its own counts and marks from there.
+    history.replaceState(null, '', '/');
+    sessionStorage.clear();
+    // Every browser has it, jsdom does not: connect() takes it over only where it exists.
+    history.scrollRestoration = 'auto';
     document.body.innerHTML = '';
     // Clear hook definitions
     for (const k of Object.keys(hooks)) delete hooks[k];
 });
+
+afterEach(() => {
+    // A failed assertion skips a restore written in the test body, and a connection left
+    // open would answer the events of every later test. Last opened first: each puts back
+    // the Worker it found.
+    for (const restore of [...openMocks].reverse()) restore();
+});
+
+/**
+ * Back to real timers, once jsdom has drawn. It draws every frame from one `setTimeout`
+ * and asks for no other until that one runs, so a fake one dropped here would leave each
+ * later `requestAnimationFrame` waiting.
+ */
+function useRealTimers() {
+    try {
+        if (vi.isFakeTimers()) vi.advanceTimersByTime(17);
+    } finally {
+        vi.useRealTimers();
+    }
+}
 
 /**
  * Move `viewId` into a stand-in Document PiP window (an iframe document -- a real
@@ -114,6 +143,12 @@ function setupMockWorker(mod, names = TEST_ATTRS) {
     const unembed = embedAttrs(names);
     const disconnect = mod.connect('/ws');
     unembed();
+    const restore = () => {
+        openMocks.delete(restore);
+        disconnect();
+        globalThis.Worker = OrigWorker;
+    };
+    openMocks.add(restore);
 
     return {
         worker: mockWorkerInstance,
@@ -153,10 +188,7 @@ function setupMockWorker(mod, names = TEST_ATTRS) {
             return posted.filter((d) => d[0] === 1).map((d) => JSON.parse(d[1]));
         },
         /** Tear down listeners the module registered, terminate the worker, restore Worker ctor. */
-        restore() {
-            disconnect();
-            globalThis.Worker = OrigWorker;
-        },
+        restore,
     };
 }
 
@@ -4785,7 +4817,7 @@ describe('heartbeat', () => {
         vi.useFakeTimers();
     });
     afterEach(() => {
-        vi.useRealTimers();
+        useRealTimers();
         if (mock) mock.restore();
     });
 
@@ -5414,7 +5446,7 @@ describe('crash and mount-failure recovery', () => {
     });
 
     afterEach(() => {
-        vi.useRealTimers();
+        useRealTimers();
         vi.unstubAllGlobals();
         if (mock) mock.restore();
         mock = null;
@@ -5523,7 +5555,7 @@ describe('crash and mount-failure recovery', () => {
             m.restore();
             mock = null;
             reload.mockClear();
-            vi.useRealTimers();
+            useRealTimers();
             vi.unstubAllGlobals();
         }
     });
@@ -6343,7 +6375,7 @@ describe('connection events', () => {
         document.removeEventListener('arizona:disconnected', record);
         if (mock) mock.restore();
         mock = null;
-        vi.useRealTimers();
+        useRealTimers();
         random.mockRestore();
         sessionStorage.clear();
         history.replaceState(null, '', '/'); // a transition test navigates
@@ -6623,7 +6655,7 @@ describe('connection events', () => {
             ]);
             m.restore();
             mock = null;
-            vi.useRealTimers();
+            useRealTimers();
         }
     });
 
@@ -8270,7 +8302,7 @@ describe('scheduleSend -- debounce / throttle', () => {
     });
 
     afterEach(() => {
-        vi.useRealTimers();
+        useRealTimers();
         if (mock) mock.restore();
     });
 
@@ -9411,6 +9443,8 @@ describe('form submit', () => {
         );
         mock = setupMockWorker(mod);
         mock.simulateOpen();
+        // connect() scrolls to a fragment in the next frame: drawn here, not in a later test.
+        if (location.hash) await new Promise((done) => requestAnimationFrame(done));
         const real = window.location;
         /** @type {Array<[string, string]>} */
         const loads = [];
