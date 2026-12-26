@@ -11,7 +11,8 @@ import {
     restoreFormState,
     saveFormState,
 } from './arizona.js';
-import { _viewDocs } from './arizona-docs.js';
+import { _pipWindows, _viewDocs, closeAllPip } from './arizona-docs.js';
+import { destroyAllHooks } from './arizona-hooks.js';
 import { shadowNamedControls } from './test-shadow.js';
 
 // A minimal stand-in for a Document Picture-in-Picture window, backed by a real
@@ -138,6 +139,12 @@ afterEach(() => {
     // constructor mocked for every later test in this file.
     openConn?.restore();
     openConn = null;
+    // The shared import's module state: a window left open would answer for the next test's
+    // view of the same id, and a hook definition would mount on its elements.
+    for (const { win } of [..._pipWindows.values()]) win.close();
+    closeAllPip();
+    for (const name of Object.keys(hooks)) delete hooks[name];
+    destroyAllHooks();
     /** @type {any} */ (window).documentPictureInPicture = undefined;
     document.body.innerHTML = '';
 });
