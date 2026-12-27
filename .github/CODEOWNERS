@@ -1,4 +1,4 @@
-# Code ownership for Arizona LiveView framework
+# Code ownership for Arizona
 # See https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 
 # Global ownership - all files require review from maintainers
@@ -26,6 +26,5 @@
 /package.json @williamthome
 /package-lock.json @williamthome
 
-# Git hooks and development tools
-/.husky/ @williamthome
+# Development tools
 /scripts/ @williamthome
