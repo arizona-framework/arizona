@@ -3,6 +3,9 @@
 -include_lib("arizona/include/arizona_effect.hrl").
 -dialyzer({nowarn_function, push_event_refuses_a_bad_on_repeat/1}).
 
+%% An improper list is what the test is about.
+-dialyzer({no_improper_lists, encode_fails_like_json/1}).
+
 -export([all/0]).
 -export([groups/0]).
 
@@ -11,6 +14,7 @@
 -export([encode_rejects_non_command_item/1]).
 -export([encode_matches_escaped_json/1]).
 -export([encode_refuses_non_utf8_like_json/1]).
+-export([encode_fails_like_json/1]).
 -export([protocol_builders_build_protocol_ops/1]).
 -export([platform_builders_share_protocol_builders/1]).
 -export([push_event_carries_on_repeat_only_when_not_default/1]).
@@ -29,7 +33,8 @@ groups() ->
             encode_drops_empty_lists,
             encode_rejects_non_command_item,
             encode_matches_escaped_json,
-            encode_refuses_non_utf8_like_json
+            encode_refuses_non_utf8_like_json,
+            encode_fails_like_json
         ]},
         {protocol, [parallel], [
             protocol_builders_build_protocol_ops,
@@ -90,7 +95,7 @@ encode_rejects_non_command_item(Config) when is_list(Config) ->
 %% `encode/1` escapes each string as it encodes it; the bytes must be exactly
 %% those of escaping `encode_json/1`'s finished JSON, for every shape a command
 %% argument takes: strings with and without JSON or attribute escapes, UTF-8, map
-%% keys of every type json accepts, scalars, atoms and nesting.
+%% keys of every type json accepts, scalars, atoms, lists, maps and nested commands.
 encode_matches_escaped_json(Config) when is_list(Config) ->
     _ = rand:seed(exsss, {7, 11, 13}),
     Builders = [
@@ -99,16 +104,13 @@ encode_matches_escaped_json(Config) when is_list(Config) ->
         [arizona_js:push_event(~"del", #{id => 7}), arizona_js:toggle(~"#modal")],
         arizona_js:fetch(~"/account", #{method => post}),
         arizona_js:on_key(enter, arizona_js:push_event(~"x")),
-        arizona_js:set_title(~"Tom & \"Jerry\" <3")
+        arizona_js:set_title(~"Tom & \"Jerry\" <3"),
+        arizona_js:set_title(~"line\x{2028}break \x{7F}\x{0}"),
+        arizona_js:set_title(<<(binary:copy(~"a", 200))/binary, "&\"<">>),
+        arizona_js:set_title(binary:copy(~"a", 200)),
+        {arizona_effect, [~"no \"op\" code", 1]}
     ],
-    %% Op codes of commands that wrap none (a wrapper validates what it holds).
-    Ops = [
-        ?EFFECT_PUSH_EVENT, ?EFFECT_SET_ATTR, ?EFFECT_DISPATCH_EVENT, ?EFFECT_SET_LOCAL, ?EFFECT_OS
-    ],
-    Random = [
-        {arizona_effect, [lists:nth(rand:uniform(length(Ops)), Ops) | gen_list(3)]}
-     || _ <- lists:seq(1, 2000)
-    ],
+    Random = [gen_cmd(2) || _ <- lists:seq(1, 2000)],
     [
         ?assertEqual(escape_attr_ref(arizona_effect:encode_json(C)), arizona_effect:encode(C))
      || C <- Builders ++ Random
@@ -125,6 +127,40 @@ encode_refuses_non_utf8_like_json(Config) when is_list(Config) ->
         end,
     ?assertMatch({non_utf8_render, 16#FF, _}, Reason),
     ?assertError(Reason, arizona_effect:encode(Cmd)).
+
+%% `encode/1` writes in one walk and the plain encoders in several, but what is wrong with
+%% a command, and which of two faults is named, is the same for all.
+encode_fails_like_json(Config) when is_list(Config) ->
+    Flash = arizona_js:navigate(~"/x", #{flash => #{~"info" => ~"hi"}}),
+    Bad = {arizona_effect, [0, <<"a", 16#FF>>]},
+    Fault = fun(Fun) ->
+        try Fun() of
+            Value -> {returned, Value}
+        catch
+            error:Reason:Stacktrace -> {Reason, element(1, hd(Stacktrace))}
+        end
+    end,
+    [
+        ?assertEqual(
+            {Cmds, Fault(fun() -> arizona_effect:encode_json(Cmds) end)},
+            {Cmds, Fault(fun() -> arizona_effect:encode(Cmds) end)}
+        )
+     || Cmds <- [
+            Flash,
+            [Bad, Flash],
+            {arizona_effect, [1, arizona_effect:nest(now, [arizona_js:hide(~"#x"), Flash])]},
+            {arizona_effect, [0, <<"caf", 16#E9>>]},
+            {arizona_effect, [0, {not_json, 1}]},
+            {arizona_effect, [{arizona_effect, now, [0]}, 1]},
+            {arizona_effect, [0, [1 | 2]]},
+            {arizona_effect, [0, #{k => [1 | 2]}]},
+            {arizona_effect, []},
+            [Bad],
+            [arizona_js:hide(~"#x"), ~"text"],
+            not_a_command
+        ]
+    ],
+    ?assertError({flash_outside_live_effect, navigate}, arizona_effect:encode([Bad, Flash])).
 
 %% --------------------------------------------------------------------
 %% Helpers
@@ -145,6 +181,26 @@ escape_attr_byte($&) -> ~"&amp;";
 escape_attr_byte($") -> ~"&quot;";
 escape_attr_byte($<) -> ~"&lt;";
 escape_attr_byte(C) -> <<C>>.
+
+%% A command, some of whose arguments nest others.
+gen_cmd(Depth) ->
+    %% Op codes the module checks nothing of.
+    Ops = [
+        ?EFFECT_PUSH_EVENT, ?EFFECT_SET_ATTR, ?EFFECT_DISPATCH_EVENT, ?EFFECT_SET_LOCAL, ?EFFECT_OS
+    ],
+    Op = lists:nth(rand:uniform(length(Ops)), Ops),
+    {arizona_effect, [Op | gen_list(3) ++ gen_nested(Depth)]}.
+
+gen_nested(0) ->
+    [];
+gen_nested(Depth) ->
+    Cmd = fun() -> gen_cmd(Depth - 1) end,
+    case rand:uniform(4) of
+        1 -> [arizona_effect:nest(now, Cmd())];
+        2 -> [#{~"on_error" => arizona_effect:nest(deferred, [Cmd(), Cmd()])}];
+        3 -> [[arizona_effect:nest(now, [])]];
+        4 -> []
+    end.
 
 gen_list(Depth) ->
     [gen_value(Depth) || _ <- lists:seq(1, rand:uniform(4) - 1)].
