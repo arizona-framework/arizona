@@ -71,9 +71,9 @@ there is a compile error (`undefined_function`). See "Render targets outside cor
 [docs/architecture.md](docs/architecture.md).
 
 Performance: how to measure without fooling yourself (benchmark noise floor, the
-recompile trap, eprof's bias), what tuning has already found, what was tried and
-rejected, and what is still open, is in [docs/performance.md](docs/performance.md).
-Read it before optimising anything -- several plausible changes measured *worse*.
+recompile trap, eprof's bias), what tuning has already found, why some code is the way
+it is, and what is still open, is in [docs/performance.md](docs/performance.md).
+Read it before optimising anything.
 
 ## Clients
 

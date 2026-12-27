@@ -257,23 +257,21 @@ fingerprinted mount does.
 
 The **first connect** (`mount`) ships no page at all, yet it kept building the document,
 because rendering an attribute (`render_attr/2`) was the only place that observed the
-opaque command attributes the connect frame declares. Observation now happens where a value
-is evaluated (`arizona_eval`), the way component modules already were, so every live mount,
-render and diff observes from one place and `do_mount` never builds a document. A
-first-connect walk over the snapshot was measured as the alternative and rejected: it
-duplicated the render's shape dispatch (kept in step by hand, pinned by a parity table), and
-the walk alone cost 17-34% of the new path. Measured old against new, reductions per call:
-`arizona_datatable` 1919 -> 595 (-69%), `arizona_opaque_nested` -49%,
-`arizona_opaque_events` -43%, `arizona_bench_nested_each` -35%, `arizona_bench_many_dyn`
--33%, `arizona_counter` -32%, `arizona_page` -28%, `arizona_todo` -22%. The price is a
-classification per evaluated attribute: a reconnect (snapshot plus payload, which still
-observes through `render_attr/2`) +2% on `arizona_datatable`, and a diff that re-evaluates
-every slot +5% there, since it now observes every command it evaluates rather than only those
-it ships -- both well under the noise floor. The diff's own observation in `make_op/3` went
-away with it, because every value an op ships was evaluated, and so observed, in that cycle.
+opaque command attributes the connect frame declares. Observation now happens where a
+value is evaluated (`arizona_eval`), the way component modules already were, so every
+live mount, render and diff observes from one place and `do_mount` never builds a
+document. Measured old against new, reductions per call: `arizona_datatable` 1919 -> 595
+(-69%), `arizona_opaque_nested` -49%, `arizona_opaque_events` -43%,
+`arizona_bench_nested_each` -35%, `arizona_bench_many_dyn` -33%, `arizona_counter` -32%,
+`arizona_page` -28%, `arizona_todo` -22%. The price is a classification per evaluated
+attribute: a reconnect (snapshot plus payload, which still observes through
+`render_attr/2`) +2% on `arizona_datatable`, and a diff that re-evaluates every slot +5%
+there, since it now observes every command it evaluates rather than only those it ships
+-- both well under the noise floor. The diff's own observation in `make_op/3` went away
+with it, because every value an op ships was evaluated, and so observed, in that cycle.
 The mount no longer refuses an unrenderable value either: SSR rendered the same template
-moments before, and a value only a connected render produces is refused by the first render
-that ships it.
+moments before, and a value only a connected render produces is refused by the first
+render that ships it.
 
 Two of these deserve their reasoning recorded, because both look like they *should*
 be needed:
@@ -360,213 +358,44 @@ binary's `byte_size`, O(1), never an `iolist_size`. Per value, against the old s
 The last row is the one cost: a few ns of failed chunk attempts on a very short value
 that starts with a metacharacter. The 201-row table renders in 105 us instead of 193.
 
-The **command attribute encoder** had the same shape of cost as the old ops encoder,
-on the render side. `encode/1` serialized the command, flattened it to a binary, then
+The **command attribute encoder** had the same shape of cost as the old ops encoder, on
+the render side. `encode/1` serialized the command, flattened it to a binary, then
 scanned the whole JSON for `&`, `"` and `<` -- and command JSON is mostly string
 delimiters, so the 7-byte SWAR word failed on nearly every step and the scan built an
 iolist of slices, one per quote, flattened a second time. A string is the only place
 those bytes can occur, so the escaping now happens per string, inside `json:encode/2`'s
 encoder: a clean string is spliced between two `&quot;` with nothing to rescan, and only
 a string that needs escaping takes the old scan. Map keys need their own clause, since
-`json` quotes an integer or float key itself. Rewriting the whole-document scan was
-measured first and did not help -- an append accumulator, a byte-guard scan with an
-append tail, `binary:matches/2` with a compiled pattern and a byte-guard iolist were
-all within -25% to +20% of the SWAR scan, input by input, with no consistent winner:
-the cost was the number of quotes, not the scanning. A differential test holds the
-bytes to escaping `encode_json/1`'s output over 2000 random commands. No workload
-rendered a command built at runtime (one that reads nothing folds into the statics at
-compile time), so `render_commands_100` was added for it: two command attributes per
-row, 100 rows.
+`json` quotes an integer or float key itself. A differential test holds the bytes to
+escaping `encode_json/1`'s output over 2000 random commands. No workload rendered a
+command built at runtime (one that reads nothing folds into the statics at compile
+time), so `render_commands_100` was added for it: two command attributes per row, 100
+rows.
 
 That still walked each command three times: once to refuse a flash, rebuilding it on the
 way, once to lower its nested commands into another copy, and once in `json`. `encode/1`
 now writes from the command itself in one walk, and tells the usual string, up to 64
 bytes of printable ASCII with nothing to escape, in one scan. A longer one skips that
-scan: with an escape near its end it would be read twice, up to 1.7x slower at 1000
-bytes. Only a failure takes the old walks, so the errors and where they are raised are
-the same. `json_value/1`, which a live update and the `?json` target use, returns a
-command that nests nothing as it is.
+scan, so that one with an escape near its end is not read twice. Only a failure takes
+the old walks, so the errors and where they are raised are the same. `json_value/1`,
+which a live update and the `?json` target use, returns a command that nests nothing as
+it is.
 
-## What did not work
+## Why some code is the way it is
 
-Recorded so they are not retried blindly.
-
-**Eliminating `++` and `length/1` for their own sake.** A first pass removed nearly
-all of them from `arizona_diff` (difference lists, single-pass counting, lockstep
-length comparison). Every one is strictly less work and they were kept, but the
-end-to-end effect was **not measurable** -- each was linear in a list whose
-construction already cost more than the copy. The real win in the same code was the
-gate above, which removed the work rather than making it cheaper.
-
-**Fusing the kept-item reuse walk with the inner-ops diff.** The idea: on a reset,
-`eval_or_reuse_per_item/5` already knows which positions it re-evaluated, so the
-second lockstep walk (`diff_item_dynamics_v/3`) could run over just those pairs.
-Measured before building it: the full 20-pair walk with 19 shared tuples costs
-**78 ns per kept item** and a pairs-only walk 8 ns, so the fusion's ceiling is
-~7 us on a 100-item reset -- 2.6%, under the noise floor -- at the price of
-threading changed-pairs across the eval/diff seam. Not built. What the reading
-DID pay for: the walk's threaded `Markerless` boolean was computed and never
-read by any caller (the plain-list container routes markerless templates to the
-wholesale fallback before per-item patching, and `list_changed/3` compares
-values itself), so it is gone and the walk returns `{Ops, Views}`.
-
-**The dedup-sharing walk and the estimate's closure-free walkers landed in the same
-bucket.** `dedup_fps/2` now hands back the original term when a sub-walk stripped
-nothing (no list cell or map rebuilt on the common all-scalar frame), and
-`wire_bytes/1`/`item_value_bytes/1` walk by direct recursion instead of a
-`lists:foldl` closure per element -- micro-measured **-30/-40%** on the walks
-themselves, with exactness asserted. End to end, a 6-round paired `bench-ab` read
-`stream_reset_with_overlap_100` **-1.6%** and `stream_update_field_100` **-2.2%**:
-under the floor, unresolved. Kept on the `++` precedent above -- strictly less
-work (and strictly less allocation per reply), no maintainability loss (the dedup
-rewrite retired a duplicated walker) -- but do not quote them as wins. (The
-follow-up skip -- `arizona_render:drain_fp_note/0` gating the walk outright --
-later recovered even the sharing walk's +5-reduction cost on single-op frames,
-and the reductions column resolved the whole family exactly.)
-
-**Replacing `maps:merge/2` in `compute_item_changed/2` with two iterator walks.**
-Measured **+49%** at 5 keys and **+30%** at 21 -- stream items are small maps, where
-the merge's C path beats stepping a map iterator in Erlang. Rejected.
-
-**Tail recursion with `lists:reverse/2` in the op builders.** `lists:reverse/2`
-attaches a tail without `++`, so it is a real alternative to body recursion. It wins
-when most items emit an op (100 items, 100 ops: 730ns vs 1200ns) and loses when few
-do (10 items, 1 op: 38ns vs 35ns) or when the list is long enough that the extra
-allocation bites (1000 of 1000: 28.6us vs 16.2us). Op builders here usually emit few
-ops, so body recursion stayed. Worth re-measuring for any builder whose output is
-dense.
-
-**Decorate-sort-undecorate in `arizona_stream:sort/2`.** Replacing the comparator's
-two `maps:get/2` per comparison (~2*N*log2(N) lookups) with one lookup per element
-wins only for large streams: **-37%** at N=1000, but **+139%** at N=33 and **+4%** at
-N=100. The crossover is where the items map stops being a flat array and the lookups
-start to cost, which is not a boundary worth encoding as a magic threshold -- gating
-on `map_size > 32` was measured too and is exactly where the +139% lands. Left alone.
-
-**Rewriting `clear_stream_pending/2` as a single iterator pass.** Replacing the
-`stream_keys/1` comprehension plus the keyed walk with one `maps:next/1` walk measured
-**+27% to +47%** across every shape tried, for the same reason as
-`compute_item_changed/2`: a map comprehension is a compiled generator, stepping an
-iterator from Erlang is not. Only the narrower half of that idea survived -- skipping
-the rebuild when the queue is already empty.
-
-**Shrinking the wire payload, and the roadrunner header walkers.** Both came out of
-reading eprof percentages as wall clock; see the per-byte trap above. The header
-walkers do contain real redundancy (a compile-time-lowercase literal being lowercased
-on every request, a value walked once to validate and again to lowercase, Title-Case
-names walked four times -- 46 of 81 per-request calls), but it lives in the
-`roadrunner` dependency and is worth low single digits of the HTTP path, not the
-11.5% the profile suggested. Its `check_header_safe/3` is the least inflated of the
-four AND the security check: leave that one alone.
-
-**Other shapes for the escape scan** (the table above shows what won). Slicing runs
-was first rejected because a variant that sliced at every metacharacter ran dense
-markup 4x slower (1867 -> 7582 ns); the gating above is what fixes that. Measured and
-lost against the 8/4-byte guard:
-`binary:match/2` with a compiled pattern held in `persistent_term`, from 32 bytes up --
-2-4x on long clean or sparse values, but its ~30 ns fixed C-call cost plus the
-dense-or-sparse decision put long values that open with metacharacters 5-11% behind
-the old scan, and short values paid for the size guard; the same pattern compiled per
-call cost ~600 ns. An escape that returns iodata through a separate content-only
-callback (`escape_content/1`) -- 8% faster than `binary:match` on the table, but a new
-renderer callback on every backend and an iodata contract on the SSR path, slower than
-the old scan on every short value, and only element content benefits. SWAR over 7-byte
-words (`<<W:56>>` stays a small integer; the exact zero-byte test, so UTF-8 never
-flags; either the five targets OR'd or folded into three tests) -- correct, close
-behind the guard everywhere, never ahead. A byte-step window loop with no chunks --
-3.4x slower on dense input. Each was checked byte-identical before timing.
-
-**A per-value UTF-8 check on the render path (`non_utf8_render`).** A binary is
-rendered as the bytes it holds, so a Latin-1 value ships as mojibake over HTTP and fails
-inside the socket's JSON encoder. The rejected fix checked every rendered binary: on
-SSR folded into `escape/1`'s entry scan (its "needs nothing" guard narrowed to ASCII,
-one extra compare per letter, and a value that stops the scan has its rest checked once
-by `unicode:characters_to_binary/1`, a BIF that returns its input uncopied), and on the
-live path one BIF call per evaluated binary in `arizona_eval`. On ASCII it measured
-free: paired against main, every render, diff and e2e label 0% to +2% wall, red/op 0 on
-the SSR labels, +1.6% `mount_only` / +0.9% `stream_update_field_100`. Per value: clean
-ASCII 20 / 200 / 2048 B +0.6 / +14 / +266 ns; dense multibyte +38-800 ns. The cost is
-on the text it exists for. The non-ASCII workloads in `scripts/bench.escript`, paired
-`bench-ab`, 8 rounds:
-
-| workload | wall |
-| -------- | ---- |
-| `render_text_page_pt` | +23% |
-| `render_text_page_cjk` | +22% |
-| `render_each_100_pt` | +49% |
-| `render_each_100_cjk` | +47% |
-| `diff_text_pt` / `diff_text_cjk` | within noise |
-| ASCII controls (`render_text_page_ascii`, `diff_text_ascii`, ...) | 0% to +1.7% |
-
-A non-ASCII value stops the ASCII-narrowed scan at its first multibyte character and
-pays the BIF from there, so any page in a language other than English pays it on most
-values. Rejected for a check that costs nothing: a compile-time warning for the usual
-source (a bare non-ASCII `<<"...">>` outside a template static), the encoder's own
-refusal renamed after it fails, and only on a listener serving a reload route, a page
-render with every value
-checked plus one pass over the finished document (see "Output is UTF-8" in
-docs/architecture.md).
-
-Other shapes for the per-value check, all checked correct against the same suite before
-timing. Per value, html `escape/1`, ns, against main's escape with no check:
-
-| value | main | folded | SWAR gate + `/utf8` loop | SWAR gate + BIF | BIF over the whole value first | `binary:match` for a byte >= 128 first |
-| ----- | ---- | ------ | ------------------------ | --------------- | ------------------------------ | -------------------------------------- |
-| clean ASCII 20 B | 27.0 | 27.6 | 35.6 | 35.3 | 53.7 | 77.5 |
-| one multibyte in 20 B | 28.1 | 68.1 | 65.9 | 68.5 | 53.0 | 100.4 |
-| dense multibyte 20 B | 25.4 | 63.0 | 99.2 | 61.1 | 51.5 | 82.0 |
-| clean ASCII 200 B | 180 | 195 | 205 | 214 | 259 | 354 |
-| dense multibyte 200 B | 177 | 284 | 888 | 294 | 282 | 312 |
-| clean ASCII 2 KB | 1611 | 1877 | 1955 | 1980 | 2113 | 3113 |
-| dense multibyte 2 KB | 1573 | 2377 | 8686 | 2299 | 2286 | 2367 |
-
-SWAR (`<<W:56>>`, mask `16#80808080808080`, so the word stays a small integer, then the
-existing per-byte metacharacter guard) never beat folding the ASCII bound into that
-guard: the guard already touches every byte, and the word test is extra work on top. As a
-standalone validator for the live path the BIF also beat it everywhere (20 B 25.7 vs
-36.0 ns, dense multibyte 2 KB 753 vs 7317), so the per-codepoint `/utf8` loop is out
-entirely. Paired `bench-ab`, folded vs SWAR gate: all SSR labels within +-2% except
-`render_view_small` (+9.7%, under the floor at ~190 ns), and SWAR does +17% red/op on
-`render_each_100` (7-byte steps recurse more often). Folded vs BIF-first: BIF-first is
-+12% to +27% wall on `render_view_page`/`_small`/`_many_dyn_50`/`render_each_100`, red/op
-+11% to +24% -- a C call on every value, which the fold pays only for a non-ASCII or
-escaped one.
-
-Checking the whole response once instead of each value, on the unchecked render: one C pass over the
-finished page or frame, no per-value work, and no template line. `unicode:characters_to_binary/1` on
-the page iodata copies it into a fresh binary: paired against the folded check it cost
-`render_view_small` +151%, `render_view_page` +118%, `render_each_100` +123%,
-`render_view_many_dyn_50` +26%, `http_get_e2e` +18%. Cheaper shapes, measured against each fixture's
-own render: a BIF per binary leaf of the iolist +46% / +42% / +90% / +16% (small, page, each_100,
-many_dyn_50), `iolist_to_binary` then the BIF +77% / +35% / +58% / +9%. That is why the response
-pass, like the per-value check, runs only on a listener serving a reload route. On the WebSocket the
-boundary check is free (`json:encode` already validates); only the name was missing.
-
-**A map comprehension over `lists:enumerate/1` for a position map.** Measured
-against the per-key puts it was meant to replace and against a hand-written pair list
-fed to `maps:from_list/1`: 1.4x the pair list's time at 5 keys, 1.7x at 20, 1.2x at
-100 and 1000, and ~1.8x its reductions throughout. The pair list won at every size.
-The reductions column is not the arbiter between these shapes: a map put is a BIF and
-counts as almost nothing, so trading puts for a list walk raises red/op while it cuts
-time. With the comprehension `stream_reorder_100` read +2.9% red/op; with the pair
-list +0.6%, against a build that is 45% faster than the puts at 100 keys.
-
-**Stepping a map's own iterator instead of `maps:values/1`.** Tried inside the
-re-render estimate. `maps:values/1` is one pass in C and won at 10 entries, tied at
-1000; the comprehension plus `lists:sum/1` it replaced was the slowest of the three
-(~30% worse at 100). Summing a `maps:values/1` walk directly is the shape that won.
-
-**A specialized walk for the fingerprint payload maps in the ops encoder.** The payload
-maps a navigate's `OP_REPLACE` and a stream insert carry still go through
-`json:encode_value(V, fun op_encoder/2)` in `arizona_socket:encode_op_value/1`. Giving
-them their own walk was byte-identical and cheaper on the encode alone: about -5% wall
-and -15% reductions on an about-page navigate (2668 -> 2263), -4% / -7% on a datatable
-navigate, under 1% on a 14 KB burst of 100 inserts. But the encode is about 7 us of a
-31-55 us navigate `handle_in`, so end to end it is about 1%. It does not pay because
-generic dispatch costs about 2 ns per value, while escaping and flattening a tiny binary
-costs 25-32 ns, mostly inside OTP's `json` and iolist flattening. The earlier ops-encoder
-win removed work repeated per op (a scoped target rebuilt and escaped for every op of one
-drain); a payload map has no such repetition to remove. Not built.
+- **Rendered values are not checked for UTF-8.** A check per value costs nothing on ASCII, but 22%
+  to 49% of a render on a page of Portuguese or Chinese text, and one pass over the finished page
+  copies it. So a value is checked only where a JSON encoder reads it anyway, and on a listener
+  serving a reload route (see "Output is UTF-8" in docs/architecture.md).
+- **The op builders in `arizona_diff` recurse on the body** rather than build a reversed list: most
+  diffs emit few ops, where that is faster and allocates less.
+- **`arizona_stream:compute_item_changed/2` merges the two items with `maps:merge/2`**, and the
+  re-render estimate walks `maps:values/1`. Both are one pass in C, which beats stepping a map's
+  iterator from Erlang at the size of a stream item.
+- **`arizona_stream:sort/2` looks the items up in its comparator.** That is the fastest shape for
+  streams of up to about a hundred items.
+- **A position map is built from a pair list with `maps:from_list/1`**, the fastest shape
+  measured from 5 to 1000 keys.
 
 ## The client
 
@@ -594,12 +423,6 @@ happening in the gaps between those caches, all of it per op rather than per bat
 Measured with jsdom, so treat the absolute numbers as inflated -- jsdom's
 `querySelectorAll` is JS, a browser's is native -- but the shapes are structural. The
 hook guard took a 500-item slot re-render from 3.2 ms of scanning to ~1 us.
-
-**Measured and NOT taken:** `Date.now()` per resolved template in `touchFp` costs 23 ns
-(11.7 us for a message carrying 500 templates). One reading per message would remove
-it, but `resolveHtml` is called directly by tests as well as by the worker, so any
-refresh entry point can be bypassed -- and a stale clock silently skews the fingerprint
-cache's MRU eviction. Not worth that for 23 ns.
 
 ### Benchmarking the client -- `make bench-client`
 

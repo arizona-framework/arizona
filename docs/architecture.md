@@ -157,7 +157,7 @@ refuses one that does not decode (a list wrapping non-UTF-8 bytes raises
 `{non_utf8_render, Byte, Offset}`, any other non-chardata `bad_template_value`). A
 binary is emitted as the bytes it holds, unchecked, because checking every value on the
 render path was measured at +22% to +49% on non-ASCII SSR (see docs/performance.md,
-"What did not work").
+"Why some code is the way it is").
 
 Two characters the HTML parser rewrites before the page exists are escaped too, so the
 page holds what a live update writes through the DOM: a CR (alone or before a LF, which
