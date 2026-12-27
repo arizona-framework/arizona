@@ -11,6 +11,7 @@
 
 -define(RELOAD_URL, ~"/arizona/reload").
 
+-export([names_the_byte_when_the_scan_is_paused/1]).
 -export([all/0]).
 -export([groups/0]).
 -export([warns_latin1_literal_outside_template_statics/1]).
@@ -47,6 +48,7 @@ all() ->
 groups() ->
     [
         {contract, [parallel], [
+            names_the_byte_when_the_scan_is_paused,
             warns_latin1_literal_outside_template_statics,
             warns_latin1_literal_in_unfolded_list,
             warns_latin1_literal_once,
@@ -83,6 +85,30 @@ groups() ->
     ].
 
 -define(VIEW, arizona_non_utf8_view).
+
+%% `unicode:characters_to_binary/1` hands back what follows the bad byte as a list when the
+%% scheduler pauses it there, which spending most of the process's time slice first brings
+%% about: at some point of the sweep the slice ends within the scan.
+names_the_byte_when_the_scan_is_paused(Config) when is_list(Config) ->
+    Bin = <<(binary:copy(~"a", 63))/binary, 193, 32>>,
+    Spend = fun(Reductions) -> erlang:yield() andalso erlang:bump_reductions(Reductions) end,
+    Sweep = lists:seq(3900, 4000),
+    ?assert(
+        lists:any(
+            fun(Spent) ->
+                true = Spend(Spent),
+                is_list(element(3, unicode:characters_to_binary(Bin)))
+            end,
+            Sweep
+        )
+    ),
+    [
+        ?assertError({non_utf8_render, 193, 63}, begin
+            true = Spend(Spent),
+            arizona_utf8:refuse(Bin, unexpected_end, [])
+        end)
+     || Spent <- Sweep
+    ].
 
 %% --------------------------------------------------------------------
 %% Compile time

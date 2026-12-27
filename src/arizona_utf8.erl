@@ -209,7 +209,10 @@ preview(_ST) ->
 first_invalid(Bin) ->
     case unicode:characters_to_binary(Bin) of
         Valid when is_binary(Valid) -> none;
-        {_Status, Prefix, <<Byte, _/binary>>} -> {Byte, byte_size(Prefix)}
+        {_Status, Prefix, Rest} ->
+            %% A list of binaries when the scheduler paused the BIF within the scan.
+            <<Byte, _/binary>> = iolist_to_binary(Rest),
+            {Byte, byte_size(Prefix)}
     end.
 
 %% What `json:encode/1` raises for a string that is not UTF-8.
