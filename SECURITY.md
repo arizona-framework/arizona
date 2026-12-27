@@ -14,7 +14,9 @@ you to ensure that your findings get the appropriate handling.
 ## Reporting Security Issues
 
 If you believe you have found a security vulnerability in this repository,
-please report it to <contact@arizona-framework.org>.
+please report it privately with
+[GitHub's form](https://github.com/arizona-framework/arizona/security/advisories/new).
+If you can't use it, write to <contact@arizona-framework.org>.
 
 Please do not report security vulnerabilities through public channels, like
 GitHub issues, discussions, or pull requests.
