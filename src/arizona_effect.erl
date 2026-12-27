@@ -167,17 +167,14 @@ with `&`, `"`, and `<` escaped to their HTML entity equivalents.
 -spec encode(Cmds) -> binary() when
     Cmds :: cmd() | cmds().
 encode(Cmds) ->
-    %% The escaping happens per string, inside the encode, rather than over the
-    %% finished JSON: a string is the only place `&`, `"` or `<` can occur, and a
-    %% string's own delimiters are its `"`s. Escaping the whole document instead
-    %% met a `"` in nearly every word -- command JSON is mostly delimiters -- and
-    %% sliced and flattened it a second time; per string, a clean one scans fast and
-    %% splices. Same bytes as escaping `encode_json/1`'s output, which a test holds.
-    Json = json_value(Cmds),
+    %% One walk writes the escaped JSON, lowers the nested commands and meets a flash:
+    %% this runs per command per render. Same bytes as escaping `encode_json/1`'s
+    %% output, which a test holds. A failure is raised by the plain walk instead,
+    %% which names it (`json_value/1` for a bad command, `arizona_utf8:refuse/3`).
     try
-        iolist_to_binary(json:encode(Json, fun attr_encode/2))
+        iolist_to_binary(attr_cmds(Cmds))
     catch
-        error:Reason:Stacktrace -> arizona_utf8:refuse(Json, Reason, Stacktrace)
+        error:Reason:Stacktrace -> arizona_utf8:refuse(json_value(Cmds), Reason, Stacktrace)
     end.
 
 -doc """
@@ -212,10 +209,10 @@ other item fails with `function_clause`.
 """.
 -spec json_value(Cmds) -> list() when
     Cmds :: cmd() | cmds().
-json_value({?MODULE, _} = Cmd) ->
-    to_wire(no_flash(bare(Cmd)));
+json_value({?MODULE, Cmd}) ->
+    lowered(Cmd);
 json_value(Cmds) when is_list(Cmds) ->
-    [to_wire(no_flash(C)) || C <- bare(Cmds)].
+    [lowered(C) || C <- bare(Cmds)].
 
 -doc """
 A bare command (`[OpCode | Args]`) as its client receives it: every `t:nested/0`
@@ -331,17 +328,31 @@ flatten([{?MODULE, Cmd} | Rest], Acc) ->
 flatten([Nested | Rest], Acc) when is_list(Nested) ->
     flatten(Rest, flatten(Nested, Acc)).
 
-%% The command as given, once refuse_flash/1 passed it -- see the moduledoc.
-no_flash(Cmd) ->
-    ok = refuse_flash(Cmd),
-    Cmd.
+%% A command with its flash refused and its nested commands lowered. The usual one
+%% nests nothing and is its own wire form, so it is only looked through.
+lowered([_Op | Args] = Cmd) ->
+    case nests_nothing(Args) of
+        true ->
+            ok = refuse_own_flash(Cmd),
+            Cmd;
+        false ->
+            ok = refuse_flash(Cmd),
+            to_wire(Cmd)
+    end.
+
+%% An improper list is not vouched for, so the full walk raises on it.
+nests_nothing([]) -> true;
+nests_nothing([A | Rest]) -> nests_nothing_in(A) andalso nests_nothing(Rest);
+nests_nothing(_ImproperTail) -> false.
+
+nests_nothing_in({?MODULE, _When, _Cmds}) -> false;
+nests_nothing_in(List) when is_list(List) -> nests_nothing(List);
+nests_nothing_in(Map) when is_map(Map) -> nests_nothing(maps:values(Map));
+nests_nothing_in(_Arg) -> true.
 
 %% Refuse a navigate/patch `flash` opt in a command or in a command it nests.
-refuse_flash([Op, _Path, #{flash := _}]) when Op =:= ?EFFECT_NAVIGATE; Op =:= ?EFFECT_PATCH ->
-    erlang:error({flash_outside_live_effect, op_name(Op)}, none, [
-        {error_info, #{module => ?MODULE}}
-    ]);
 refuse_flash(Cmd) ->
+    ok = refuse_own_flash(Cmd),
     {_Cmd, ok} = mapfold_nested(
         fun(_When, Inner, ok) ->
             ok = lists:foreach(fun(C) -> ok = refuse_flash(C) end, Inner),
@@ -350,6 +361,13 @@ refuse_flash(Cmd) ->
         ok,
         Cmd
     ),
+    ok.
+
+refuse_own_flash([Op, _Path, #{flash := _}]) when Op =:= ?EFFECT_NAVIGATE; Op =:= ?EFFECT_PATCH ->
+    erlang:error({flash_outside_live_effect, op_name(Op)}, none, [
+        {error_info, #{module => ?MODULE}}
+    ]);
+refuse_own_flash(_Cmd) ->
     ok.
 
 op_name(?EFFECT_NAVIGATE) -> navigate;
@@ -374,9 +392,9 @@ flash_message(Op) ->
 %% the 7 bytes is `&`, `"`, or `<` -- the only chars we need to escape.
 %% On match, advances 7 bytes via a Skip/Len counter without copying
 %% anything; the iolist Acc only grows when an escape is actually
-%% emitted. For typical payloads (~30-50 bytes, mostly safe) this
-%% beats the per-byte recursion by ~20%%. Inspired by erlang/otp#10938
-%% which lands an equivalent SWAR scan in OTP 29's `json` module.
+%% emitted. For a mostly safe string this beats the per-byte recursion by
+%% ~20%%. Inspired by erlang/otp#10938 which lands an equivalent SWAR scan
+%% in OTP 29's `json` module.
 %%
 %% 56 bits is the largest value that fits in a BEAM small (59-bit on
 %% 64-bit), so all band/bxor/+/- guard ops compile to bare native
@@ -405,34 +423,77 @@ flash_message(Op) ->
         ?swar_no_zero_byte((W) bxor ?SWAR_LT7)
 ).
 
-%% `json:encode/2`'s encoder for `encode/1`: a string comes out attribute-escaped,
-%% delimiters included, and so does a map key, which `json` would otherwise quote
-%% itself for an integer or float key. Everything else is the default encoding,
-%% which hands nested values and the string of an atom back to this function.
-attr_encode(Bin, _Encode) when is_binary(Bin) ->
-    attr_string(Bin);
-attr_encode(Map, Encode) when is_map(Map) ->
-    %% `json:encode_map/2`'s walk, so the members come out in the same order.
-    attr_object([[$,, attr_key(Key, Encode), $: | Encode(Value, Encode)] || Key := Value <- Map]);
-attr_encode(Value, Encode) ->
-    json:encode_value(Value, Encode).
+%% The writer behind `encode/1`: a command, or a command list, as attribute-escaped
+%% JSON. A string is the only place `&`, `"` or `<` can occur, and a string's own
+%% delimiters are its `"`s, so escaping each string escapes the document.
+attr_cmds({?MODULE, Cmd}) -> attr_cmd(Cmd);
+attr_cmds(Cmds) -> attr_cmd_list(bare(Cmds)).
 
-attr_key(Key, Encode) when is_binary(Key) -> Encode(Key, Encode);
-attr_key(Key, Encode) when is_atom(Key) -> Encode(atom_to_binary(Key, utf8), Encode);
-attr_key(Key, _Encode) when is_integer(Key) -> [~"&quot;", integer_to_binary(Key), ~"&quot;"];
-attr_key(Key, _Encode) when is_float(Key) -> [~"&quot;", float_to_binary(Key, [short]), ~"&quot;"].
+attr_cmd_list([]) -> ~"[]";
+attr_cmd_list([Cmd | Rest]) -> [$[, attr_cmd(Cmd), [[$, | attr_cmd(C)] || C <- Rest], $]].
+
+attr_cmd([Op | Args] = Cmd) ->
+    ok = refuse_own_flash(Cmd),
+    [$[, attr_op(Op), [[$, | attr_value(A)] || A <- Args], $]].
+
+%% `t:cmd/0` admits any term for the op code, which is written as `json` would: nothing
+%% in it is lowered.
+attr_op(Op) when is_integer(Op) -> integer_to_binary(Op);
+attr_op(Op) -> escape_attr(iolist_to_binary(json:encode(Op))).
+
+attr_value(Bin) when is_binary(Bin) -> attr_string(Bin);
+attr_value(Int) when is_integer(Int) -> integer_to_binary(Int);
+attr_value({?MODULE, _When, [Op | _] = Cmd}) when is_integer(Op) -> attr_cmd(Cmd);
+attr_value({?MODULE, _When, Cmds}) ->
+    attr_cmd_list(Cmds);
+attr_value([]) ->
+    ~"[]";
+attr_value([V | Rest]) ->
+    [$[, attr_value(V), [[$, | attr_value(R)] || R <- Rest], $]];
+attr_value(Map) when is_map(Map) ->
+    %% `json:encode_map/2`'s walk, so the members come out in the same order.
+    attr_object([[$,, attr_key(Key), $: | attr_value(Value)] || Key := Value <- Map]);
+attr_value(Other) ->
+    %% A float, an atom, or a term no JSON holds.
+    json:encode_value(Other, fun(Bin, _Encode) -> attr_string(Bin) end).
+
+attr_key(Key) when is_binary(Key) -> attr_string(Key);
+attr_key(Key) when is_atom(Key) -> attr_string(atom_to_binary(Key));
+attr_key(Key) when is_integer(Key) -> [~"&quot;", integer_to_binary(Key), ~"&quot;"];
+attr_key(Key) when is_float(Key) -> [~"&quot;", float_to_binary(Key, [short]), ~"&quot;"].
 
 attr_object([]) -> ~"{}";
 attr_object([[_Comma | Member] | Rest]) -> [${, Member, Rest, $}].
 
-%% `json` hands an unescaped string back whole between its quotes, so a string
-%% with nothing to JSON-escape -- holding no `"` either -- only needs its `&` and
-%% `<` escaped, which for the usual one is none.
+%% The usual string is short, printable ASCII with nothing to escape, which one scan
+%% tells; a long one with an escape near its end would be scanned twice over. Of the
+%% others, `json` hands one with nothing to JSON-escape -- holding no `"`
+%% either -- back whole between its quotes, so only its `&` and `<` are left.
 attr_string(Bin) ->
-    case json:encode_binary(Bin) of
-        [$", Bin, $"] -> [~"&quot;", escape_attr(Bin), ~"&quot;"];
-        Json -> escape_attr(iolist_to_binary(Json))
+    case byte_size(Bin) =< 64 andalso is_clean(Bin) of
+        true ->
+            [~"&quot;", Bin, ~"&quot;"];
+        false ->
+            case json:encode_binary(Bin) of
+                [$", Bin, $"] -> [~"&quot;", escape_attr(Bin), ~"&quot;"];
+                Json -> escape_attr(iolist_to_binary(Json))
+            end
     end.
+
+-define(IS_CLEAN(C),
+    (C >= $\s andalso C < 127 andalso
+        C =/= $" andalso C =/= $\\ andalso C =/= $& andalso C =/= $<)
+).
+
+is_clean(<<A, B, C, D, Rest/binary>>) when
+    ?IS_CLEAN(A), ?IS_CLEAN(B), ?IS_CLEAN(C), ?IS_CLEAN(D)
+->
+    is_clean(Rest);
+is_clean(<<A, Rest/binary>>) when ?IS_CLEAN(A) -> is_clean(Rest);
+is_clean(<<>>) ->
+    true;
+is_clean(_Bin) ->
+    false.
 
 escape_attr(Bin) ->
     escape_attr(Bin, [], Bin, 0, 0).

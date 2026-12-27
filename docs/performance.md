@@ -221,6 +221,7 @@ them is the same: **work computed eagerly whose result the common path never rea
 | Skip the document on a first connect too (observe commands in `arizona_eval`) | connect render red/op -22% to -69% against main's `render/2` (`arizona_datatable` 1919 -> 595, `arizona_opaque_nested` -49%, `arizona_bench_nested_each` -35%, `arizona_bench_many_dyn` -33%, `arizona_page` -28%); costs +2% on a reconnect and up to +5% on a full-dep diff, both under the floor |
 | Fold an all-literal list (attribute value or content) into statics at compile time | a 20-item list with three literal-list attributes per item: 61 dynamics -> 1, live render 18.5 -> 0.21 us (2719 -> 60 red), diff 1.9 -> 0.14 us; no `bench-ab` workload uses the shape (six render/diff labels: red/op +0.00%, wall within noise) |
 | Escape each string of a command attribute as it is encoded | `render_commands_100` -32% wall (207 -> 141 us), red/op -6%; per command -26% to -51% (a `push_event` with a 2-key payload 904 -> 526 ns), byte-identical |
+| Write a command attribute in one walk | `render_commands_100` -35% wall (187 -> 122 us), red/op -51%; per command: `push_event` with a 2-key payload -47% (657 -> 350 ns), a `transition` around one -56%, `on_key` -45%, `navigate` unchanged; `json_value/1` of a command that nests nothing -84% (199 -> 32 ns), of one that nests +10%; byte-identical |
 | Size the leading segment of one-shot scoped binaries; scan an `az` for a colon instead of `binary:replace/4` | a scoped `az` 74 -> 18 ns, and a 3-byte heap binary where each snapshot held a 256-byte appendable one; the colon check 132-268 -> 12-14 ns; red/op 0 on every label (BIF and binary construction count no reductions), wall under the floor |
 | Build stream snapshot and position maps in one pass | the map builds alone 2-5x at 20-1000 keys; a 1000-item live stream mount -3% (9.0 -> 8.75 ms, two paired runs), under the floor; `stream_reorder_100` and `stream_reset_with_overlap_100` within noise |
 
@@ -376,6 +377,15 @@ bytes to escaping `encode_json/1`'s output over 2000 random commands. No workloa
 rendered a command built at runtime (one that reads nothing folds into the statics at
 compile time), so `render_commands_100` was added for it: two command attributes per
 row, 100 rows.
+
+That still walked each command three times: once to refuse a flash, rebuilding it on the
+way, once to lower its nested commands into another copy, and once in `json`. `encode/1`
+now writes from the command itself in one walk, and tells the usual string, up to 64
+bytes of printable ASCII with nothing to escape, in one scan. A longer one skips that
+scan: with an escape near its end it would be read twice, up to 1.7x slower at 1000
+bytes. Only a failure takes the old walks, so the errors and where they are raised are
+the same. `json_value/1`, which a live update and the `?json` target use, returns a
+command that nests nothing as it is.
 
 ## What did not work
 
