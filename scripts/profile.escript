@@ -124,12 +124,10 @@ prof_diff_simple_event(Label, Opts) ->
     Req = arizona_req_test_adapter:new(),
     {reply, _Connect, Socket} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
     Json = iolist_to_binary(json:encode([~"counter", ~"inc", #{}])),
-    sanity_handle_in(Json, Socket),
+    _First = arizona_bench_lib:handle_in(Json, Socket),
     Op = fun() ->
-        case arizona_socket:handle_in(Json, Socket) of
-            {ok, _} -> ok;
-            {reply, _, _} -> ok
-        end
+        _Next = arizona_bench_lib:handle_in(Json, Socket),
+        ok
     end,
     profile_loop_server(Label, Op, Opts, [self(), element(2, Socket)]).
 
@@ -154,12 +152,10 @@ prof_stream_reorder_100(Label, Opts) ->
     Json = iolist_to_binary(
         json:encode([~"page", ~"sort", #{~"col" => ~"id"}])
     ),
-    sanity_handle_in(Json, Socket),
+    _First = arizona_bench_lib:handle_in(Json, Socket),
     Op = fun() ->
-        case arizona_socket:handle_in(Json, Socket) of
-            {ok, _} -> ok;
-            {reply, _, _} -> ok
-        end
+        _Next = arizona_bench_lib:handle_in(Json, Socket),
+        ok
     end,
     %% The live pid must be seeded -- it predates the trace (see
     %% prof_diff_simple_event).
@@ -182,15 +178,13 @@ prof_stream_reset_overlap_100(Label, Opts) ->
         arizona_bench_each_track, #{items => Items}, Req, #{}
     ),
     Counter = counters:new(1, []),
-    sanity_handle_in(reset_event_json(0), Socket),
+    _First = arizona_bench_lib:handle_in(reset_event_json(0), Socket),
     Op = fun() ->
         N = counters:get(Counter, 1),
         ok = counters:add(Counter, 1, 1),
         Json = reset_event_json(N),
-        case arizona_socket:handle_in(Json, Socket) of
-            {ok, _} -> ok;
-            {reply, _, _} -> ok
-        end
+        _Next = arizona_bench_lib:handle_in(Json, Socket),
+        ok
     end,
     %% The live pid must be seeded -- it predates the trace (see
     %% prof_diff_simple_event).
@@ -226,7 +220,7 @@ prof_mixed_todo_session(Label, Opts) ->
             Json = iolist_to_binary(
                 json:encode([~"page", ~"add_todo", #{}])
             ),
-            socket_handle_in(Json, S)
+            arizona_bench_lib:handle_in(Json, S)
         end,
         Socket,
         lists:seq(1, 10)
@@ -244,18 +238,12 @@ prof_mixed_todo_session(Label, Opts) ->
         N = counters:get(Counter, 1),
         ok = counters:add(Counter, 1, 1),
         Json = element((N rem 4) + 1, Events),
-        socket_handle_in(Json, Socket1),
+        arizona_bench_lib:handle_in(Json, Socket1),
         ok
     end,
     %% The live pid must be seeded -- it predates the trace (see
     %% prof_diff_simple_event).
     profile_loop_server(Label, Op, Opts, [self(), element(2, Socket1)]).
-
-socket_handle_in(Json, Socket) ->
-    case arizona_socket:handle_in(Json, Socket) of
-        {ok, S} -> S;
-        {reply, _, S} -> S
-    end.
 
 prof_render_view_page_dyn_js(Label, Opts) ->
     %% Renders `arizona_page` with a pre-populated 100-item todos stream
@@ -514,7 +502,7 @@ prof_stream_with_child_100(Label, Opts) ->
     ),
     sanity_mount_and_render(Pid),
     Op = fun() ->
-        {ok, _, _} = arizona_live:mount_and_render(Pid),
+        {ok, _, _, _} = arizona_live:mount_and_render(Pid),
         ok
     end,
     try
@@ -638,7 +626,7 @@ sanity_stream_insert(KeyFun, Items) ->
 
 sanity_mount_and_render(Pid) ->
     case arizona_live:mount_and_render(Pid) of
-        {ok, ViewId, PageContent} when
+        {ok, ViewId, PageContent, _Observed} when
             is_binary(ViewId), (is_binary(PageContent) orelse is_map(PageContent))
         ->
             ok;
@@ -653,17 +641,6 @@ sanity_render(Module, Sample) ->
             ok;
         false ->
             io:format("error: render_view_to_iolist ~p returned empty~n", [Module]),
-            halt(1)
-    end.
-
-sanity_handle_in(Json, Socket) ->
-    case arizona_socket:handle_in(Json, Socket) of
-        {ok, _} ->
-            ok;
-        {reply, _, _} ->
-            ok;
-        Other ->
-            io:format("error: handle_in returned unexpected ~p~n", [Other]),
             halt(1)
     end.
 
