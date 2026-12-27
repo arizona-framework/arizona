@@ -31,6 +31,7 @@ Constants:
     run_workload_custom/3,
     run_concurrent_workload/4,
     run_view_render_workload/3,
+    handle_in/2,
     run_socket_event_workload/4,
     stats/1,
     %% Reporting
@@ -216,13 +217,27 @@ run_view_render_workload(Module, Opts, Runs) ->
     run_workload(Fun, Runs).
 
 -doc """
+Hands `Json` to the socket and returns the socket it answers with, whether the
+answer is no frame, one or several (pushes queued ahead of the reply). A close
+crashes the workload.
+""".
+-spec handle_in(Json, Socket) -> Socket when
+    Json :: binary(),
+    Socket :: arizona_socket:socket().
+handle_in(Json, Socket) ->
+    case arizona_socket:handle_in(Json, Socket) of
+        {ok, Socket1} -> Socket1;
+        {reply, _Frame, Socket1} -> Socket1;
+        {reply_many, _Frames, Socket1} -> Socket1
+    end.
+
+-doc """
 Run a workload that mounts a view (via `arizona_socket:init/4`),
 then times one `arizona_socket:handle_in/2` per op with the given
 event term (JSON-encoded once outside the timed region). Reuses the
 same Socket across iterations -- valid for events whose handlers
-don't mutate the Socket record. The sanity check accepts either
-`{ok, _}` (no-change events) or `{reply, _, _}` (events emitting
-ops); the inner loop accepts either to keep the harness generic.
+don't mutate the Socket record. One call goes ahead of the timed ones, so a
+workload that fails does so before anything is measured.
 """.
 -spec run_socket_event_workload(Module, Bindings, Event, Runs) -> Stats when
     Module :: module(),
@@ -234,20 +249,10 @@ run_socket_event_workload(Module, Bindings, Event, Runs) ->
     Req = arizona_req_test_adapter:new(),
     {reply, _, Socket} = arizona_socket:init(Module, Bindings, Req, #{}),
     Json = iolist_to_binary(json:encode(Event)),
-    case arizona_socket:handle_in(Json, Socket) of
-        {ok, _} ->
-            ok;
-        {reply, _, _} ->
-            ok;
-        Other ->
-            io:format("error: handle_in returned unexpected ~p~n", [Other]),
-            halt(1)
-    end,
+    _First = handle_in(Json, Socket),
     Fun = fun() ->
-        case arizona_socket:handle_in(Json, Socket) of
-            {ok, _} -> ok;
-            {reply, _, _} -> ok
-        end
+        _Next = handle_in(Json, Socket),
+        ok
     end,
     run_workload(Fun, Runs).
 

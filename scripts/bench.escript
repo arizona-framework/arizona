@@ -234,23 +234,13 @@ bench_stream_update_field_100(Runs) ->
     ),
     Counter = counters:new(1, []),
     SanityJson = update_event_json(0),
-    case arizona_socket:handle_in(SanityJson, Socket) of
-        {ok, _} ->
-            ok;
-        {reply, _, _} ->
-            ok;
-        Other ->
-            io:format("error: handle_in returned unexpected ~p~n", [Other]),
-            halt(1)
-    end,
+    _First = arizona_bench_lib:handle_in(SanityJson, Socket),
     Fun = fun() ->
         N = counters:get(Counter, 1),
         ok = counters:add(Counter, 1, 1),
         Json = update_event_json(N),
-        case arizona_socket:handle_in(Json, Socket) of
-            {ok, _} -> ok;
-            {reply, _, _} -> ok
-        end
+        _Next = arizona_bench_lib:handle_in(Json, Socket),
+        ok
     end,
     arizona_bench_lib:run_workload(Fun, Runs).
 
@@ -282,20 +272,10 @@ bench_stream_update_unchanged_100(Runs) ->
     Json = iolist_to_binary(
         json:encode([~"bench_each", ~"update_unchanged", #{~"id" => 1}])
     ),
-    case arizona_socket:handle_in(Json, Socket) of
-        {ok, _} ->
-            ok;
-        {reply, _, _} ->
-            ok;
-        Other ->
-            io:format("error: handle_in returned unexpected ~p~n", [Other]),
-            halt(1)
-    end,
+    _First = arizona_bench_lib:handle_in(Json, Socket),
     Fun = fun() ->
-        case arizona_socket:handle_in(Json, Socket) of
-            {ok, _} -> ok;
-            {reply, _, _} -> ok
-        end
+        _Next = arizona_bench_lib:handle_in(Json, Socket),
+        ok
     end,
     arizona_bench_lib:run_workload(Fun, Runs).
 
@@ -320,23 +300,13 @@ bench_stream_reset_with_overlap_100(Runs) ->
     ),
     Counter = counters:new(1, []),
     SanityJson = reset_event_json(0),
-    case arizona_socket:handle_in(SanityJson, Socket) of
-        {ok, _} ->
-            ok;
-        {reply, _, _} ->
-            ok;
-        Other ->
-            io:format("error: handle_in returned unexpected ~p~n", [Other]),
-            halt(1)
-    end,
+    _First = arizona_bench_lib:handle_in(SanityJson, Socket),
     Fun = fun() ->
         N = counters:get(Counter, 1),
         ok = counters:add(Counter, 1, 1),
         Json = reset_event_json(N),
-        case arizona_socket:handle_in(Json, Socket) of
-            {ok, _} -> ok;
-            {reply, _, _} -> ok
-        end
+        _Next = arizona_bench_lib:handle_in(Json, Socket),
+        ok
     end,
     arizona_bench_lib:run_workload(Fun, Runs).
 
