@@ -101,6 +101,8 @@ Test infrastructure, by what each is for:
   `arizona_dev_mcp`'s `list_routes` tool can introspect the live routes).
 - `arizona_test_log_handler` -- a `logger` handler that forwards each event to a test pid, so
   a suite can assert a specific log was emitted.
+- `arizona_test:request/1` (in `src/`, for apps) -- a valid request from a few fields; prefer it
+  where a test needs a request and no adapter behaviour of its own.
 - `arizona_req_test_adapter` -- stub `arizona_req` adapter. `new/0` returns the canonical test
   request used for every `arizona_live:start_link` call in the suites, and its
   `resolve_route/3` reads a `routes` map off the raw value, so route wiring is testable
