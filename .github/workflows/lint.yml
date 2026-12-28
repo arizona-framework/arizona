@@ -53,7 +53,7 @@ jobs:
       - name: Install actionlint
         run: |
           # renovate datasource: github-tags, depName: rhysd/actionlint
-          version=v1.7.11
+          version=v1.7.12
           archive=actionlint_${version#v}_linux_amd64.tar.gz
           url=https://github.com/rhysd/actionlint/releases/download
           cd "${RUNNER_TEMP}"
