@@ -147,8 +147,9 @@ browser, so statics are sent once and never re-sent:
   `{"f": F, "s": [...statics...], "d": [...values...]}`.
 - Once the client has cached `f` (it reports them via `["cached_fps", [...]]` on
   connect), the server omits `s`: `{"f": F, "d": [...]}`.
-- `d` carries **raw** values: strings, numbers, and an effect command's JSON
-  array. The browser concatenates them; the native client `JSON.stringify`s each
+- `d` carries **raw** values: strings, numbers, booleans (a whole-value boolean prop), an
+  effect command's JSON array, and nested payloads. The browser concatenates them;
+  the native client `JSON.stringify`s each
   one as it interleaves.
 - Op codes (`OP_TEXT`, `OP_SET_ATTR`, `OP_INSERT`/`OP_MOVE`/`OP_REMOVE`/
   `OP_ITEM_PATCH`, `OP_REPLACE`, …) are identical; only the payload
@@ -167,6 +168,59 @@ browser, so statics are sent once and never re-sent:
   `arizona_static` and the dev tools) zips the same JSON a client builds from that
   frame: each scalar a JSON string (a whole-value boolean prop a JSON boolean, an
   effect command its array), each `?each` a nested array.
+
+### Frames
+
+A client connects to the WebSocket route with the page in the query string:
+`/ws?_az_reconnect=1&_az_path=%2Fjson%2Fcounter`, the page's own query parameters after
+them (the server reads a name's first value).
+`_az_reconnect=1` asks for the view's render in the first frame; without it that frame carries
+no ops, as a browser has the page already. Query names starting with `_az_` are the framework's.
+
+Every text frame from the server is a JSON object, but for the pong (`1`, the answer to the ping
+`0`). A frame carries any combination of these keys:
+
+| Key | Holds | In |
+| --- | ----- | -- |
+| `"o"` | the ops, an array, applied in order | any frame |
+| `"e"` | the effects, an array of commands, run after the ops | any frame |
+| `"r"` | the reply ref of the client frame it answers (step 7 below) | the answer to a frame sent with one |
+| `"i"` | the request's ID, a string, which every log line of the session names | the first frame of a socket |
+| `"a"` | attribute names the web client needs; no other client has a use for them | the first frame of a socket, and a later one that adds names |
+
+The first frame of `/json/counter`, its render cut short:
+
+```json
+{"o":[[8,"json_counter",{"f":"1V78V0A","s":["..."],"d":["json_counter","0"]}]],"a":[],"i":"c6497b4dbe951f5a"}
+```
+
+The op codes are in `include/arizona_wire.hrl`. `Target` is `"ViewId:az"`, and the keys of
+stream items are strings:
+
+| Op | Does |
+| -- | ---- |
+| `[0, Target, Content]` | `OP_TEXT`: sets a `#slot`'s content |
+| `[1, Target, Name, Value]` | `OP_SET_ATTR`: sets a prop |
+| `[2, Target, Name]` | `OP_REM_ATTR`: drops a prop |
+| `[4, Target]` | `OP_REMOVE_NODE`: drops the node from its parent |
+| `[5, Target, Key, Pos, Item]` | `OP_INSERT`: inserts an item at `Pos`, `-1` for the end |
+| `[6, Target, Key]` | `OP_REMOVE`: removes an item |
+| `[7, Target, Key, Ops]` | `OP_ITEM_PATCH`: ops inside one item, whose target is a bare `az`; an entry `[ChildViewId, Ops]` holds those of a child view |
+| `[8, ViewId, Payload]` | `OP_REPLACE`: replaces the whole view |
+| `[9, Target, Key, AfterKey]` | `OP_MOVE`: moves an item behind another, `null` for the front |
+
+**Ignore a key you do not know**, and use the rest of the frame: a new Arizona version may add
+one. A client that rejects such a frame loses the ops in it.
+
+Keep `"i"` to report it with a problem: it leads to the session's log lines. A close with
+`4500` (a crash) or `4501` (the view did not mount) carries the same ID as its reason, also when
+no frame came before it. `1001` (the server is stopping, or the client fell too far behind) and
+`1000` (a deliberate end) have an empty reason.
+
+A page the route refuses fails the upgrade with the HTTP status its middleware gave, and a path
+that is no live route with `404`. A client that adds `_az_refusal=1` is told a refusal as a close
+with `4502` instead, the ID as its reason; see "A refused reconnect" in
+[architecture.md](architecture.md) for the few that stay HTTP.
 
 ## Native client contract
 
@@ -196,7 +250,10 @@ All three are near-copies of the browser worker (`assets/js/arizona-worker.js` +
 4. **Apply the op codes** against a per-view `az` → node registry (the browser
    uses the DOM): an op's `"ViewId:az"` target resolves within that view, so
    sibling instances of the same stateful child — which share a fingerprint's `az`
-   values — don't collide. `OP_TEXT` sets a `#slot`'s content,
+   values — don't collide. Split a target at its **last** `:`, since a view id may
+   hold one and an `az` never does. `OP_REPLACE` names a view id alone, that of the
+   view it replaces: always take the new view's id from the `id` of the payload's
+   root, since after a navigate the two differ. `OP_TEXT` sets a `#slot`'s content,
    `OP_SET_ATTR`/`OP_REM_ATTR` set/drop a prop, `OP_REMOVE_NODE` drops a node from
    its parent (a dynamic that returned the `remove` sentinel; one-way — re-adding
    needs a parent re-render), and the stream ops manage a container's keyed
@@ -256,13 +313,22 @@ All three are near-copies of the browser worker (`assets/js/arizona-worker.js` +
    command per entry, is dispatched after the ops. The portable commands are
    handled — `push_event`, and `navigate` (which sends
    `["navigate", {path, qs}]` on the same socket, with a reply ref appended when
-   the client waits on it -- see step 7; the server's `handle_navigate` re-mounts
-   the target view and replies with `OP_REPLACE`). Web-only effects
+   the client waits on it -- see step 7; the server mounts
+   the target view and replies with `OP_REPLACE`). A navigate may be answered with a
+   `navigate` effect in place of ops. With `"full": true` in its options the server
+   cannot serve that URL on this socket (no live route, other layouts, a page that
+   failed): drop the socket and connect to the URL afresh, never send it back as a
+   navigate, which would loop. Without it, it is a redirect: navigate to its URL.
+   Web-only effects
    (`set_title`, `dispatch_event`, …) are skipped on native.
 6. **Reconnect with backoff.** On a dropped socket — any close other than a
    normal `1000`, or an abrupt failure — reopen with exponential backoff
-   (`[1, 2, 5, 10]`s steps, capped at 10s, ±20% jitter), resetting the attempt
-   counter once a frame arrives. Because the native URL carries `_az_reconnect=1`,
+   (`[1, 2, 5, 10]`s steps, capped at 10s, ±20% jitter). Reset the attempt
+   counter at a close, and only after a working session: the view mounted (an
+   `OP_REPLACE` arrived), the code is not `4501`, and a `4500` came at least 10 s
+   after the last mount. Reset on any frame, a view that crashes right after each
+   mount would be dialed every second forever. Because the native URL carries
+   `_az_reconnect=1`,
    each reopen re-mounts and replies with a fresh `OP_REPLACE` (native has no
    form state to preserve — that path is browser-only), so a server restart
    self-heals. An intentional `close()` (code `1000`) does not reconnect. To catch
@@ -272,7 +338,7 @@ All three are near-copies of the browser worker (`assets/js/arizona-worker.js` +
 7. **Tag a frame you wait on with a reply ref.** A frame that changes nothing gets
    no reply: an event whose handler returns the same bindings and no effects, an
    event for a view a diff just removed, a patch whose params change nothing.
-   Frames carry no id, so a client that holds a press until it is answered cannot
+   Frames carry no id of their own, so a client that holds a press until it is answered cannot
    tell that silence from a lost frame, and the next frame to arrive may be an
    unrelated server push. To wait for one, append an integer ref from 0 to
    2^53-1 (the largest integer a JavaScript number holds exactly):
@@ -283,9 +349,10 @@ All three are near-copies of the browser worker (`assets/js/arizona-worker.js` +
    queue of pending refs settles front to back; a frame without `"r"` (a push, the
    reply to an untagged frame) settles none. Send a ref only where something
    waits: untagged frames behave exactly as before and cost nothing extra. A frame
-   the server cannot read (a non-map payload, a ref that is not such an integer) is dropped, ref
-   and all, so a ref that never comes back means the frame was lost or refused,
-   and a close fails every ref still pending. The ref answers "the server is done
+   the server cannot read (a non-map payload, say) is dropped, but its ref is still
+   answered, alone; only a ref that is not such an integer gets no answer. So a ref
+   that never comes back means the frame was lost, and a close fails every ref still
+   pending. The ref answers "the server is done
    with this frame", not "something changed".
 
 The `json` e2e exercises each example over the real socket: a counter
@@ -330,8 +397,10 @@ refuses an event does the same (see "Event hooks" in
 
 - **One target per view tree.** A `?json` view's `?stateful`/`?stateless`/
   `?each` children must also be `?json` (and vice-versa for `?html`). Mixing
-  targets in one tree mismatches the statics format. This is a documented rule,
-  not a checked one.
+  targets in one tree is an error, at compile time where the template shows it, else
+  at render.
+- **No `?raw`.** It opts out of HTML escaping, which `?json` does not do, and no native
+  client reads the value an update of one ships.
 - **No server-side widget validation** (let-it-crash / the client's concern).
 - **Props are string-encoded** (a boolean, which is JSON `true`/`false`, and an
   event prop's command, which is an array, excepted); the client coerces. Typed props, opt-in

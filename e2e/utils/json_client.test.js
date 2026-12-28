@@ -587,6 +587,28 @@ describe('JSON client op application', () => {
         }
     });
 
+    // A new server may add a key to a frame (docs/json.md, "Frames"), and the web
+    // client's `a` is always among a connect frame's: the ops beside them apply.
+    it('uses a frame that holds keys it does not know', () => {
+        const ws = installWebSocketStub();
+        try {
+            const client = newClient();
+            client.connect();
+            ws.latest().simulateOpen();
+            ws.latest().simulateMessage(
+                JSON.stringify({
+                    from_a_later_version: { x: [1] },
+                    o: [[OP_REPLACE, 'json_x', { f: 'R', s: ROOT_STATICS, d: ['json_x', ''] }]],
+                    a: ['az-click'],
+                    i: 'c6497b4dbe951f5a',
+                }),
+            );
+            expect(client.tree().id).toBe('json_x');
+        } finally {
+            ws.restore();
+        }
+    });
+
     // Each "e" entry is exactly one command: a frame carrying two must send two
     // frames, once each and in order, and a malformed entry between them costs
     // only itself.
