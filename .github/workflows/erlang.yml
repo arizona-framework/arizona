@@ -205,6 +205,10 @@ jobs:
       - name: Generate docs
         run: make doc-erl
 
+      - name: Check the Hex package
+        # yamllint disable-line rule:line-length
+        uses: arizona-framework/.github/.github/actions/check-package@cd7de4e63d5b08ad69406cc33471db7cb3029432 # main
+
   test:
     name: Test
 
