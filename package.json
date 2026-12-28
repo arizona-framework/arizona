@@ -51,7 +51,7 @@
     "format:js": "biome format --write",
     "check:md": "markdownlint-cli2 \"**/*.md\" \"#node_modules\" \"#test-results\" \"#_build\" \"#_checkouts\" \"#doc\" \"#.claude\" \"#CLAUDE.md\" \"#AGENTS.md\"",
     "fix:md": "markdownlint-cli2 --fix \"**/*.md\" \"#node_modules\" \"#_build\" \"#_checkouts\" \"#doc\" \"#.claude\" \"#CLAUDE.md\" \"#AGENTS.md\"",
-    "check:yaml": "uvx yamllint .",
+    "check:yaml": "uvx yamllint@1.38.0 .",
     "check:actions": "actionlint",
     "test:e2e": "npx playwright test",
     "test:unit": "vitest run"
@@ -67,6 +67,7 @@
     "rollup-plugin-license": "3.8.0",
     "rollup-plugin-visualizer": "7.3.0",
     "terser": "5.51.4",
+    "typescript": "7.1.2",
     "vite": "8.4.6",
     "vite-plugin-compression2": "2.5.4",
     "vitest": "5.1.2"
