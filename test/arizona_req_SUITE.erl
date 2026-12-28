@@ -9,6 +9,7 @@
 -export([new_stores_method_path_and_qs/1]).
 -export([new_accepts_prepopulated_fields/1]).
 -export([new_refuses_a_bad_request_id/1]).
+-export([new_names_the_missing_keys/1]).
 -export([client_scheme_from_a_scheme_and_headers/1]).
 -export([delete_resp_header_ignores_case/1]).
 -export([method_and_path_are_eager/1]).
@@ -59,6 +60,7 @@ groups() ->
             new_stores_method_path_and_qs,
             new_accepts_prepopulated_fields,
             new_refuses_a_bad_request_id,
+            new_names_the_missing_keys,
             client_scheme_from_a_scheme_and_headers,
             delete_resp_header_ignores_case,
             method_and_path_are_eager,
@@ -127,6 +129,27 @@ new_stores_method_path_and_qs(Config) when is_list(Config) ->
 %% The ID must be a token safe unescaped in a log line, a header or a page, so an
 %% adapter's ID outside 1..64 bytes of [A-Za-z0-9_-] fails at once, in its own
 %% tests.
+new_names_the_missing_keys(Config) when is_list(Config) ->
+    All = #{method => ~"GET", path => ~"/", qs => ~"", request_id => ~"test"},
+    New = fun(Opts) -> arizona_req:new(arizona_req_test_adapter, #{}, Opts) end,
+    ?assertEqual(~"test", arizona_req:request_id(New(All))),
+    [
+        ?assertError({missing_request_keys, [Key]}, New(maps:remove(Key, All)))
+     || Key <- maps:keys(All)
+    ],
+    Reason =
+        try New(maps:without([qs, request_id], All)) of
+            Req -> ct:fail({built, Req})
+        catch
+            error:Error -> Error
+        end,
+    ?assertEqual({missing_request_keys, [qs, request_id]}, Reason),
+    #{general := Message} = arizona_req:format_error(Reason, []),
+    ?assertMatch(
+        <<"the request was built without `qs` and `request_id`. ", _/binary>>,
+        iolist_to_binary(Message)
+    ).
+
 new_refuses_a_bad_request_id(Config) when is_list(Config) ->
     New = fun(Id) ->
         arizona_req:new(arizona_req_test_adapter, #{}, #{

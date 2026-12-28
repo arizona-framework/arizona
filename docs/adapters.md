@@ -65,7 +65,8 @@ A frame over it closes the connection (`1009`), its event lost, and the client r
   make its request's log lines read as another's; the 500 a page crash answers shows it, so the
   user can quote it.
 - **1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`**, a token safe unescaped in a log line, a
-  header or a page; `new/3` raises `{bad_request_id, Value}` on anything else. 16
+  header or a page; `new/3` raises `{bad_request_id, Value}` on anything else, and
+  `{missing_request_keys, Keys}` when it, `method`, `path` or `qs` is left out. 16
   lowercase hex characters from `crypto:strong_rand_bytes(8)` is a good choice (roadrunner's own,
   and what the cowboy adapter mints): 64 random bits is plenty to correlate with a timestamp, and
   hex reads aloud unambiguously.
