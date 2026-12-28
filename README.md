@@ -74,8 +74,8 @@ Add Arizona and a server adapter to your `rebar.config` dependencies:
 
 ```erlang
 {deps, [
-    {arizona, "0.5.0"},
-    {arizona_roadrunner, "0.4.0"}
+    arizona,
+    arizona_roadrunner
 ]}.
 ```
 
@@ -84,7 +84,7 @@ Arizona ships no HTTP server. The listener comes from a server adapter package:
 HTTP/1.1, HTTP/2, HTTP/3) or [`arizona_cowboy`](https://github.com/arizona-framework/arizona_cowboy)
 (Cowboy). An app that only renders offline (`arizona_static`) needs neither.
 
-To track unreleased changes, swap the version for a git ref:
+To track unreleased changes, name a git ref:
 
 ```erlang
 {arizona, {git, "https://github.com/arizona-framework/arizona.git", {branch, "main"}}}
