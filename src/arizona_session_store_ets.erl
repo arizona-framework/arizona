@@ -12,6 +12,9 @@ Single-node and in-memory: the table is local and owned by this process, so a re
 of the owner drops every session. For multi-node or restart-survival, provide an
 `arizona_session_store` backed by a shared/persistent store (Redis, Mnesia). Config:
 `session_store_sweep_ms` (default 60000).
+
+The table has no size bound: each session stays for `session_max_age` (7 days by default)
+from its last write, one written for an anonymous visitor included.
 """.
 -behaviour(arizona_session_store).
 -behaviour(gen_server).

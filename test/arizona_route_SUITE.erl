@@ -17,6 +17,7 @@
 -export([transforms_refuse_a_bad_cors_policy/1]).
 -export([live_and_controller_name_what_they_run/1]).
 -export([build_opts_derive_from_the_listener/1]).
+-export([build_opts_warns_of_development_features/1]).
 -export([live_names_the_declared_ending/1]).
 -export([malformed_on_event_is_refused/1]).
 -export([on_event_is_refused_on_a_route_that_is_not_live/1]).
@@ -37,6 +38,7 @@ all() ->
         transforms_refuse_a_bad_cors_policy,
         live_and_controller_name_what_they_run,
         build_opts_derive_from_the_listener,
+        build_opts_warns_of_development_features,
         live_names_the_declared_ending,
         malformed_on_event_is_refused,
         on_event_is_refused_on_a_route_that_is_not_live
@@ -159,6 +161,18 @@ transforms_refuse_a_bad_cors_policy(Config) when is_list(Config) ->
         ]
     ],
     ?assertError({invalid_cors_opt, origins, undefined}, arizona_route:transforms(Route(#{}), #{})),
+    %% Any origin with credentials would let every site act as the user.
+    Any = #{origins => any, credentials => true},
+    ?assertError(
+        {invalid_cors_opt, credentials, true}, arizona_route:transforms(Route(Any), #{})
+    ),
+    ?assertNotEqual(nomatch, binary:match(format_raise(Route(Any)), ~"List the origins to trust")),
+    ?assertMatch(
+        [_ | _], arizona_route:transforms(Route(Any#{credentials => false}), #{})
+    ),
+    ?assertMatch(
+        [_ | _], arizona_route:transforms(Route(Any#{origins => fun(_) -> true end}), #{})
+    ),
     %% Only a literal sys.config term can be no map at all.
     ?assertError({invalid_cors_opt, config, nope}, arizona_route:transforms(Route(nope), #{})),
     ?assertNotEqual(nomatch, binary:match(format_raise(Route(nope)), ~"policy is nope, not a map")),
@@ -296,6 +310,50 @@ build_opts_derive_from_the_listener(Config) when is_list(Config) ->
         #{error_template := {my_err, render}, reload_url := ~"/r2"},
         arizona_route:live(Live, Opts)
     ).
+
+%% One warning per listener names every development feature it has on; a listener
+%% with none, an app's own `error_template` included, logs nothing.
+build_opts_warns_of_development_features(Config) when is_list(Config) ->
+    Live = {live, ~"/", page, #{}},
+    [Warning] = warnings(fun() ->
+        arizona_route:build_opts(
+            [Live, arizona_dev_mcp:route(~"/dev-mcp"), {reload, ~"/dev-reload", #{}}],
+            #{error_template => {arizona_error_template, render}}
+        )
+    end),
+    [
+        ?assertNotEqual(nomatch, string:find(Warning, Part), Part)
+     || Part <- [~"/dev-mcp", ~"/dev-reload", ~"arizona_error_template", ~"not for production"]
+    ],
+    ?assertEqual(
+        [],
+        warnings(fun() ->
+            arizona_route:build_opts(
+                [Live, {mcp, ~"/mcp", my_mcp, #{}}], #{error_template => {my_err, render}}
+            )
+        end)
+    ).
+
+%% The texts of the warnings `Fun` logs from this process.
+warnings(Fun) ->
+    ok = logger:add_handler(?MODULE, arizona_test_log_handler, #{
+        level => warning, config => #{pid => self()}
+    }),
+    try
+        _ = Fun(),
+        received_warnings(self())
+    after
+        ok = logger:remove_handler(?MODULE)
+    end.
+
+received_warnings(Self) ->
+    receive
+        {arizona_test_log_handler, #{
+            level := warning, msg := {Format, Args}, meta := #{pid := Self}
+        }} ->
+            [unicode:characters_to_binary(io_lib:format(Format, Args)) | received_warnings(Self)]
+    after 0 -> []
+    end.
 
 live_and_controller_name_what_they_run(Config) when is_list(Config) ->
     ?assertEqual(

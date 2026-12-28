@@ -11,9 +11,11 @@ A server whose router does express them (roadrunner) keeps its own.
 `compile/3` turns a route list into an ordered table, refusing what the contract
 refuses: a route kind the adapter lacks (`c:arizona_server:capabilities/0`), a
 `*name` followed by more segments, and a route the earlier ones fully shadow.
-`match/3`: declaration order, first match wins; `:name` captures one segment and
-`*name` the rest, percent-decoded to octets (a malformed escape keeps the
-segment as written); empty segments ignored; a path whose matching
+`match/3`: declaration order, first match wins. A path is split at each `/` and its
+segments percent-decoded, a route's literals alike, so every spelling of a path
+(`/%61dmin`, `/admin`) meets the same route; empty and `.` segments are ignored.
+`:name` captures one segment and `*name` the rest, as the octets their escapes encode
+(a segment with a malformed escape is kept as written); a path whose matching
 routes all refuse the method answers `method_not_allowed` with the union of
 their methods.
 """.
@@ -91,8 +93,8 @@ compile(Routes, BuildOpts, Adapter) ->
 
 -doc """
 Matches a request. `{ok, Entry, Bindings}` for the first route matching both
-path and method (bindings percent-decoded), `{method_not_allowed, Allow}` when
-routes match the path but none allows the method, `not_found` otherwise.
+path and method, `{method_not_allowed, Allow}` when routes match the path but none
+allows the method, `not_found` otherwise.
 """.
 -spec match(Method, Path, Table) ->
     {ok, entry(), #{binary() => binary() | [binary()]}}
@@ -200,7 +202,7 @@ is_cors({cors, _Config}) -> true;
 is_cors(_Transform) -> false.
 
 pattern(Path) ->
-    Pattern = [segment(S) || S <- segments(Path)],
+    Pattern = [segment(S) || S <- raw_segments(Path), decode_segment(S) =/= ~"."],
     case lists:dropwhile(fun(S) -> element(1, S) =/= wildcard end, Pattern) of
         [] -> Pattern;
         [_Wildcard] -> Pattern;
@@ -214,9 +216,18 @@ invalid_path(Path) ->
 
 segment(<<":", Name/binary>>) -> {param, Name};
 segment(<<"*", Name/binary>>) -> {wildcard, Name};
-segment(Literal) -> {literal, Literal}.
+segment(Literal) -> {literal, decode_segment(Literal)}.
 
+%% A request path's segments, decoded. A `..` is kept, for the handler to refuse, and a
+%% decoded `/` stays inside its segment. Most paths hold no `%` and no `.`.
 segments(Path) ->
+    Raw = raw_segments(Path),
+    case binary:match(Path, [~"%", ~"."]) of
+        nomatch -> Raw;
+        _Found -> [S || R <- Raw, S <- [decode_segment(R)], S =/= ~"."]
+    end.
+
+raw_segments(Path) ->
     binary:split(Path, ~"/", [global, trim_all]).
 
 match(_Method, _Segments, [], none) ->
@@ -229,7 +240,7 @@ match(Method, Segments, [#{pattern := Pattern, methods := Methods} = Entry | Res
             match(Method, Segments, Rest, Allow);
         {ok, Bindings} ->
             case allows(Method, Methods) of
-                true -> {ok, Entry, decode(Bindings)};
+                true -> {ok, Entry, Bindings};
                 false -> match(Method, Segments, Rest, add_allow(Methods, Allow))
             end
     end.
@@ -251,18 +262,12 @@ match_pattern([{param, Name} | Pattern], [S | Segments], Bindings) ->
 match_pattern(_Pattern, _Segments, _Bindings) ->
     nomatch.
 
-%% Captures are decoded once, on the winning route, to the octets their escapes
-%% encode, UTF-8 or not, with `+` kept (no form encoding); a malformed escape
-%% keeps the segment raw rather than failing a match on client-controlled input.
+%% To the octets the escapes encode, UTF-8 or not, with `+` kept (no form encoding); a
+%% malformed escape keeps the segment raw rather than failing a match on
+%% client-controlled input.
 %% `uri_string:percent_decode/1` is no fit: it refuses a result that is not
 %% UTF-8 by design, and on a binary it throws that error instead of returning
 %% it (erlang/otp#11654, fixed by erlang/otp#11657), so `%FF` crashed the request.
-decode(Bindings) ->
-    #{Name => decode_value(Value) || Name := Value <- Bindings}.
-
-decode_value(Segments) when is_list(Segments) -> [decode_segment(S) || S <- Segments];
-decode_value(Segment) -> decode_segment(Segment).
-
 decode_segment(Segment) ->
     case binary:match(Segment, ~"%") of
         nomatch -> Segment;

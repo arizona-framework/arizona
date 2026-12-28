@@ -14,7 +14,7 @@ import {
     replayEvents,
     withAllControls,
 } from './arizona-commands.js';
-import { allDocs, closeAllPip } from './arizona-docs.js';
+import { allDocs, closeAllPip, findViewRoot } from './arizona-docs.js';
 import {
     bindDocumentEvents,
     noteAzAttrs,
@@ -25,7 +25,7 @@ import {
 } from './arizona-events.js';
 import { destroyAllHooks, mountHooks, notifyUpdated } from './arizona-hooks.js';
 import { setHost } from './arizona-host.js';
-import { applyOps, OP, opsMatchTransition, resolveEl } from './arizona-ops.js';
+import { applyOps, OP, opsMatchTransition } from './arizona-ops.js';
 import { _pendingScroll, applyScroll, setPendingScroll } from './arizona-scroll.js';
 import {
     afterTransitions,
@@ -2723,7 +2723,7 @@ export function connect(endpoint, params = {}) {
                             msg[3] &&
                             msg[1]?.some(
                                 (/** @type {Array<*>} */ op) =>
-                                    op[0] === OP.REPLACE && resolveEl(op[1]) === null,
+                                    op[0] === OP.REPLACE && findViewRoot(op[1]) === null,
                             )
                         ) {
                             leavePage(location.href, true, true);

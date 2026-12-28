@@ -14,23 +14,31 @@ name: Publish to npm
         required: true
         type: string
 
-# Required for OIDC token generation
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish to npm
+  # Installs and runs the build's dependencies, so it cannot mint an OIDC token.
+  build:
+    name: Build npm package
+
+    # A manual run could otherwise start from any branch.
+    if: github.ref == 'refs/heads/main'
+
     runs-on: ubuntu-26.04
+
+    outputs:
+      should-publish: ${{ steps.check-version.outputs.should-publish }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -38,7 +46,6 @@ jobs:
           node-version-file: .tool-versions
           cache: "npm"
           cache-dependency-path: "package-lock.json"
-          registry-url: "https://registry.npmjs.org"
 
       # The job always publishes whatever package.json declares, so the manual
       # input is a confirmation of that version, not a selector. Comparing them
@@ -73,12 +80,65 @@ jobs:
         if: steps.check-version.outputs.should-publish == 'true'
         run: npm run build
 
-      - name: Verify package contents
+      - name: Pack package
         if: steps.check-version.outputs.should-publish == 'true'
-        run: npm pack --dry-run
+        run: |
+          mkdir "${RUNNER_TEMP}/package"
+          npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/package"
+
+      - name: Upload package
+        if: steps.check-version.outputs.should-publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+          retention-days: 1
+
+  # Can mint an OIDC token, so it installs nothing. npm exchanges that token for
+  # one that may publish this package only (the package's trusted publisher on
+  # npmjs.com is this workflow file), so no npm token is stored.
+  publish:
+    name: Publish to npm
+
+    needs: [build]
+
+    if: needs.build.outputs.should-publish == 'true'
+
+    runs-on: ubuntu-26.04
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+
+      - name: Download package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/built
+
+      # The bundles are committed, so packing the commit gives the same bytes the
+      # build must have produced. A tarball the build's dependencies tampered with
+      # (code, version, install scripts, publishConfig) does not match.
+      - name: Verify the package is the committed one
+        run: |
+          mkdir "${RUNNER_TEMP}/committed"
+          npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/committed"
+          diff --recursive "${RUNNER_TEMP}/committed" "${RUNNER_TEMP}/built"
 
       - name: Publish to npm
-        if: steps.check-version.outputs.should-publish == 'true'
-        run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm publish "${RUNNER_TEMP}"/committed/*.tgz \
+            --ignore-scripts --provenance --access public

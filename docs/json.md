@@ -179,7 +179,8 @@ client).
 All three are near-copies of the browser worker (`assets/js/arizona-worker.js` + `arizona-core.js`):
 
 1. **Cache statics by fingerprint** in platform storage (browser uses
-   IndexedDB); send `["cached_fps", [...]]` on connect. Bound it: a fingerprint
+   IndexedDB); send `["cached_fps", [...]]` on connect, once per connection (a
+   repeat is ignored). Bound it: a fingerprint
    hashes a template's statics, so every edit mints a key and orphans the old
    one. The browser client keeps the 1000 most recently used and announces no
    more (`FP_CACHE_MAX` in `assets/js/arizona-core.js`); evicting only ever

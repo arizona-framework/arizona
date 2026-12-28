@@ -637,7 +637,10 @@ page_rendering_its_own_body(Config) when is_list(Config) ->
 layout_dropping_or_repeating_the_page(Config) when is_list(Config) ->
     Script = embed(~"[\"az-click\"]"),
     Twice = generate_in(Config, "twice", arizona_doc_tail_page, [{arizona_doc_tail_layout, twice}]),
-    ?assert(ends_with(Twice, <<"</button>", Script/binary, "</body></html>">>)),
+    %% The page itself on a failure: which names it holds depends on what ran before.
+    ?assertEqual({true, Twice}, {
+        ends_with(Twice, <<"</button>", Script/binary, "</body></html>">>), Twice
+    }),
     ?assertEqual(1, embed_count(Twice)),
     ?assertEqual(Twice, unicode:characters_to_binary(Twice)),
     Ignore = generate_in(Config, "ignore", arizona_doc_tail_page, [

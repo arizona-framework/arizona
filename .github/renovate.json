@@ -18,6 +18,12 @@
       "allowedVersions": "<25"
     },
     {
+      "description": "Give a hijacked third-party release time to be found and pulled before a PR runs it. This organisation's own packages are exempt; security updates never wait (Renovate's vulnerabilityAlerts default).",
+      "matchDatasources": ["npm", "hex"],
+      "matchPackageNames": ["!@arizona-framework/*", "!arizona_*", "!roadrunner"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
       "matchFileNames": ["rebar.config"],
       "groupName": "rebar.config deps"
     },

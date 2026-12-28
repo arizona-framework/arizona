@@ -27,13 +27,26 @@
 -export([format_reason_arizona_loc/1]).
 -export([format_text_names_reason_and_frames/1]).
 -export([format_text_compile_error/1]).
+-export([loggable_shapes_what_arizona_raised/1]).
+-export([loggable_keeps_the_apps_reason/1]).
+-export([loggable_keeps_a_setting/1]).
+-export([loggable_survives_any_reason/1]).
+
+%% Improper lists are what these feed the redaction.
+-dialyzer(
+    {no_improper_lists, [
+        loggable_survives_any_reason/1, loggable_keeps_an_exit_the_socket_reads/1
+    ]}
+).
+-export([loggable_keeps_an_exit_the_socket_reads/1]).
+-export([clip_shortens_a_long_string/1]).
 
 %% Probe callbacks -- the failing "user callbacks" the retag tests crash on.
 -export([probe_handle/1]).
 -export([probe_inner_undef/1]).
 
 all() ->
-    [{group, tests}, {group, raise_or_propagate}, {group, format}].
+    [{group, tests}, {group, raise_or_propagate}, {group, format}, {group, loggable}].
 
 groups() ->
     [
@@ -52,6 +65,14 @@ groups() ->
             raise_or_propagate_retags_at_the_callback,
             raise_or_propagate_propagates_other_arity_of_same_name,
             raise_or_propagate_propagates_inner_failure
+        ]},
+        {loggable, [parallel], [
+            loggable_shapes_what_arizona_raised,
+            loggable_keeps_the_apps_reason,
+            loggable_keeps_a_setting,
+            loggable_survives_any_reason,
+            loggable_keeps_an_exit_the_socket_reads,
+            clip_shortens_a_long_string
         ]},
         {format, [parallel], [
             format_title_compile_error,
@@ -271,3 +292,113 @@ probe_inner_undef(Arg) ->
 %% would (correctly) warn about at compile time.
 self_mod() ->
     ?MODULE.
+
+%% --------------------------------------------------------------------
+%% loggable
+%% --------------------------------------------------------------------
+
+loggable_shapes_what_arizona_raised(Config) when is_list(Config) ->
+    B = #{id => ~"v", pw => ~"SECRET"},
+    Core = [{arizona_live, handle_root_event, [B], [{line, 1}]}],
+    Shaped = #{id => ~"v", pw => '...'},
+    [
+        ?assertEqual(
+            {Want, [{arizona_live, handle_root_event, 1, [{line, 1}]}]},
+            arizona_error:loggable(Reason, Core)
+        )
+     || {Reason, Want} <:- [
+            {{badmatch, B}, {badmatch, Shaped}},
+            {{badmatch, {B, #{}}}, {badmatch, {Shaped, #{}}}},
+            {{case_clause, ~"SECRET"}, {case_clause, '...'}},
+            {{bad_template_value, [~"SECRET"]}, {bad_template_value, '...'}},
+            {{arizona_loc, {m, 1}, {badmatch, B}}, {arizona_loc, {m, 1}, {badmatch, Shaped}}},
+            {{unhandled_event, m, ~"e", B}, {unhandled_event, m, ~"e", Shaped}},
+            {{unhandled_info, m, {told, ~"SECRET"}, B}, {unhandled_info, m, {told, '...'}, Shaped}},
+            {{unhandled_update, m, B, B}, {unhandled_update, m, Shaped, Shaped}},
+            {{unhandled_unmount, m, B}, {unhandled_unmount, m, Shaped}},
+            {{unknown_view, ~"v", {told, ~"SECRET"}}, {unknown_view, ~"v", {told, '...'}}},
+            {{unhandled_drain, m, 5, B}, {unhandled_drain, m, 5, Shaped}},
+            {{unhandled_info, m, {pin, 1234}, B}, {unhandled_info, m, {pin, '...'}, Shaped}},
+            {{missing_callback, m, render, 1}, {missing_callback, m, render, 1}},
+            {{non_utf8_render, 255, 3}, {non_utf8_render, 255, 3}}
+        ]
+    ],
+    %% A call into OTP is its caller's; the missing key is still named.
+    ?assertMatch(
+        {{badmap, '...'}, _},
+        arizona_error:loggable({badmap, ~"SECRET"}, [{maps, get, 2, []} | Core])
+    ),
+    ?assertMatch(
+        {missing_binding, [{arizona_template, get, [name, Shaped], _}]},
+        arizona_error:loggable(missing_binding, [
+            {arizona_template, get, [name, B], [{error_info, #{module => arizona_template}}]}
+        ])
+    ).
+
+loggable_keeps_the_apps_reason(Config) when is_list(Config) ->
+    %% Core's modules are told by the application's list, read once it is loaded.
+    _ = application:load(arizona),
+    App = [{my_view, render, [~"SECRET"], [{line, 1}]}],
+    ?assertEqual(
+        {{badmatch, {error, enoent}}, [{my_view, render, 1, [{line, 1}]}]},
+        arizona_error:loggable({badmatch, {error, enoent}}, App)
+    ),
+    loggable_keeps_the_apps_reason_over_core(my_view),
+    loggable_keeps_the_apps_reason_over_core(arizona_named_app_view),
+    %% A module under `code:root_dir()` that is no library core calls, as the whole app is
+    %% in a release that ships its own ERTS.
+    loggable_keeps_the_apps_reason_over_core(xref).
+
+%% The app's frame is over core's, as in any callback, and over a library's; its module
+%% may be named like core's.
+loggable_keeps_the_apps_reason_over_core(App) ->
+    Reason = {my_error, ~"order", 42},
+    Stack = [{App, handle_event, 3, []}, {arizona_live, handle_root_event, 4, []}],
+    ?assertEqual({Reason, Stack}, arizona_error:loggable(Reason, Stack)),
+    ?assertMatch({Reason, _}, arizona_error:loggable(Reason, [{maps, get, 2, []} | Stack])).
+
+loggable_keeps_a_setting(Config) when is_list(Config) ->
+    Core = [{arizona_config, resolve, 1, []}],
+    [
+        ?assertEqual({Reason, Core}, arizona_error:loggable(Reason, Core))
+     || Reason <- [
+            {env_not_set, "VAR"}, {session_too_large, 5000, 4096}, {secret_key_previous_invalid, 2}
+        ]
+    ],
+    ?assertEqual(
+        {{env_invalid_value, "VAR", '...', integer}, Core},
+        arizona_error:loggable({env_invalid_value, "VAR", ~"SECRET", integer}, Core)
+    ).
+
+%% Whatever the app raises, redacting it raises nothing and shows no value.
+loggable_survives_any_reason(Config) when is_list(Config) ->
+    Core = {arizona_live, f, [~"SECRET" | x], [{error_info, #{module => arizona_live}}]},
+    [
+        ?assertEqual(
+            nomatch,
+            binary:match(
+                iolist_to_binary(io_lib:format("~tp", [arizona_error:loggable(Reason, Stack)])),
+                ~"SECRET"
+            )
+        )
+     || {Reason, Stack} <:- [
+            {{a, [{m, f, [~"SECRET"], []} | x]}, []},
+            {{badmatch, ~"SECRET"}, [Core]},
+            {{badmatch, ~"SECRET"}, [{arizona_live, f, 1, []}, not_a_frame]}
+        ]
+    ].
+
+loggable_keeps_an_exit_the_socket_reads(Config) when is_list(Config) ->
+    [
+        ?assertEqual({Reason, []}, arizona_error:loggable(Reason, []))
+     || Reason <- [normal, shutdown, {shutdown, drain}, {shutdown, {a, b, [x | y]}}, killed]
+    ],
+    Call = {timeout, {gen_server, call, [self(), {event, ~"SECRET"}, 5000]}},
+    ?assertEqual({{timeout, {gen_server, call, 3}}, []}, arizona_error:loggable(Call, [])),
+    ?assertMatch(
+        {{timeout, {my, call, _}}, []}, arizona_error:loggable({timeout, {my, call, [a | b]}}, [])
+    ).
+
+clip_shortens_a_long_string(Config) when is_list(Config) ->
+    ?assertEqual(~"short", arizona_error:clip(~"short")),
+    ?assertEqual(103, byte_size(arizona_error:clip(binary:copy(~"x", 1000)))).

@@ -181,7 +181,7 @@ function chooserPicks(sel, raw) {
     if (sel.multiple) {
         try {
             const picks = JSON.parse(raw);
-            if (Array.isArray(picks)) return picks.map((p) => pageText(String(p)));
+            if (Array.isArray(picks)) return picks.map(pageText);
         } catch {
             // Not the server's array: one value, as the server compares it.
         }
@@ -193,11 +193,13 @@ function chooserPicks(sel, raw) {
  * A value as the page holds it: a NUL, which no HTML can hold, as U+FFFD (the server
  * renders it so). Every other character, a CR included, is held as it is. A server
  * value written live, and a pick decoded from JSON, go through it so they hold what
- * the server's render of the same value does.
- * @param {string} text
+ * the server's render of the same value does. One that is no string (a view id a page
+ * script passes as a number, or null) is read as its text, as the DOM reads it.
+ * @param {*} value
  * @returns {string}
  */
-export function pageText(text) {
+export function pageText(value) {
+    const text = String(value);
     return text.includes('\0') ? text.replace(/\0/g, '\uFFFD') : text;
 }
 

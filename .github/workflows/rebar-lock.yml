@@ -40,29 +40,23 @@ jobs:
 
     needs: [branch]
 
-    if: endsWith(needs.branch.outputs.head_ref, 'rebar.config-deps')
+    # A fork's branch is not in this repository, so there is nothing to push to.
+    if: >-
+      endsWith(needs.branch.outputs.head_ref, 'rebar.config-deps') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+
+    outputs:
+      lock: ${{steps.upgrade.outputs.lock}}
 
     runs-on: ubuntu-26.04
 
     steps:
-      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        id: app-token
-        with:
-          app-id: ${{vars.ARIZONA_BOT_APP_ID}}
-          private-key: ${{secrets.ARIZONA_BOT_PRIVATE_KEY}}
-
-      # Commit as the app's own bot user, so the commit links to it and Renovate's
-      # gitIgnoredAuthors can recognise it.
-      - id: bot-user
-        run: echo "id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
-        env:
-          APP_SLUG: ${{steps.app-token.outputs.app-slug}}
-          GH_TOKEN: ${{steps.app-token.outputs.token}}
-
+      # `rebar3 upgrade` runs code it has just downloaded, so this job holds no
+      # token that can write. `push` commits the lock it produced.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{steps.app-token.outputs.token}}
-          ref: ${{needs.branch.outputs.head_ref}}
+          persist-credentials: false
+          ref: ${{github.event.pull_request.head.sha}}
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24
         id: setup-beam
@@ -90,17 +84,57 @@ jobs:
             -rebar3-${{steps.setup-beam.outputs.rebar3-version}}\
             -hash-${{hashFiles('rebar.lock')}}-${{hashFiles('rebar.config')}}"
 
-      - run: |
+      - id: upgrade
+        run: |
           rebar3 upgrade --all
-          if ! git diff --exit-code >/dev/null; then
-              # there's stuff to push
-              git config user.name "${APP_SLUG}[bot]"
-              git config user.email "${BOT_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
-              git add rebar.lock
-              git commit -m "[automation] update \`rebar.lock\` after Renovate"
-              git push
+          if ! git diff --exit-code -- rebar.lock >/dev/null; then
+              echo "lock=$(base64 -w0 rebar.lock)" >> "${GITHUB_OUTPUT}"
           fi
+
+  push:
+    name: Push rebar.lock
+
+    needs: [update]
+
+    if: needs.update.outputs.lock != ''
+
+    runs-on: ubuntu-26.04
+
+    # Holds the app's token, so it runs no dependency code. The lock comes as a job
+    # output, untrusted text that can only ever become the content of rebar.lock.
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app-token
+        with:
+          app-id: ${{vars.ARIZONA_BOT_APP_ID}}
+          private-key: ${{secrets.ARIZONA_BOT_PRIVATE_KEY}}
+          permission-contents: write
+
+      # Commit as the app's own bot user, so the commit links to it and Renovate's
+      # gitIgnoredAuthors can recognise it.
+      - id: bot-user
+        run: echo "id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
         env:
-          GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
+          APP_SLUG: ${{steps.app-token.outputs.app-slug}}
+          GH_TOKEN: ${{steps.app-token.outputs.token}}
+
+      # The commit that was built, not the branch: if the branch moved meanwhile,
+      # the push below is refused as a non-fast-forward and the newer run decides.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{steps.app-token.outputs.token}}
+          ref: ${{github.event.pull_request.head.sha}}
+
+      - run: |
+          rm -f rebar.lock
+          printf '%s' "${LOCK}" | base64 -d > rebar.lock
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${BOT_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git add -- rebar.lock
+          git commit -m "[automation] update \`rebar.lock\` after Renovate"
+          git push origin "HEAD:refs/heads/${HEAD_REF}"
+        env:
+          LOCK: ${{needs.update.outputs.lock}}
+          HEAD_REF: ${{github.head_ref}}
           APP_SLUG: ${{steps.app-token.outputs.app-slug}}
           BOT_ID: ${{steps.bot-user.outputs.id}}

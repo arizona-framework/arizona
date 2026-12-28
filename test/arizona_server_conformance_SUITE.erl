@@ -10,7 +10,8 @@ mounted on a Cowboy listener another framework owns) by default, one run each;
 an adapter repo runs
 it with its own driver via `ARIZONA_CONFORMANCE_DRIVER=<module>` -- and asserts
 ONLY what crosses the wire: raw HTTP/1.1 and WebSocket over `gen_tcp`
-(`arizona_wire_client`). No case may call into an adapter module or inspect its
+(`arizona_wire_client`), and HTTP/2 with prior knowledge over `gun` where the protocol
+is what a case is about. No case may call into an adapter module or inspect its
 internal state.
 """.
 
@@ -64,9 +65,12 @@ internal state.
 -export([asset_symlink_escape_is_not_served/1]).
 -export([asset_symlink_into_a_prefix_sibling_is_not_served/1]).
 -export([asset_cache_control_rides_a_200/1]).
+-export([asset_leaves_a_guarded_file_to_its_guard/1]).
+-export([asset_serves_an_escaped_name/1]).
 %% CSRF
 -export([cross_origin_post_is_403/1]).
 -export([same_origin_post_is_allowed/1]).
+-export([http2_origin_is_compared_with_the_authority/1]).
 -export([post_without_origin_is_allowed/1]).
 -export([null_origin_is_403/1]).
 -export([check_origin_false_accepts_cross_origin/1]).
@@ -105,6 +109,7 @@ internal state.
 -export([ws_upgrade_to_live_path_opens_with_names/1]).
 -export([ws_upgrade_to_unknown_path_is_404/1]).
 -export([ws_navigate_to_param_route_replaces/1]).
+-export([live_page_answers_an_escaped_path/1]).
 -export([ws_upgrade_to_non_utf8_param_route_opens/1]).
 -export([ws_navigate_to_non_utf8_param_route_replaces/1]).
 -export([ws_navigate_keeps_a_malformed_escape_raw/1]).
@@ -237,11 +242,14 @@ groups() ->
                 asset_traversal_is_not_served,
                 asset_symlink_escape_is_not_served,
                 asset_symlink_into_a_prefix_sibling_is_not_served,
-                asset_cache_control_rides_a_200
+                asset_cache_control_rides_a_200,
+                asset_leaves_a_guarded_file_to_its_guard,
+                asset_serves_an_escaped_name
             ]},
             {csrf, [], [
                 cross_origin_post_is_403,
                 same_origin_post_is_allowed,
+                http2_origin_is_compared_with_the_authority,
                 post_without_origin_is_allowed,
                 null_origin_is_403,
                 check_origin_false_accepts_cross_origin,
@@ -288,6 +296,7 @@ groups() ->
                 ws_upgrade_to_live_path_opens_with_names,
                 ws_upgrade_to_unknown_path_is_404,
                 ws_navigate_to_param_route_replaces,
+                live_page_answers_an_escaped_path,
                 ws_upgrade_to_non_utf8_param_route_opens,
                 ws_navigate_to_non_utf8_param_route_replaces,
                 ws_navigate_keeps_a_malformed_escape_raw,
@@ -348,6 +357,14 @@ init_per_suite(Config) ->
     AssetDir = filename:join(Priv, "assets"),
     ok = filelib:ensure_path(AssetDir),
     ok = file:write_file(filename:join(AssetDir, "app.txt"), ~"asset-bytes"),
+    %% Files guarded routes of their own answer for, inside the asset dir.
+    [
+        begin
+            ok = filelib:ensure_path(filename:join(AssetDir, Dir)),
+            ok = file:write_file(filename:join([AssetDir, Dir, "r.txt"]), ~"members-bytes")
+        end
+     || Dir <- ["members+", "my docs", "at@home"]
+    ],
     %% A name that is not UTF-8, which some file systems refuse (APFS: `eilseq`).
     NonUtf8Names = file:write_file(filename:join(AssetDir, <<"a.", 255, 254>>), ~"ext-bytes"),
     %% A file beside (not under) the asset dir: what a traversal would reach.
@@ -472,6 +489,9 @@ main_routes(AssetDir) ->
         {get, ~"/wc/*rest", arizona_state_echo_controller, Echo(~"WILDCARD")},
         {get, ~"/wcb/*rest", arizona_bindings_echo_controller, #{}},
         %% Assets
+        {get, ~"/files/members+/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
+        {get, ~"/files/my%20docs/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
+        {get, ~"/files/at%40home/:name", arizona_state_echo_controller, Echo(~"GUARDED")},
         {asset, ~"/files", {dir, AssetDir}, #{cache_control => ?CACHE_CONTROL}},
         %% CSRF
         {post, ~"/csrf", arizona_users_controller, #{action => create}},
@@ -1185,6 +1205,38 @@ asset_symlink_into_a_prefix_sibling_is_not_served(Config) ->
         req(Config, ~"GET", ~"/files/sib.txt", [])
     ).
 
+%% Every spelling of a guarded path is the guard's, whichever of the two is written with
+%% escapes; one whose escaped slash keeps it from the guard names no file.
+asset_leaves_a_guarded_file_to_its_guard(Config) ->
+    [
+        begin
+            {200, _, Body} = req(Config, ~"GET", Path, []),
+            ?assertNotEqual({Path, nomatch}, {Path, binary:match(Body, ~"GUARDED")})
+        end
+     || Path <- [
+            ~"/files/members+/r.txt",
+            ~"/files/%6dembers+/r.txt",
+            ~"/files/members%2B/r.txt",
+            ~"/files/./members+/r.txt",
+            ~"/files/%2e/members+/%72.txt",
+            ~"/files/my%20docs/r.txt",
+            ~"/files/m%79%20docs/r.txt",
+            ~"/files/at@home/r.txt"
+        ]
+    ],
+    [
+        ?assertMatch({Path, {404, _, _}}, {Path, req(Config, ~"GET", Path, [])})
+     || Path <- [
+            ~"/files/members+%2Fr.txt",
+            ~"/files/%2E%2Fmembers+/r.txt",
+            ~"/files/my%20docs%2Fr.txt",
+            ~"/files/x/../members+/r.txt"
+        ]
+    ].
+
+asset_serves_an_escaped_name(Config) ->
+    ?assertMatch({200, _, ~"asset-bytes"}, req(Config, ~"GET", ~"/files/%61pp%2Etxt", [])).
+
 asset_cache_control_rides_a_200(Config) ->
     {200, Headers, _} = req(Config, ~"GET", ~"/files/app.txt", []),
     ?assertEqual(?CACHE_CONTROL, header(~"cache-control", Headers)).
@@ -1201,6 +1253,30 @@ same_origin_post_is_allowed(Config) ->
         {200, _, ~"users#create"},
         req(Config, ~"POST", ~"/csrf", [{~"origin", same_origin(~"http", Config)}])
     ).
+
+%% An HTTP/2 request names its authority in a pseudo-header and usually has no `host`
+%% field, which the Origin check reads. The authority names a port only when it is not
+%% the scheme's default.
+http2_origin_is_compared_with_the_authority(Config) ->
+    {ok, _} = application:ensure_all_started(gun),
+    {ok, Conn} = gun:open("localhost", ?config(port, Config), #{protocols => [http2]}),
+    {ok, http2} = gun:await_up(Conn, 5000),
+    Post = fun(Headers) ->
+        Stream = gun:post(Conn, ~"/csrf", Headers, ~""),
+        {response, _IsFin, Status, _} = gun:await(Conn, Stream, 5000),
+        Status
+    end,
+    try
+        ?assertEqual(200, Post([{~"origin", same_origin(~"http", Config)}])),
+        ?assertEqual(403, Post([{~"origin", ?EVIL}])),
+        ?assertEqual(403, Post([{~"origin", ~"http://localhost"}])),
+        %% gun sends a `host` header as the request's `:authority`.
+        Default = {~"host", ~"app.example"},
+        ?assertEqual(200, Post([Default, {~"origin", ~"http://app.example"}])),
+        ?assertEqual(403, Post([Default, {~"origin", ?EVIL}]))
+    after
+        ok = gun:close(Conn)
+    end.
 
 post_without_origin_is_allowed(Config) ->
     ?assertMatch({200, _, ~"users#create"}, req(Config, ~"POST", ~"/csrf", [])).
@@ -1485,6 +1561,22 @@ ws_upgrade_to_unknown_path_is_404(Config) ->
     ?assertMatch({404, _}, upgrade_head(Config, ~"/no/such/route", [])),
     %% A real path that is not a live route is no target either.
     ?assertMatch({404, _}, upgrade_head(Config, ~"/echo", [])).
+
+%% Another spelling of a page's path is that page, on every way in.
+live_page_answers_an_escaped_path(Config) ->
+    {200, _, Body} = req(Config, ~"GET", ~"/%69tems/./escaped", []),
+    ?assertNotEqual(nomatch, binary:match(Body, ~"escaped")),
+    %% `_az_path` is query-decoded first: `%2569` is the escape `%69`.
+    ?assertMatch({101, _}, upgrade_head(Config, ~"/%2569tems/x", [])),
+    ?assertMatch({101, _}, upgrade_head(Config, ~"./items/x", [])),
+    %% How the socket writes a path that starts with two slashes; a native client
+    %% dials it as sent.
+    ?assertMatch({101, _}, upgrade_head(Config, ~"/.//items/x", [])),
+    Sock = live_socket(Config, ~"/"),
+    ok = navigate(Sock, ~"navigate", ~"/%69tems/navtest"),
+    {text, Resp} = arizona_wire_client:ws_recv(Sock),
+    ?assertMatch(#{~"o" := [[?OP_REPLACE, _, _]]}, json:decode(Resp)),
+    ok = arizona_wire_client:ws_close(Sock).
 
 ws_navigate_to_param_route_replaces(Config) ->
     Sock = live_socket(Config, ~"/"),

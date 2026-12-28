@@ -17,6 +17,10 @@ Utilities consumed across the framework:
   by the plain-text crash report (`format_text/3`) and any rich error page.
 - `error_text/1`, `crash_text/2` -- the plain-text 500 bodies: the request ID
   alone, and the crash report with it.
+- `loggable/2`, `shape/1`, `clip/1`, `shows_values/0` -- a crash as it may be logged:
+  the values of bindings, payloads and call arguments left out, unless the dev
+  reloader is on. `reraise_loggable/3` and `hide_values/0` keep them out of the reports
+  OTP writes for a process that crashes.
 """.
 
 -export([did_you_mean/2]).
@@ -28,6 +32,12 @@ Utilities consumed across the framework:
 -export([format_reason/3]).
 -export([format_fun_name/2]).
 -export([format_loc/1]).
+-export([loggable/2]).
+-export([reraise_loggable/3]).
+-export([hide_values/0]).
+-export([shows_values/0]).
+-export([shape/1]).
+-export([clip/1]).
 -ignore_xref([did_you_mean/2]).
 -ignore_xref([raise_or_propagate/6]).
 %% The plain-text crash report, public for an error template that wants it.
@@ -275,9 +285,221 @@ format_loc(Info) ->
         _ -> unicode:characters_to_binary([relative_path(File), ":", integer_to_list(Line)])
     end.
 
+-doc """
+A crash's reason and stacktrace as they may be logged.
+
+Bindings, event payloads and call arguments hold what users type and what the
+session carries, so a log line naming them would store passwords and tokens in
+plain text. When the crash is Arizona's -- a reason it raises, or a match or a call
+that fails in its code, as on a callback returning the wrong shape -- the reason keeps
+its names (the handler, the event, the binding keys, the view's `id`) and loses its
+values (`shape/1`). Every stack frame keeps its arity instead of its arguments.
+
+A reason raised in the app's own code, a failed match there (`{badmatch, Value}`)
+included, is the app's to word and is kept, as is a value it throws or exits with. The
+one exception is `{unsupported_type, Value}`, what `json:encode/1` raises for a value it
+cannot write: it is shaped wherever it was raised.
+
+With the dev reloader on (`arizona_reloader:enabled/0`) both are returned whole.
+""".
+-spec loggable(Reason, Stacktrace) -> {term(), erlang:stacktrace()} when
+    Reason :: term(),
+    Stacktrace :: erlang:stacktrace().
+loggable(Reason, Stacktrace) ->
+    case shows_values() of
+        true ->
+            {Reason, Stacktrace};
+        false ->
+            %% An app may raise or exit with anything, and a crash here would replace
+            %% the one being logged.
+            try
+                {loggable_reason(Reason, Stacktrace), loggable_stack(Reason, Stacktrace)}
+            catch
+                _:_ -> {shape(Reason), []}
+            end
+    end.
+
+-doc """
+Re-raises a crash with what may be logged of it (`loggable/2`). For a process's
+callbacks: gen_server and proc_lib print the reason and the stacktrace, and the exit
+reason carries both to whoever is linked or asked for the stop.
+""".
+-spec reraise_loggable(Class, Reason, Stacktrace) -> no_return() when
+    Class :: error | exit,
+    Reason :: term(),
+    Stacktrace :: erlang:stacktrace().
+reraise_loggable(Class, Reason0, Stacktrace0) ->
+    {Reason, Stacktrace} = loggable(Reason0, Stacktrace0),
+    erlang:raise(Class, Reason, Stacktrace).
+
+-doc """
+Keeps the calling process's mailbox and dictionary out of the crash report proc_lib may
+write as it ends, unless the dev reloader is on. Only for a process that is ending: its
+queued messages are dropped.
+""".
+-spec hide_values() -> ok.
+hide_values() ->
+    case shows_values() of
+        true ->
+            ok;
+        false ->
+            %% A sensitive process shows neither; set this late, it hides nothing from a
+            %% running one. The mailbox is emptied too, since under
+            %% `error_logger_format_depth` proc_lib receives the messages instead of
+            %% asking for them.
+            _Previous = process_flag(sensitive, true),
+            {message_queue_len, Queued} = process_info(self(), message_queue_len),
+            drop_messages(Queued)
+    end.
+
+-doc "Whether a log line may hold values: in dev mode only (see `loggable/2`).".
+-spec shows_values() -> boolean().
+shows_values() ->
+    %% Asked while a crash is handled, which a bad `reloader` env must not replace.
+    try
+        arizona_reloader:enabled()
+    catch
+        _:_ -> false
+    end.
+
+-doc """
+`Term` without its values: an atom or a fun as it is, a map with its keys and its
+`id`, a tuple with its elements shaped likewise, anything else `'...'`.
+""".
+-spec shape(Term) -> term() when
+    Term :: term().
+shape(Term) when is_atom(Term); is_function(Term) ->
+    Term;
+shape(Term) when is_map(Term) ->
+    #{K => shape_value(K, V) || K := V <- Term};
+shape(Term) when is_tuple(Term) ->
+    list_to_tuple([shape(E) || E <- tuple_to_list(Term)]);
+shape(_Term) ->
+    '...'.
+
+-doc """
+The first bytes of a client's string, which can be as long as a frame. Print it with
+`~0tp`: raw, a newline in it forges a log line.
+""".
+-spec clip(Text) -> Text when
+    Text :: term().
+clip(<<Head:100/binary, _, _/binary>>) -> <<Head/binary, "...">>;
+clip(Text) -> Text.
+
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+%% Only as many as were queued: a busy sender must not keep the process alive.
+drop_messages(0) ->
+    ok;
+drop_messages(N) ->
+    receive
+        _Message -> drop_messages(N - 1)
+    after 0 -> ok
+    end.
+
+shape_value(id, Id) when is_binary(Id); is_atom(Id) -> clip(Id);
+shape_value(_Key, _Value) -> '...'.
+
+loggable_reason({arizona_loc, Loc, Reason}, Stacktrace) ->
+    {arizona_loc, Loc, loggable_reason(Reason, Stacktrace)};
+%% These name what a developer looks for beside the shapes.
+loggable_reason({unhandled_event, Mod, Event, Bindings}, _Stacktrace) ->
+    {unhandled_event, Mod, clip(Event), shape(Bindings)};
+loggable_reason({unknown_view, ViewId, Msg}, _Stacktrace) ->
+    {unknown_view, clip(ViewId), shape(Msg)};
+loggable_reason({duplicate_view_id, ViewId, First, Second}, _Stacktrace) ->
+    {duplicate_view_id, clip(ViewId), First, Second};
+loggable_reason({unhandled_drain, Mod, Deadline, Bindings}, _Stacktrace) ->
+    {unhandled_drain, Mod, Deadline, shape(Bindings)};
+loggable_reason({env_invalid_value, Var, _Value, Type}, _Stacktrace) ->
+    {env_invalid_value, Var, '...', Type};
+%% By name: a nested value fills the stacktrace with `json`, so nothing there tells whose
+%% it is.
+loggable_reason({unsupported_type, Value}, _Stacktrace) ->
+    {unsupported_type, shape(Value)};
+loggable_reason({markup_in_raw_text, Tag, Value}, _Stacktrace) ->
+    {markup_in_raw_text, Tag, shape(Value)};
+%% These hold an arity, a byte and its offset, a size or a setting: nobody's data.
+loggable_reason(Reason, _Stacktrace) when
+    element(1, Reason) =:= missing_callback;
+    element(1, Reason) =:= missing_action;
+    element(1, Reason) =:= non_utf8_render;
+    element(1, Reason) =:= env_not_set;
+    element(1, Reason) =:= session_too_large;
+    element(1, Reason) =:= secret_key_previous_invalid;
+    element(1, Reason) =:= invalid_csrf_origin
+->
+    Reason;
+%% A process's exit reason: the crash with its stacktrace.
+loggable_reason({Reason, [{Mod, Fun, _Args, Info} | _] = Stacktrace}, _Outer) when
+    is_atom(Mod), is_atom(Fun), is_list(Info)
+->
+    {loggable_reason(Reason, Stacktrace), loggable_stack(Reason, Stacktrace)};
+%% A failed `gen_server:call`: its arguments are the message.
+loggable_reason({Reason, {Mod, Fun, Args}}, Stacktrace) when
+    Reason =/= shutdown, is_atom(Mod), is_atom(Fun), is_list(Args)
+->
+    {loggable_reason(Reason, Stacktrace), {Mod, Fun, arity_of(Args)}};
+loggable_reason(Reason, Stacktrace) ->
+    case is_tuple(Reason) andalso raised_by_arizona(Stacktrace) of
+        true -> shape(Reason);
+        false -> Reason
+    end.
+
+%% By the first frame that is not a library call: a failed `maps:get` is its caller's.
+raised_by_arizona([]) ->
+    false;
+raised_by_arizona([{Mod, _Fun, _Args, _Info} | Rest]) ->
+    is_core_module(Mod) orelse (is_library_module(Mod) andalso raised_by_arizona(Rest)).
+
+%% By application, not by `is_otp_module/1`: a release that ships its own ERTS holds
+%% the app's modules under `code:root_dir()` too.
+is_library_module(Mod) ->
+    code:which(Mod) =:= preloaded orelse
+        case application:get_application(Mod) of
+            {ok, App} -> lists:member(App, [kernel, stdlib, crypto]);
+            undefined -> false
+        end.
+
+%% By the application's own list, since an app may name its modules `arizona_*` too.
+is_core_module(Mod) ->
+    case application:get_key(arizona, modules) of
+        {ok, [_ | _] = Mods} -> lists:member(Mod, Mods);
+        _NotListed -> is_arizona_module(Mod)
+    end.
+
+loggable_stack({arizona_loc, _Loc, Reason}, Stacktrace) ->
+    loggable_stack(Reason, Stacktrace);
+loggable_stack(Reason, Stacktrace) ->
+    [loggable_frame(Reason, Frame) || Frame <- Stacktrace].
+
+%% The frame a `format_error/2` of Arizona's reads keeps the arguments' shape, since
+%% the sentence is made from it: a missing binding's names the key and those it had.
+loggable_frame(Reason, {Mod, Fun, Args, Info}) when is_list(Args) ->
+    case proplists:get_value(error_info, Info) of
+        #{module := Formatter} ->
+            case is_arizona_module(Formatter) of
+                true -> {Mod, Fun, loggable_args(Reason, Args), Info};
+                false -> {Mod, Fun, arity_of(Args), Info}
+            end;
+        _NoFormatter ->
+            {Mod, Fun, arity_of(Args), Info}
+    end;
+loggable_frame(_Reason, Frame) ->
+    Frame.
+
+loggable_args(missing_binding, [Key | Args]) -> [Key | [shape(A) || A <- Args]];
+loggable_args(_Reason, Args) -> [shape(A) || A <- Args].
+
+%% An app's exit reason may only look like a call, with an improper list in it.
+arity_of(Args) ->
+    try
+        length(Args)
+    catch
+        error:badarg -> 0
+    end.
 
 text_frame({Mod, Fun, Arity, Info}) ->
     Loc =

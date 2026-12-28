@@ -567,7 +567,8 @@
     raw_text_script_not_escaped/1,
     raw_text_script_binary_tag/1,
     raw_text_style_markerless/1,
-    raw_text_json_ld_raw_verbatim/1,
+    raw_text_json_ld_same_json/1,
+    raw_text_json_script_in_svg/1,
     raw_text_title_escaped_markerless/1,
     raw_text_textarea_markerless/1,
     raw_text_content_diffs_against_element_az/1,
@@ -1006,7 +1007,8 @@ groups() ->
             raw_text_script_not_escaped,
             raw_text_script_binary_tag,
             raw_text_style_markerless,
-            raw_text_json_ld_raw_verbatim,
+            raw_text_json_ld_same_json,
+            raw_text_json_script_in_svg,
             raw_text_title_escaped_markerless,
             raw_text_textarea_markerless,
             raw_text_content_diffs_against_element_az,
@@ -3621,8 +3623,8 @@ raw_text_style_markerless(Config) when is_list(Config) ->
     ?assertEqual(nomatch, binary:match(HTML, ~"&gt;")).
 
 %% The real JSON-LD use case: a ?raw value as <script type="application/ld+json">
-%% content renders verbatim and markerless, so crawlers get valid JSON.
-raw_text_json_ld_raw_verbatim(Config) when is_list(Config) ->
+%% content renders markerless and as the same JSON, so crawlers read it.
+raw_text_json_ld_same_json(Config) when is_list(Config) ->
     Mod = compile_module(
         "-module(pt_rt_jsonld). "
         "-export([render/1]). "
@@ -3637,8 +3639,39 @@ raw_text_json_ld_raw_verbatim(Config) when is_list(Config) ->
     {HTML0, _Snap} = arizona_render:render(Mod:render(#{jsonld => JsonLd})),
     HTML = iolist_to_binary(HTML0),
     ?assertEqual(nomatch, binary:match(HTML, ~"<!--az:")),
-    ?assertNotEqual(nomatch, binary:match(HTML, JsonLd)),
-    ?assertEqual(nomatch, binary:match(HTML, ~"&quot;")).
+    [_, Rest] = binary:split(HTML, ~"\">"),
+    [Content, <<>>] = binary:split(Rest, ~"</script>"),
+    ?assertEqual(json:decode(JsonLd), json:decode(Content)).
+
+%% A script holding JSON is raw text inside an `<svg>` too, so its value needs the same
+%% literal `?raw` there; one whose `type` the template computes is an ordinary script.
+raw_text_json_script_in_svg(Config) when is_list(Config) ->
+    Source = fun(Type, Value) ->
+        "-module(pt_rt_json_svg). "
+        "-export([render/1]). "
+        "render(Bindings) -> "
+        "    arizona_template:target(arizona_html, {svg, [], [{script, [{type, " ++ Type ++
+            "}], [" ++ Value ++ "]}]}). "
+    end,
+    Get = "arizona_template:get(v, Bindings)",
+    assert_parse_error(
+        Source("\"application/json\"", Get), fun(R) -> R =:= dynamic_in_raw_text end
+    ),
+    HTML = fun(Type) ->
+        Mod = compile_module(Source(Type, "arizona_template:raw(" ++ Get ++ ")")),
+        {Out, _Snap} = arizona_render:render(Mod:render(#{v => ~"\"<b>\"", t => ~"x"})),
+        iolist_to_binary(Out)
+    end,
+    ?assertMatch(
+        {_, _}, binary:match(HTML("[\"application/\", <<\"json\">>]"), ~">\"\\u003cb>\"</")
+    ),
+    ?assertMatch(
+        {_, _},
+        binary:match(
+            HTML("arizona_template:raw(<<\"application&#47;json\">>)"), ~">\"\\u003cb>\"</"
+        )
+    ),
+    ?assertMatch({_, _}, binary:match(HTML("arizona_template:get(t, Bindings)"), ~"\"<b>\"")).
 
 %% <title> is escapable raw text: comment markers would still be literal text, so
 %% the slot is markerless, but a scalar IS HTML-escaped (the parser decodes

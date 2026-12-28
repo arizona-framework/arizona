@@ -2120,7 +2120,9 @@ make_op(Az, {attr, Attr, Val}, _Old) ->
         value ->
             [?OP_SET_ATTR, Az, Attr, arizona_template:to_bin(Val)]
     end;
-make_op(_Az, #{view_id := VId, s := S, d := NewD}, #{view_id := _, s := S, d := OldD}) ->
+%% The same view (its id too): two ids are two views, and the page holds only the old
+%% one, so another view's snapshot takes the whole-slot clause below.
+make_op(_Az, #{view_id := VId, s := S, d := NewD}, #{view_id := VId, s := S, d := OldD}) ->
     [VId, diff_child_dynamics(NewD, OldD)];
 %% A nested template/snapshot in a content slot is always anchored by the
 %% slot's `<!--az:X-->...<!--/az-->` comment markers, whatever the slot held
@@ -2200,7 +2202,8 @@ make_op(Az, New, _Old) ->
 %% template's -- a child-view root's statics carry an `az-view` boundary attribute and
 %% an az prefix from the child's own fingerprint, neither of which a plain branch has.
 %% So a same-S Old is necessarily a plain inline template too; a child New is excluded
-%% here and handled by make_op/3's child-view clause (which requires `view_id` on both).
+%% here and handled by the child-view clause (which requires the same `view_id` on both;
+%% another view in the slot is re-rendered whole).
 %% A `?local` slot is the browser's. An az-nodiff element keeps its first render for
 %% as long as the slot still holds that az-nodiff element (the same fingerprint, then
 %% `arizona_template:same_nodiff/2`). Any other template entering or leaving a
@@ -2256,9 +2259,9 @@ make_ops(Az, #{s := S, d := NewD} = New, #{s := S, d := OldD} = Old, Tail, Views
         true -> {[make_op(Az, New, Old) | Tail], Views}
     end;
 make_ops(
-    _Az, #{view_id := VId, s := S, d := NewD}, #{view_id := _, s := S, d := OldD}, Tail, Views
+    _Az, #{view_id := VId, s := S, d := NewD}, #{view_id := VId, s := S, d := OldD}, Tail, Views
 ) ->
-    %% Child view: diff its inner dynamics like make_op/3's child clause, but
+    %% The same child view: diff its inner dynamics like make_op/3's child clause, but
     %% suppress the wrapper when no inner op survives (e.g. only a markerless
     %% raw-text slot changed) -- an empty `[VId, []]` op is wire noise.
     case diff_child_dynamics(NewD, OldD) of

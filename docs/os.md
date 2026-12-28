@@ -35,7 +35,7 @@ globalThis.__arizona_os__ = {
 };
 ```
 
-Two requirements on **any** adapter:
+Three requirements on **any** adapter:
 
 - **Ordering.** The shell MUST set `globalThis.__arizona_os__` **before** Arizona's
   `connect()` runs, so the capabilities are advertised at the WebSocket handshake.
@@ -44,6 +44,15 @@ Two requirements on **any** adapter:
 - **Allowlist in native code.** Because the renderer loads remote app content,
   `invoke` must dispatch only known capability names to typed native actions --
   never a generic native call.
+- **The app's origin only.** A preload or initialization script runs in every
+  page the window loads, a third-party one included: a full navigation (a plain
+  link, an identity provider's login page, `arizona_js:navigate/2` with `full`)
+  replaces the app's page with it. So install `__arizona_os__` only when
+  `location.origin` is the app's, and have the **native** side check the sender
+  of each command (Electron: `event.senderFrame.origin` in `ipcMain.handle`;
+  Tauri: the capability's `remote.urls`), since a page can reach a channel the
+  script left open. Frames count too: a third-party `<iframe>` in the app's own
+  page is another origin. Or open other origins in the system browser.
 
 ## Capability negotiation -- `_az_caps` and `?capability`
 

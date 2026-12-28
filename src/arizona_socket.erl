@@ -12,7 +12,7 @@ that the transport translates into WebSocket frames or close codes.
 Inbound text frames are JSON arrays:
 
 ```
-[~"cached_fps", FpList]                           %% client tells us which fingerprints it has
+[~"cached_fps", FpList]                           %% the fingerprints the client has, once
 [~"navigate", #{~"path" := Path, ~"qs" := Qs}]    %% SPA navigation request
 [~"patch", #{~"path" := Path, ~"qs" := Qs}]       %% in-place SPA navigation
 [ViewId, Event, Payload]                          %% UI event
@@ -44,6 +44,18 @@ but a valid ref where a ref goes (the trailing element of an event or
 navigate/patch frame) is still answered, alone, so a client never waits on it
 forever; a ref that never comes back means the frame was lost, and a close fails
 every ref still pending.
+
+A navigate or patch whose path and query pass 8 KiB together, about the longest
+request line an HTTP server takes, is answered with the full load of its URL, as a
+target that does not resolve: the server's own limit then decides.
+
+## A client that falls behind
+
+The live process pushes without waiting, so the frames a client does not take pile up
+in the transport's mailbox. The server's send timeout ends a client that takes nothing.
+One that takes frames slower than the page pushes them may never meet it, so the socket
+closes `1001` once a push has waited over 60 s with over 100 messages still queued
+behind it: the client reconnects, and one render replaces the backlog.
 
 ## Exit handling
 
@@ -155,6 +167,15 @@ shows.
 -define(CLOSE_CRASH, 4500).
 -define(CLOSE_MOUNT_FAILED, 4501).
 -define(CLOSE_REFUSED, 4502).
+%% The most bytes a navigate/patch frame's path and query may add up to: about the
+%% longest request line the servers take by default (Roadrunner 8192, Cowboy 8000).
+-define(MAX_NAV_SIZE, 8192).
+%% A client is behind once a push waited over ?MAX_PUSH_WAIT_MS with more than
+%% ?MAX_BACKLOG messages still queued. The wait is what tells a slow client from a
+%% burst, however large: a healthy one drains it in far less. With a short queue,
+%% sending what is left costs less than a reconnect.
+-define(MAX_BACKLOG, 100).
+-define(MAX_PUSH_WAIT_MS, 60000).
 %% Backstop for a deferred reconnect resync (`_az_fps_follow`): a client that
 %% set the flag promises its `cached_fps` frame as the first frame after open,
 %% typically in flight already -- the timeout only covers one that then sends
@@ -222,6 +243,10 @@ shows.
     %% against the announced fingerprints. `undefined` once flushed (or when
     %% the connection never deferred).
     pending_resync = undefined :: undefined | reference(),
+    %% The client has announced its fingerprints (`cached_fps`), which it does once
+    %% per connection: the live process takes them by a cast, the one frame that
+    %% would otherwise reach it with nothing holding the sender back.
+    fps_announced = false :: boolean(),
     %% Halt-redirects answered in a row with no page rendered between them
     %% (`halt_navigate/3`). Two gates redirecting to each other would otherwise
     %% bounce navigate frames forever with no page load; past
@@ -395,7 +420,8 @@ the resync undeduped first, its own reply following in the same result
 
 Recognized payloads:
 - `~"0"` -- ping, replied with `~"1"`
-- `[~"cached_fps", FpList]` -- seeds fingerprints into the live process
+- `[~"cached_fps", FpList]` -- seeds fingerprints into the live process, the first
+  time; a repeat on the same connection is ignored
 - `[~"navigate", #{~"path" := Path, ~"qs" := Qs}]` -- SPA navigation (replace)
 - `[~"patch", #{~"path" := Path, ~"qs" := Qs}]` -- in-place SPA navigation
 - `[ViewId, Event, Payload]` -- UI event dispatch (`Event` a binary,
@@ -435,7 +461,7 @@ do_handle_in(Frame, #socket{pending_resync = TRef, pid = Pid} = Socket0) when
     case decode_cached_fps(Frame) of
         {ok, FpList} ->
             ok = arizona_live:seed_fps(Pid, FpList),
-            resync_reply(flush_resync(Socket1));
+            resync_reply(flush_resync(Socket1#socket{fps_announced = true}));
         error ->
             resync_before_frame(flush_resync(Socket1), Frame)
     end;
@@ -446,9 +472,11 @@ do_handle_in(JSON, #socket{pid = Pid, view_id = RootViewId} = Socket) ->
     %% raised inside the matched clause bodies are not caught here, so a genuine
     %% handler crash reaches handle_in/2's guard and still closes 4500.
     try json:decode(JSON) of
-        [~"cached_fps", FpList] when is_list(FpList) ->
-            arizona_live:seed_fps(Pid, FpList),
+        [~"cached_fps", _FpList] when Socket#socket.fps_announced ->
             {ok, Socket};
+        [~"cached_fps", FpList] when is_list(FpList) ->
+            ok = arizona_live:seed_fps(Pid, FpList),
+            {ok, Socket#socket{fps_announced = true}};
         [~"navigate", #{~"path" := Path, ~"qs" := Qs}] when
             is_binary(Path), is_binary(Qs)
         ->
@@ -526,6 +554,15 @@ answer_unrecognized(_Frame, Socket) ->
 %% A call that finds the process gone before it (`noproc`), or ended deliberately
 %% (a drain, a `shutdown`), is not this frame's failure: it is dropped unanswered,
 %% and the exit decides (crash_close/4).
+%%
+%% A URL no HTTP request line would carry is not resolved here: HTTP bounds what a
+%% request makes the router and the page's middlewares parse, and a frame has no such
+%% bound. The full load hands it to the server, whose limit may well be a higher one;
+%% dropping the frame instead would leave the address bar on a page never shown.
+nav_frame(_Handle, Path, Qs, Ref, Socket) when
+    byte_size(Path) + byte_size(Qs) > ?MAX_NAV_SIZE
+->
+    answer_nav(Ref, full_navigate(Path, Qs, Socket));
 nav_frame(Handle, Path, Qs, Ref, Socket) ->
     try Handle(Path, Qs, Socket) of
         Result -> answer_nav(Ref, Result)
@@ -587,11 +624,12 @@ drain(Sock, Deadline) ->
 -doc """
 Handles inbox messages forwarded by the transport.
 
-Routes `{arizona_push, ViewId, Ops, Effects}` from the live process into
+Routes `{arizona_push, ViewId, Ops, Effects, Observed, SentAt}` from the live process into
 a reply frame, its ops tagged with the view id the push names. A push the old
 page emitted before a navigate this socket drives never gets here: its ops are
 folded into the navigate's frame ahead of the replace and its effects dropped
-(`drain_pending_pushes/1`). Handles
+(`drain_pending_pushes/1`). A push that waited too long behind a backlog closes `1001`
+(see "A client that falls behind"). Handles
 `'EXIT'` from the linked live process per the mapping in this module's
 "Exit handling" section.
 """.
@@ -614,8 +652,14 @@ do_handle_info(arizona_resync_timeout, #socket{pending_resync = TRef} = Socket0)
     %% firing timer -- has `pending_resync = undefined` and falls through to
     %% the catch-all below.)
     resync_reply(flush_resync(Socket0#socket{pending_resync = undefined}));
-do_handle_info({arizona_push, ViewId, Ops, Effects, Observed}, Socket) ->
-    encode_reply(flatten_ops(ViewId, Ops), Effects, note_az([], Observed, Socket));
+do_handle_info({arizona_push, ViewId, Ops, Effects, Observed, SentAt}, Socket) ->
+    case is_behind(SentAt) of
+        false ->
+            encode_reply(flatten_ops(ViewId, Ops), Effects, note_az([], Observed, Socket));
+        true ->
+            ok = log_behind(Socket),
+            {close, ?CLOSE_GOING_AWAY, <<>>, Socket}
+    end;
 do_handle_info({'EXIT', Pid, {shutdown, drain}}, #socket{pid = Pid} = Socket) ->
     %% Drain-initiated graceful exit. Close with 1001 (going away) so the
     %% JS client's auto-reconnect path runs (Worker treats any non-1000
@@ -657,6 +701,18 @@ do_handle_info(_Info, Socket) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
+is_behind(SentAt) ->
+    erlang:monotonic_time(millisecond) - SentAt > ?MAX_PUSH_WAIT_MS andalso
+        element(2, process_info(self(), message_queue_len)) > ?MAX_BACKLOG.
+
+log_behind(#socket{req = Req}) ->
+    logger:warning(
+        "request_id=~ts closing a client that takes updates slower than its page sends "
+        "them: one waited over ~b s; it reconnects to a fresh render",
+        [arizona_req:request_id(Req), ?MAX_PUSH_WAIT_MS div 1000],
+        #{request_id_in_text => true}
+    ).
+
 %% The transport process joins, not the live process: membership is per pid, and
 %% an app's own `?subscribe` belongs to the live one.
 join_reloader(true) -> arizona_reloader:join(self());
@@ -667,14 +723,16 @@ safe_init(Handler, Socket, Fun) ->
     try
         Fun()
     catch
-        error:{non_utf8_render, _, _} = Reason:Stacktrace ->
+        error:{non_utf8_render, _, _} = Reason:Stacktrace0 ->
+            {_Reason, Stacktrace} = arizona_error:loggable(Reason, Stacktrace0),
             %% The connect frame failed to encode. No live pid is on the socket
             %% yet to locate the line from, so the log names the view instead.
             ok = log_error(Socket, "error in ~p: ~p~n~ts", [
                 Handler, Reason, erl_error:format_exception(error, Reason, Stacktrace)
             ]),
             close_mount_failed(Socket);
-        Class:Reason:Stacktrace ->
+        Class:Reason0:Stacktrace0 ->
+            {Reason, Stacktrace} = arizona_error:loggable(Reason0, Stacktrace0),
             ok = log_error(Socket, "~s in ~p:~p~n~p", [Class, Handler, Reason, Stacktrace]),
             close_mount_failed(Socket)
     end.
@@ -737,11 +795,13 @@ crash_close(Class, Reason, Stacktrace, Socket) ->
 %% again to find it; either way
 %% the log carries the formatted reason, which names the fix.
 log_crash(error, {non_utf8_render, _, _} = Reason0, Stacktrace0, #socket{pid = Pid} = Socket) ->
-    {Reason, Stacktrace} = arizona_utf8:locate_live(Reason0, Stacktrace0, Pid),
+    {Reason1, Stacktrace1} = arizona_utf8:locate_live(Reason0, Stacktrace0, Pid),
+    {Reason, Stacktrace} = arizona_error:loggable(Reason1, Stacktrace1),
     log_error(Socket, "error: ~p~n~ts", [
         Reason, erl_error:format_exception(error, Reason, Stacktrace)
     ]);
-log_crash(Class, Reason, Stacktrace, Socket) ->
+log_crash(Class, Reason0, Stacktrace0, Socket) ->
+    {Reason, Stacktrace} = arizona_error:loggable(Reason0, Stacktrace0),
     log_error(Socket, "~s: ~p~n~p", [Class, Reason, Stacktrace]).
 
 live_call_failed(exit, {_, {gen_server, call, [Pid | _]}}, #socket{pid = Pid}) when is_pid(Pid) ->
@@ -935,8 +995,18 @@ flash_replay(Target, #socket{pending_flash = Flash, flash_replay = {Target, Repl
 flash_replay(_Url, _Socket) ->
     error.
 
-url(Path, <<>>) -> Path;
-url(Path, Qs) -> <<Path:(byte_size(Path))/binary, "?", Qs/binary>>.
+%% The URL a frame's path and query name, as the client may load it. A path that
+%% starts with two slashes (the client's own `/.//host/x`, resolved) is a URL on
+%% another host when written bare; the `/.` in front keeps it a path here. A browser
+%% drops it again, and takes a backslash for a slash; for a client that dials
+%% the URL as sent, the router ignores it.
+url(<<"/", C, _/binary>> = Path, Qs) when C =:= $/; C =:= $\\ ->
+    with_qs(<<"/.", Path/binary>>, Qs);
+url(Path, Qs) ->
+    with_qs(Path, Qs).
+
+with_qs(Path, <<>>) -> Path;
+with_qs(Path, Qs) -> <<Path:(byte_size(Path))/binary, "?", Qs/binary>>.
 
 %% A flash stashed for a WS-carried navigate can only reach a LIVE destination
 %% (do_navigate/do_patch inject it into the resolved request); a full-page
@@ -948,13 +1018,15 @@ url(Path, Qs) -> <<Path:(byte_size(Path))/binary, "?", Qs/binary>>.
 %% navigate.
 drop_pending_flash(_Path, #socket{pending_flash = Flash} = Socket) when map_size(Flash) =:= 0 ->
     Socket;
-drop_pending_flash(Path, Socket) ->
+drop_pending_flash(Url, Socket) ->
+    %% A query may hold a token.
+    [Path | _Qs] = binary:split(Url, ~"?"),
     logger:warning(
-        "flash dropped on full-page navigation to ~s: a flash set by a live "
+        "flash dropped on full-page navigation to ~0tp: a flash set by a live "
         "handler cannot cross a full page load (a WS frame has no Set-Cookie "
         "leg, and nothing on the new request reproduces it). Set it from a "
         "middleware on the requested path, or store it in the session",
-        [Path]
+        [arizona_error:clip(Path)]
     ),
     Socket#socket{pending_flash = #{}}.
 
@@ -1262,7 +1334,7 @@ drain_pending_pushes(Socket) ->
 
 drain_pending_pushes(OpsAcc, EffectsAcc, Socket) ->
     receive
-        {arizona_push, PushVId, Ops, Effects, Observed} ->
+        {arizona_push, PushVId, Ops, Effects, Observed, _SentAt} ->
             drain_pending_pushes(
                 [flatten_ops(PushVId, Ops) | OpsAcc],
                 [Effects | EffectsAcc],
@@ -1781,5 +1853,54 @@ op_encoder_escapes_view_id_test() ->
     ?assertEqual(~"{\"o\":[[0,\"ev\\\"il:0\",\"New\"]]}", Bytes),
     %% Round-trips as valid JSON (the raw, unescaped emit would not parse).
     ?assertEqual(#{~"o" => [[0, ~"ev\"il:0", ~"New"]]}, json:decode(Bytes)).
+
+%% A push handled late behind a long queue closes the socket for a reconnect. A long
+%% queue of recent pushes is a burst, and a short one is sent faster than a page renders.
+behind_client_closes_test() ->
+    Socket = #socket{req = arizona_req_test_adapter:new(), view_id = ~"page"},
+    Handle = fun(Queued, WaitedMs) ->
+        SentAt = erlang:monotonic_time(millisecond) - WaitedMs,
+        Push = {arizona_push, ~"page", [[0, ~"0", ~"New"]], [], {[], []}, SentAt},
+        ok = lists:foreach(fun(_) -> self() ! Push end, lists:seq(1, Queued)),
+        Result = handle_info(Push, Socket),
+        Queued = length([ok || _ <- lists:seq(1, Queued), received(Push)]),
+        Result
+    end,
+    Primary = maps:get(level, logger:get_primary_config()),
+    ok = logger:set_primary_config(level, error),
+    try
+        ?assertMatch(
+            {close, 1001, <<>>, _}, Handle(?MAX_BACKLOG + 1, ?MAX_PUSH_WAIT_MS + 1)
+        )
+    after
+        ok = logger:set_primary_config(level, Primary)
+    end,
+    ?assertMatch({reply, _, _}, Handle(?MAX_BACKLOG, ?MAX_PUSH_WAIT_MS + 1)),
+    ?assertMatch({reply, _, _}, Handle(?MAX_BACKLOG + 1, ?MAX_PUSH_WAIT_MS - 5000)).
+
+flash_drop_warning_leaves_the_query_out_test() ->
+    Socket = #socket{req = arizona_req_test_adapter:new(), pending_flash = #{~"info" => ~"hi"}},
+    ok = logger:add_handler(?FUNCTION_NAME, arizona_test_log_handler, #{
+        level => warning, config => #{pid => self()}
+    }),
+    try
+        ?assertMatch(
+            #socket{pending_flash = P} when map_size(P) =:= 0,
+            drop_pending_flash(~"/invite?token=secret", Socket)
+        )
+    after
+        ok = logger:remove_handler(?FUNCTION_NAME)
+    end,
+    receive
+        {arizona_test_log_handler, #{msg := {_Format, [Path | _]}}} ->
+            ?assertEqual(~"/invite", Path)
+    after 0 -> error(no_warning)
+    end.
+
+received(Msg) ->
+    receive
+        Msg -> true
+    after 0 -> false
+    end.
 
 -endif.

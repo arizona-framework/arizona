@@ -198,11 +198,10 @@ nonzero_quality(Params) ->
         [Q | _] -> lists:any(fun(C) -> C >= $1 andalso C =< $9 end, binary_to_list(Q))
     end.
 
-allowed_origin(Origin, #{origins := any} = Config) ->
-    case maps:get(credentials, Config, false) of
-        true -> {true, Origin};
-        false -> {true, ~"*"}
-    end;
+%% Never the request's own origin: with credentials, which route compilation refuses
+%% beside `any`, a browser rejects the `*`.
+allowed_origin(_Origin, #{origins := any}) ->
+    {true, ~"*"};
 allowed_origin(Origin, #{origins := Origins}) when is_list(Origins) ->
     case lists:member(Origin, Origins) of
         true -> {true, Origin};

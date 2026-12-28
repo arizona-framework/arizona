@@ -202,8 +202,8 @@ format_error({error_template_bad_return, {Mod, Fun}, Value}, _Stacktrace) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
-%% The segments are the router's (`arizona_route_table`), so the target matches the
-%% same route.
+%% Split as the router splits (`arizona_route_table`), escapes kept as sent, so the
+%% target matches the same route.
 standard_location(ArzReq, #{trailing_slash := Ending}) ->
     Path = arizona_req:path(ArzReq),
     case is_standard(Path, Ending) of
@@ -370,7 +370,8 @@ flushed(Reply, {Handler, ArzReq}, Opts) ->
                 ErrorBody, ArzReq}
     end.
 
-log_crash(ArzReq, Class, Reason, Stacktrace) ->
+log_crash(ArzReq, Class, Reason0, Stacktrace0) ->
+    {Reason, Stacktrace} = arizona_error:loggable(Reason0, Stacktrace0),
     logger:error(
         "request_id=~ts ~s: ~p~n~p",
         [arizona_req:request_id(ArzReq), Class, Reason, Stacktrace],
@@ -480,7 +481,8 @@ bad_return(Template, Value) ->
         {error_info, #{module => ?MODULE}}
     ]).
 
-log_template_crash(Id, {Mod, Fun}, Class, Reason, Stacktrace) ->
+log_template_crash(Id, {Mod, Fun}, Class, Reason0, Stacktrace0) ->
+    {Reason, Stacktrace} = arizona_error:loggable(Reason0, Stacktrace0),
     logger:error(
         "request_id=~ts the error template ~ts:~ts/1 crashed; serving plain text~n~ts",
         [Id, Mod, Fun, erl_error:format_exception(Class, Reason, Stacktrace)],

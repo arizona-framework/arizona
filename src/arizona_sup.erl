@@ -108,7 +108,10 @@ log_reloader_state(#{enabled := true, rules := [_ | _] = Rules, watcher := Watch
         Watcher, summarize_rules(Rules)
     ]);
 log_reloader_state(_Reloader) ->
-    logger:notice("Arizona hot reload off; set the arizona `reloader` app env to enable it").
+    logger:notice(
+        "Arizona hot reload off, so no file is watched; "
+        "set the arizona `reloader` app env to enable it"
+    ).
 
 summarize_rules(Rules) ->
     lists:join("; ", [summarize_rule(Rule) || Rule <- Rules]).

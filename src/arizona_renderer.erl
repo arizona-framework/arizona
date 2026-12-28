@@ -129,6 +129,30 @@ markers.
 -callback raw_text_kind(Tag :: tag(), Context :: content_context()) -> raw_text_kind().
 
 -doc """
+The format of the data an element with these attributes holds, or `none` for an element
+holding markup, code or text. `LiteralAttrs` are the attributes the template writes with a
+literal value, by name (as `name/1` spells it): HTML answers `json` for a `<script>` whose
+`type` is a JSON one.
+
+A data element's content is `raw` in every content context (`raw_text_kind/2` is not asked),
+and its values reach `neutralize_raw_text/4` with the tag as `{Tag, Format}`. The backend
+then writes each so that it reads as the same data however the target parses the element:
+a component compiles without knowing where it will render, and inside `<svg>` HTML parses
+a script's content as markup.
+
+A backend with no such element answers `none`.
+""".
+-callback data_format(Tag :: tag(), LiteralAttrs :: #{binary() => binary()}) ->
+    none | atom().
+
+-doc """
+The element a raw-text value is neutralized for: its tag, with the format `data_format/2`
+answered when it holds data.
+""".
+-type raw_text_tag() :: tag() | {tag(), Format :: atom()}.
+-export_type([raw_text_tag/0]).
+
+-doc """
 The content context an element's children are parsed in.
 
 Contexts are the backend's own names; `undefined` is a template's root, where the
@@ -470,17 +494,19 @@ property of *that element's* tokenizer state, not of raw text in general: HTML
 reads `<script>` content in the script-data states (which `<!--` and `<script`
 move) but `<style>` content as plain RAWTEXT (which only its own close tag ends).
 Rewriting the script-data sequences inside a `<style>` would defend nothing and
-corrupt valid CSS, so the backend needs the tag to pick the right policy.
+corrupt valid CSS, so the backend needs the tag to pick the right policy. An element
+that holds data (`data_format/2`) comes as `{Tag, Format}`.
 
-`Before` and `After` are the template's static text immediately before and after
-the slot inside the same element -- its last and first 8 bytes at most, which is
-all a breakout sequence can reach -- or `<<>>` where another dynamic or the
-element boundary sits instead. The tokenizer reads static text and value as one
+`Before` and `After` are the template's static text before and after the slot inside
+the same element, its last and first 32 bytes at most. `After` ends at the next
+dynamic. `Before` reads on through the dynamics between two statics as if they were
+empty, since each may be: `<` then an empty slot then this value is `<` and the value.
+Both are `<<>>` where the element has no such text. The tokenizer reads static text and value as one
 stream, so a breakout can straddle them -- a static ending in `<` followed by a
 value `/script>` -- and only a backend that sees the neighbours can break it.
 """.
 -callback neutralize_raw_text(
-    Tag :: tag(), Before :: binary(), After :: binary(), Value :: term()
+    Tag :: raw_text_tag(), Before :: binary(), After :: binary(), Value :: term()
 ) -> term().
 
 -doc """

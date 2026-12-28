@@ -340,8 +340,10 @@ other_return_never_runs_the_handler(Config) when is_list(Config) ->
     [
         begin
             Pid = page([fun(_Event, _Bindings) -> Bad end]),
+            %% The value may hold bindings, so the crash names its shape.
+            Shape = arizona_error:shape(Bad),
             ?assertExit(
-                {{{bad_on_event_return, _, Bad}, _}, {gen_server, call, _}}, tell(Pid, ViewId)
+                {{{bad_on_event_return, _, Shape}, _}, {gen_server, call, _}}, tell(Pid, ViewId)
             ),
             ?assertEqual([], handlers_run())
         end
@@ -409,7 +411,7 @@ pushes_go_on_after_a_halt(Config) when is_list(Config) ->
     {reply, _, Socket1} = event(~"gated", 7, Socket0),
     arizona_socket:live_pid(Socket1) ! {arizona_view, ~"gated", {set_count, 5}},
     receive
-        {arizona_push, _, _, _, _} = Push ->
+        {arizona_push, _, _, _, _, _} = Push ->
             {reply, Frame, _Socket2} = arizona_socket:handle_info(Push, Socket1),
             ?assertMatch(#{~"o" := [[?OP_TEXT, _, ~"5"]]}, decode(Frame))
     after 5000 -> error(no_push)
@@ -645,7 +647,7 @@ hooks_run() ->
 
 pushed_ops() ->
     receive
-        {arizona_push, _, Ops, _, _} -> Ops
+        {arizona_push, _, Ops, _, _, _} -> Ops
     after 5000 -> error(no_push)
     end.
 

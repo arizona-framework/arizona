@@ -70,11 +70,15 @@
     handle_local_only_mapped_slash8_ok/1,
     handle_local_only_no_peer_403/1,
     handle_local_only_session_get_remote_403/1,
+    handle_forwarded_request_403/1,
+    handle_forwarded_request_with_auth_ok/1,
+    handle_forwarded_request_remote_access_ok/1,
     handle_auth_rejects/1,
     handle_auth_reads_header/1,
     handle_auth_mfa/1,
     handle_body_error_status/1,
     handle_tool_crash_internal_error/1,
+    handle_tool_crash_log_leaves_arguments_out/1,
     handle_tool_unencodable_result_internal_error/1
 ]).
 
@@ -153,11 +157,15 @@ all() ->
         handle_local_only_mapped_slash8_ok,
         handle_local_only_no_peer_403,
         handle_local_only_session_get_remote_403,
+        handle_forwarded_request_403,
+        handle_forwarded_request_with_auth_ok,
+        handle_forwarded_request_remote_access_ok,
         handle_auth_rejects,
         handle_auth_reads_header,
         handle_auth_mfa,
         handle_body_error_status,
         handle_tool_crash_internal_error,
+        handle_tool_crash_log_leaves_arguments_out,
         handle_tool_unencodable_result_internal_error
     ].
 
@@ -285,47 +293,47 @@ dispatch_tools_call_stateless_no_accumulate(_Config) ->
     ?assertEqual(~"1", stateless_count(Params, 40)),
     ?assertEqual(~"1", stateless_count(Params, 41)).
 
-%% run_streaming_tool/6 relays each progress notification, then the final
-%% result, to the conn pid (here, the test process).
+%% run_streaming_tool/5 relays each progress notification to the conn pid (here,
+%% the test process) and returns the final result's frame.
 streaming_tool_relays_progress(_Config) ->
     Ctx = #{token => ~"t", to => self()},
-    _Session1 = arizona_mcp_handler:run_streaming_tool(session(), ~"progress", #{}, 1, Ctx, self()),
+    Frame = arizona_mcp_handler:run_streaming_tool(session(), ~"progress", #{}, 1, Ctx),
     ?assertEqual(1, recv_progress()),
     ?assertEqual(2, recv_progress()),
     ?assertMatch(
         #{~"result" := #{~"content" := [#{~"text" := ~"done"}], ~"isError" := false}},
-        recv_result()
+        sse_object(Frame)
     ).
 
-%% An unknown tool name in a streaming call relays a -32602 result, no crash.
+%% An unknown tool name in a streaming call answers a -32602 result, no crash.
 streaming_tool_unknown(_Config) ->
     Ctx = #{token => ~"t", to => self()},
-    _Session1 = arizona_mcp_handler:run_streaming_tool(session(), ~"nope", #{}, 1, Ctx, self()),
-    ?assertMatch(#{~"error" := #{~"code" := -32602}}, recv_result()).
+    Frame = arizona_mcp_handler:run_streaming_tool(session(), ~"nope", #{}, 1, Ctx),
+    ?assertMatch(#{~"error" := #{~"code" := -32602}}, sse_object(Frame)).
 
-%% A crashing tool in a streaming call relays a -32603 result, no crash.
+%% A crashing tool in a streaming call answers a -32603 result, no crash.
 streaming_tool_crash(_Config) ->
     Ctx = #{token => ~"t", to => self()},
-    _Session1 = arizona_mcp_handler:run_streaming_tool(session(), ~"crash", #{}, 1, Ctx, self()),
-    ?assertMatch(#{~"error" := #{~"code" := -32603}}, recv_result()).
+    Frame = arizona_mcp_handler:run_streaming_tool(session(), ~"crash", #{}, 1, Ctx),
+    ?assertMatch(#{~"error" := #{~"code" := -32603}}, sse_object(Frame)).
 
-%% A tool whose result is not encodable relays a -32603, rather than handing an
+%% A tool whose result is not encodable answers a -32603, rather than handing an
 %% invalid-UTF-8 binary to the connection process (which would die encoding it).
 streaming_tool_unencodable_result(_Config) ->
     Ctx = #{token => ~"t", to => self()},
     Session = session_on(?UNENCODABLE),
-    _Session1 = arizona_mcp_handler:run_streaming_tool(Session, ~"latin1", #{}, 1, Ctx, self()),
-    ?assertMatch(#{~"error" := #{~"code" := -32603}}, recv_result()).
+    Frame = arizona_mcp_handler:run_streaming_tool(Session, ~"latin1", #{}, 1, Ctx),
+    ?assertMatch(#{~"error" := #{~"code" := -32603}}, sse_object(Frame)).
 
 %% An unencodable progress message fails the call it belongs to (the framing runs
 %% inside the tool's crash guard); no progress frame reaches the connection.
 streaming_tool_unencodable_progress(_Config) ->
     Ctx = #{token => ~"t", to => self()},
     Session = session_on(?UNENCODABLE),
-    _Session1 = arizona_mcp_handler:run_streaming_tool(
-        Session, ~"latin1_progress", #{}, 1, Ctx, self()
+    Frame = arizona_mcp_handler:run_streaming_tool(
+        Session, ~"latin1_progress", #{}, 1, Ctx
     ),
-    ?assertMatch(#{~"error" := #{~"code" := -32603}}, recv_result()),
+    ?assertMatch(#{~"error" := #{~"code" := -32603}}, sse_object(Frame)),
     ?assertEqual([], flush_progress()).
 
 %% progress/2 (no opts): just the token + amount, no total/message.
@@ -681,6 +689,45 @@ handle_local_only_session_get_remote_403(_Config) ->
     Resp = handle_peer(~"GET", [], <<>>, Opts, {{203, 0, 113, 7}, 5555}),
     ?assertEqual(403, status(Resp)).
 
+%% A proxy on this host makes its clients' peer loopback; the header it adds gives
+%% it away, on every verb, and the answer names the remedy. A `Host` of the
+%% developer's own choosing does not.
+handle_forwarded_request_403(_Config) ->
+    Opts = #{handler => ?SERVER, origins => [], sessions => true},
+    [
+        begin
+            Resp = handle(Method, [Header], ping_body(), Opts),
+            ?assertEqual(403, status(Resp)),
+            #{~"error" := #{~"message" := Message}} = decode_body(Resp),
+            ?assertNotEqual(nomatch, binary:match(Message, ~"`auth`"))
+        end
+     || Method <- [~"POST", ~"GET", ~"DELETE"], Header <- forwarding_headers()
+    ],
+    Local = handle(
+        ~"POST", [{~"host", ~"app.test"}], ping_body(), #{handler => ?SERVER, origins => []}
+    ),
+    ?assertEqual(200, status(Local)).
+
+%% An `auth` hook judges a forwarded request itself.
+handle_forwarded_request_with_auth_ok(_Config) ->
+    Opts = #{handler => ?SERVER, auth => fun(_Req) -> ok end},
+    Resp = handle(~"POST", forwarding_headers(), ping_body(), Opts),
+    ?assertEqual(200, status(Resp)).
+
+handle_forwarded_request_remote_access_ok(_Config) ->
+    Opts = #{handler => ?SERVER, allow_remote_access => true},
+    Resp = handle(~"POST", forwarding_headers(), ping_body(), Opts),
+    ?assertEqual(200, status(Resp)).
+
+forwarding_headers() ->
+    [
+        {~"forwarded", ~"for=203.0.113.7"},
+        {~"x-forwarded-for", ~"203.0.113.7"},
+        {~"x-forwarded-host", ~"dev.example"},
+        {~"x-forwarded-proto", ~"https"},
+        {~"via", ~"1.1 proxy"}
+    ].
+
 handle_auth_rejects(_Config) ->
     Auth = fun(_Req) -> {reject, 401} end,
     Resp = handle(~"POST", [], ping_body(), #{handler => ?SERVER, auth => Auth}),
@@ -732,6 +779,47 @@ handle_tool_crash_internal_error(_Config) ->
     Resp = handle(~"POST", [], Body, #{handler => ?SERVER}),
     ?assertEqual(200, status(Resp)),
     ?assertMatch(#{~"error" := #{~"code" := -32603}}, decode_body(Resp)).
+
+%% A call no clause takes names its arguments in the stacktrace.
+handle_tool_crash_log_leaves_arguments_out(_Config) ->
+    Id = binary_to_atom(<<"mcp_suite_", (arizona_session:new_id())/binary>>),
+    ok = logger:add_handler(Id, arizona_test_log_handler, #{
+        level => error, config => #{pid => self()}
+    }),
+    Call = #{~"name" => ~"add", ~"arguments" => #{~"a" => ~"typed-secret"}},
+    try
+        Request = #{jsonrpc => ~"2.0", id => 9, method => ~"tools/call", params => Call},
+        Resp = handle(~"POST", [], iolist_to_binary(json:encode(Request)), #{handler => ?SERVER}),
+        ?assertMatch(#{~"error" := #{~"code" := -32603}}, decode_body(Resp)),
+        Session = #{
+            mod => ?SERVER, state => #{}, caps => #{}, page_size => 10, log_min_severity => 0
+        },
+        _Frame = arizona_mcp_handler:run_streaming_tool(
+            Session, ~"add", #{~"a" => ~"typed-secret"}, 9, #{token => 1, to => self()}
+        ),
+        ok
+    after
+        ok = logger:remove_handler(Id)
+    end,
+    Logs = own_logs(),
+    ?assertMatch([_, _], Logs),
+    [
+        begin
+            ?assertNotEqual(nomatch, binary:match(Log, ~"handle_tool,4")),
+            ?assertEqual(nomatch, binary:match(Log, ~"typed-secret"))
+        end
+     || Log <- Logs
+    ].
+
+own_logs() ->
+    Self = self(),
+    receive
+        {arizona_test_log_handler, #{msg := {Format, Args}, meta := #{pid := Self}}} ->
+            [unicode:characters_to_binary(io_lib:format(Format, Args)) | own_logs()];
+        {arizona_test_log_handler, _Other} ->
+            own_logs()
+    after 0 -> []
+    end.
 
 %% The buffered reply encodes outside the dispatch guard, so a tool returning a
 %% binary `json:encode/1` rejects must still answer -32603 -- not crash the
@@ -809,13 +897,6 @@ flush_progress() ->
     receive
         {mcp_progress, Frame} -> [sse_object(Frame) | flush_progress()]
     after 0 -> []
-    end.
-
-%% Receive the relayed final result object.
-recv_result() ->
-    receive
-        {mcp_result, Frame} -> sse_object(Frame)
-    after 5000 -> ct:fail(no_result)
     end.
 
 %% Receive one relayed progress notification (the whole JSON-RPC object).

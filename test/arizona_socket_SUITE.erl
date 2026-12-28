@@ -13,6 +13,7 @@
 -export([mount_failure_closes_with_the_request_id/1]).
 -export([connect_frames_carry_the_request_id/1]).
 -export([refusal_closes_with_the_request_id/1]).
+-export([init_per_suite/1, end_per_suite/1]).
 -export([all/0]).
 -export([push_racing_navigate_ships_first/1]).
 -export([push_racing_same_id_navigate_ships_first/1]).
@@ -20,6 +21,8 @@
 -export([dropped_navigate_flash_warned_at_any_depth/1]).
 -export([push_after_navigate_barrier_ships_after_replace/1]).
 -export([navigate_flushes_deferred_resync/1]).
+-export([fingerprints_announced_once_per_connection/1]).
+-export([over_long_navigation_loads_full_page/1]).
 -export([foreign_id_push_folded_into_event_reply/1]).
 -export([transition_wrapped_flash_captured/1]).
 -export([deferred_wrapped_flash_stripped/1]).
@@ -51,6 +54,8 @@
 -export([event_on_drained_live_process_closes_going_away/1]).
 -export([navigate_on_crashed_live_process_closes_crash/1]).
 -export([live_crash_log_names_template_line/1]).
+-export([crash_log_holds_no_payload/1]).
+-export([middleware_crash_log_holds_no_binding/1]).
 -export([event_drained_under_call_closes_going_away/1]).
 -export([navigate_middleware_noproc_answers_full_load/1]).
 -export([drain_effects_ship_before_close/1]).
@@ -84,6 +89,7 @@
 -export([event_crash_leaves_queued_navigate_unanswered/1]).
 -export([navigate_ended_under_call_is_dropped/1]).
 -export([navigate_halt_without_redirect_loads_full_page/1]).
+-export([full_load_of_a_double_slash_path_stays_on_this_origin/1]).
 -export([handler_flash_survives_gate_on_target/1]).
 -export([chained_gate_flash_replays_first_gate/1]).
 -export([handler_flash_dropped_loudly_on_halt_without_redirect/1]).
@@ -122,6 +128,15 @@
 -export([ref_rides_patch_that_replaces_the_view/1]).
 -export([ref_frame_lost_to_a_crash_gets_no_reply/1]).
 
+%% Loaded, so that a crash log tells Arizona's modules from the fixtures (see
+%% `arizona_error:loggable/2`) whichever suites ran before.
+init_per_suite(Config) ->
+    _ = application:load(arizona),
+    Config.
+
+end_per_suite(Config) when is_list(Config) ->
+    ok.
+
 all() ->
     [
         event_crash_closes_with_the_request_id,
@@ -134,6 +149,8 @@ all() ->
         dropped_navigate_flash_warned_at_any_depth,
         push_after_navigate_barrier_ships_after_replace,
         navigate_flushes_deferred_resync,
+        fingerprints_announced_once_per_connection,
+        over_long_navigation_loads_full_page,
         foreign_id_push_folded_into_event_reply,
         transition_wrapped_flash_captured,
         deferred_wrapped_flash_stripped,
@@ -165,6 +182,8 @@ all() ->
         event_on_drained_live_process_closes_going_away,
         navigate_on_crashed_live_process_closes_crash,
         live_crash_log_names_template_line,
+        crash_log_holds_no_payload,
+        middleware_crash_log_holds_no_binding,
         event_drained_under_call_closes_going_away,
         navigate_middleware_noproc_answers_full_load,
         drain_effects_ship_before_close,
@@ -198,6 +217,7 @@ all() ->
         event_crash_leaves_queued_navigate_unanswered,
         navigate_ended_under_call_is_dropped,
         navigate_halt_without_redirect_loads_full_page,
+        full_load_of_a_double_slash_path_stays_on_this_origin,
         navigate_halt_redirect_replaces_history_entry,
         navigate_halt_redirect_loop_loads_full_page,
         navigate_halt_redirect_count_ends_at_full_load,
@@ -363,7 +383,7 @@ push_after_navigate_barrier_ships_after_replace(Config) when is_list(Config) ->
     ?assertMatch([[?OP_REPLACE, ~"counter", _]], ops(Frame)),
     Push =
         receive
-            {arizona_push, _, _, _, _} = P -> P
+            {arizona_push, _, _, _, _, _} = P -> P
         after 2000 -> error(no_new_page_push)
         end,
     {reply, PushFrame, _Socket2} = arizona_socket:handle_info(Push, Socket1),
@@ -386,12 +406,96 @@ navigate_flushes_deferred_resync(Config) when is_list(Config) ->
     ),
     nothing_left_queued().
 
+fingerprints_announced_once_per_connection(Config) when is_list(Config) ->
+    %% The announcement reaches the live process by a cast, so nothing would hold back
+    %% a client that kept sending it: only the first is taken, on a first connect and
+    %% on a reconnect that waits for it alike, and also after another frame settled
+    %% that wait. A repeat is ignored, not an error.
+    Fps = iolist_to_binary(json:encode([~"cached_fps", [~"fp1"]])),
+    Flagged = #{reconnect => true, fps_follow => true},
+    [
+        begin
+            Req = arizona_req_test_adapter:new(),
+            {reply, _, Socket0} = arizona_socket:init(arizona_root_counter, #{}, Req, Opts),
+            Socket1 = lists:foldl(
+                fun(Frame, S) -> next_socket(arizona_socket:handle_in(Frame, S)) end,
+                Socket0,
+                First
+            ),
+            Pid = arizona_socket:live_pid(Socket1),
+            ok = sys:suspend(Pid),
+            {ok, Socket2} = arizona_socket:handle_in(Fps, Socket1),
+            {messages, Queued} = process_info(Pid, messages),
+            ?assertEqual({Opts, First, Casts}, {Opts, First, length(Queued)}),
+            {ok, _} = arizona_socket:handle_in(Fps, Socket2),
+            ?assertEqual({messages, Queued}, process_info(Pid, messages)),
+            ok = sys:resume(Pid)
+        end
+     || {Opts, First, Casts} <:- [
+            {#{}, [], 1},
+            {#{}, [Fps], 0},
+            {Flagged, [Fps], 0},
+            {Flagged, [~"0"], 1}
+        ]
+    ].
+
+over_long_navigation_loads_full_page(Config) when is_list(Config) ->
+    %% HTTP bounds the request line, so a path and query past what one carries are not
+    %% resolved over the socket either: the frame is answered with the load of its URL
+    %% and the page on screen stays live. One that just fits is served in place.
+    Self = self(),
+    Step = fun(Req, B) ->
+        Self ! resolved,
+        {cont, Req, B}
+    end,
+    Req = arizona_req_test_adapter:new(#{
+        routes => #{~"/rc" => {arizona_root_counter, #{middlewares => [Step]}}}
+    }),
+    [
+        begin
+            {reply, _, Socket0} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
+            Fits = binary:copy(~"q", 8192 - byte_size(~"/rc")),
+            Socket1 = next_socket(
+                arizona_socket:handle_in(nav_frame(Verb, ~"/rc", Fits, 1), Socket0)
+            ),
+            receive
+                resolved -> ok
+            after 0 -> error({not_served_in_place, Verb})
+            end,
+            Long = <<Fits/binary, "q">>,
+            {reply, Frame, Socket2} =
+                arizona_socket:handle_in(nav_frame(Verb, ~"/rc", Long, 2), Socket1),
+            Url = <<"/rc?", Long/binary>>,
+            ?assertEqual(
+                #{
+                    ~"r" => 2,
+                    ~"e" => [
+                        [?EFFECT_NAVIGATE, Url, #{~"full" => true, ~"replace" => true}]
+                    ]
+                },
+                decode(Frame)
+            ),
+            {reply, _, _} = arizona_socket:handle_in(event_frame(null, ~"inc", 3), Socket2),
+            nothing_left_queued()
+        end
+     || Verb <- [~"navigate", ~"patch"]
+    ].
+
+next_socket({ok, Socket}) -> Socket;
+next_socket({reply, _Frame, Socket}) -> Socket;
+next_socket({reply_many, _Frames, Socket}) -> Socket.
+
+nav_frame(Verb, Path, Qs, Ref) ->
+    iolist_to_binary(json:encode([Verb, #{~"path" => Path, ~"qs" => Qs}, Ref])).
+
 foreign_id_push_folded_into_event_reply(Config) when is_list(Config) ->
     %% The drain takes every push queued before the barrier, whatever view id it
     %% names, each tagged with its own -- not only the root's.
     Req = arizona_req_test_adapter:new(),
     {reply, _, Socket0} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
-    self() ! {arizona_push, ~"other", [[?OP_TEXT, ~"0", ~"x"]], [], {[], []}},
+    self() !
+        {arizona_push, ~"other", [[?OP_TEXT, ~"0", ~"x"]], [], {[], []},
+            erlang:monotonic_time(millisecond)},
     EventFrame = iolist_to_binary(json:encode([~"counter", ~"inc", #{}])),
     {reply_many, [Push, Frame], _Socket1} = arizona_socket:handle_in(EventFrame, Socket0),
     ?assertMatch(
@@ -443,7 +547,7 @@ push_effects(Effects, Socket0) ->
     Pid ! {show_card_with, ~"x", Effects},
     Push =
         receive
-            {arizona_push, _, _, _, _} = P -> P
+            {arizona_push, _, _, _, _, _} = P -> P
         after 2000 -> error(no_push)
         end,
     {reply, Frame, Socket} = arizona_socket:handle_info(Push, Socket0),
@@ -1109,6 +1213,66 @@ navigate_on_crashed_live_process_closes_crash(Config) when is_list(Config) ->
         end)
     ).
 
+%% The socket's own line for the crash its event caused: named, without what was typed.
+crash_log_holds_no_payload(Config) when is_list(Config) ->
+    HandlerId = ?FUNCTION_NAME,
+    {reply, _, Socket} = arizona_socket:init(
+        arizona_live_secrets, #{}, arizona_req_test_adapter:new(), #{}
+    ),
+    ok = logger:add_handler(HandlerId, arizona_test_log_handler, #{
+        level => error, config => #{pid => self()}
+    }),
+    try
+        Frame = json:encode([null, ~"no_such_event", #{password => ~"typed-secret"}]),
+        {_Frames, {close, 4500, _, _}} = settle(
+            arizona_socket:handle_in(iolist_to_binary(Frame), Socket), Socket
+        ),
+        Text = iolist_to_binary([
+            logger_formatter:format(E, #{single_line => false})
+         || E <- socket_log_events()
+        ]),
+        ?assertMatch({_, _}, binary:match(Text, ~"no_such_event")),
+        ?assertEqual(nomatch, binary:match(Text, ~"typed-secret")),
+        ?assertEqual(nomatch, binary:match(Text, ~"session-secret"))
+    after
+        ok = logger:remove_handler(HandlerId)
+    end.
+
+%% A crash of the socket's own: a navigate's middleware returning the wrong shape.
+middleware_crash_log_holds_no_binding(Config) when is_list(Config) ->
+    HandlerId = ?FUNCTION_NAME,
+    Wrong = fun(_Req, Bindings) -> {oops, Bindings#{token => ~"session-secret"}} end,
+    Req = arizona_req_test_adapter:new(#{
+        routes => #{~"/next" => {arizona_root_counter, #{middlewares => [Wrong]}}}
+    }),
+    {reply, _, Socket} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
+    ok = logger:add_handler(HandlerId, arizona_test_log_handler, #{
+        level => error, config => #{pid => self()}
+    }),
+    try
+        _ = settle(arizona_socket:handle_in(navigate_frame(~"/next"), Socket), Socket),
+        Text = iolist_to_binary([
+            logger_formatter:format(E, #{single_line => false})
+         || E <- socket_log_events()
+        ]),
+        ?assertMatch({_, _}, binary:match(Text, ~"case_clause")),
+        ?assertMatch({_, _}, binary:match(Text, ~"token")),
+        ?assertEqual(nomatch, binary:match(Text, ~"session-secret"))
+    after
+        ok = logger:remove_handler(HandlerId)
+    end.
+
+%% The error events of this process, which is the socket's.
+socket_log_events() ->
+    Self = self(),
+    receive
+        {arizona_test_log_handler, #{meta := #{pid := Self}} = Event} ->
+            [Event | socket_log_events()];
+        {arizona_test_log_handler, _Other} ->
+            socket_log_events()
+    after 0 -> []
+    end.
+
 %% A view whose template crashes on an event closes 4500, and the crash log names
 %% the template line the crash came from.
 live_crash_log_names_template_line(Config) when is_list(Config) ->
@@ -1452,7 +1616,7 @@ interleave_add_then_move(Socket0, [N | Rest]) ->
     %% ...and is not lost: it follows in its own frame, after the insert, with a
     %% `null` after-ref (move to the front).
     receive
-        {arizona_push, _, _, _, _} = Push ->
+        {arizona_push, _, _, _, _, _} = Push ->
             {reply, PushFrame, _Socket1} = arizona_socket:handle_info(Push, Socket),
             #{~"o" := PushOps} = json:decode(iolist_to_binary(PushFrame)),
             ?assertMatch([[?OP_MOVE, _, Id, null]], PushOps)
@@ -1487,7 +1651,7 @@ child_push_scoped_to_emitting_view(Config) when is_list(Config) ->
 child_push_target(Pid, Socket, ViewId) ->
     Pid ! {arizona_view, ViewId, close},
     receive
-        {arizona_push, _, _, _, _} = Push ->
+        {arizona_push, _, _, _, _, _} = Push ->
             {reply, Frame, _Socket} = arizona_socket:handle_info(Push, Socket),
             #{~"o" := [[?OP_TEXT, Target, _Value]]} = json:decode(iolist_to_binary(Frame)),
             Target
@@ -1553,7 +1717,7 @@ unencodable_push_closes_crash(Config) when is_list(Config) ->
             arizona_socket:live_pid(Socket0) ! {set_count, ?BAD_UTF8},
             Push =
                 receive
-                    {arizona_push, _, _, _, _} = Msg -> Msg
+                    {arizona_push, _, _, _, _, _} = Msg -> Msg
                 after 1000 -> error({no_push, Handler})
                 end,
             ?assertMatch(
@@ -1954,6 +2118,34 @@ handler_flash_dropped_loudly_on_halt_without_redirect(Config) when is_list(Confi
     after
         ok = logger:remove_handler(HandlerId)
     end.
+
+%% The client resolves `/.//host/x` to the path `//host/x`, which `location_kind/1`
+%% rightly calls local, and asks for it. Loaded as written it would be a URL on another
+%% host, so the socket must name a path here when it echoes it (no route, other layouts).
+full_load_of_a_double_slash_path_stays_on_this_origin(Config) when is_list(Config) ->
+    Req = arizona_req_test_adapter:new(#{
+        routes => #{
+            ~"//evil.example/layout" =>
+                {arizona_root_counter, #{
+                    layouts => [{arizona_outer_layout, render}]
+                }}
+        }
+    }),
+    {reply, _, Socket} = arizona_socket:init(arizona_timer, #{}, Req, #{}),
+    Page = ~"https://app.example/page",
+    [
+        begin
+            {reply, Frame, _} = arizona_socket:handle_in(ToFrame(Path), Socket),
+            [[?EFFECT_NAVIGATE, Url, #{~"full" := true}]] = effects(Frame),
+            ?assertEqual({<<"/.", Path/binary>>, ~"app.example"}, {
+                Url, maps:get(host, uri_string:parse(uri_string:resolve(Url, Page)))
+            })
+        end
+     || Path <- [~"//evil.example/x", ~"//evil.example/layout"],
+        ToFrame <- [fun navigate_frame/1, fun patch_frame/1]
+    ],
+    {reply, Backslash, _} = arizona_socket:handle_in(navigate_frame(~"/\\evil.example"), Socket),
+    ?assertMatch([[?EFFECT_NAVIGATE, ~"/./\\evil.example", _]], effects(Backslash)).
 
 navigate_halt_without_redirect_loads_full_page(Config) when is_list(Config) ->
     %% A middleware that halts with no redirect has a response only HTTP can
@@ -2417,7 +2609,9 @@ ref_rides_event_reply(Config) when is_list(Config) ->
 ref_rides_reply_after_drained_push_frame(Config) when is_list(Config) ->
     Req = arizona_req_test_adapter:new(),
     {reply, _, Socket0} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
-    self() ! {arizona_push, ~"other", [[?OP_TEXT, ~"0", ~"x"]], [], {[~"az-probe"], []}},
+    self() !
+        {arizona_push, ~"other", [[?OP_TEXT, ~"0", ~"x"]], [], {[~"az-probe"], []},
+            erlang:monotonic_time(millisecond)},
     {reply_many, [Push, Reply], Socket1} =
         arizona_socket:handle_in(event_frame(~"counter", ~"noop", 9), Socket0),
     ?assertEqual(
@@ -2425,14 +2619,18 @@ ref_rides_reply_after_drained_push_frame(Config) when is_list(Config) ->
     ),
     ?assertEqual(#{~"r" => 9}, decode(Reply)),
     nothing_left_queued(),
-    self() ! {arizona_push, ~"other", [[?OP_TEXT, ~"0", ~"y"]], [], {[], []}},
+    self() !
+        {arizona_push, ~"other", [[?OP_TEXT, ~"0", ~"y"]], [], {[], []},
+            erlang:monotonic_time(millisecond)},
     {reply_many, [Push2, Reply2], Socket2} =
         arizona_socket:handle_in(event_frame(~"counter", ~"inc", 10), Socket1),
     ?assertEqual(#{~"o" => [[?OP_TEXT, ~"other:0", ~"y"]]}, decode(Push2)),
     ?assertMatch(#{~"r" := 10, ~"o" := [[?OP_TEXT, _, ~"1"]]}, decode(Reply2)),
     nothing_left_queued(),
     %% An untagged event: the same two frames, neither carrying a ref.
-    self() ! {arizona_push, ~"other", [[?OP_TEXT, ~"0", ~"z"]], [], {[], []}},
+    self() !
+        {arizona_push, ~"other", [[?OP_TEXT, ~"0", ~"z"]], [], {[], []},
+            erlang:monotonic_time(millisecond)},
     {reply_many, [Push3, Reply3], _Socket3} =
         arizona_socket:handle_in(event_frame(~"counter", ~"inc"), Socket2),
     ?assertEqual(#{~"o" => [[?OP_TEXT, ~"other:0", ~"z"]]}, decode(Push3)),
@@ -2447,7 +2645,9 @@ ref_not_carried_onto_later_push(Config) when is_list(Config) ->
     {reply, _, Socket1} = arizona_socket:handle_in(event_frame(~"counter", ~"inc", 1), Socket0),
     {reply, _, Socket2} = arizona_socket:handle_in(event_frame(~"counter", ~"noop", 2), Socket1),
     {reply, Push, _Socket3} = arizona_socket:handle_info(
-        {arizona_push, ~"counter", [[?OP_TEXT, ~"0", ~"x"]], [], {[], []}}, Socket2
+        {arizona_push, ~"counter", [[?OP_TEXT, ~"0", ~"x"]], [], {[], []},
+            erlang:monotonic_time(millisecond)},
+        Socket2
     ),
     ?assertEqual(#{~"o" => [[?OP_TEXT, ~"counter:0", ~"x"]]}, decode(Push)).
 
@@ -2583,7 +2783,9 @@ ref_leads_every_reply_shape(Config) when is_list(Config) ->
         fun({PushOps, PushEffects, Observed, Keys}) ->
             Req = arizona_req_test_adapter:new(),
             {reply, _, Socket} = arizona_socket:init(arizona_root_counter, #{}, Req, #{}),
-            self() ! {arizona_push, ~"other", PushOps, PushEffects, Observed},
+            self() !
+                {arizona_push, ~"other", PushOps, PushEffects, Observed,
+                    erlang:monotonic_time(millisecond)},
             {reply_many, [Push, Frame], _} =
                 arizona_socket:handle_in(event_frame(~"counter", ~"noop", 5), Socket),
             ?assertEqual(Keys, lists:sort(maps:keys(decode(Push)))),
@@ -2752,7 +2954,7 @@ count_logs(N) ->
 settle({ok, Socket0}, Socket) ->
     Pid = arizona_socket:live_pid(Socket),
     receive
-        {arizona_push, _, _, _, _} = Push ->
+        {arizona_push, _, _, _, _, _} = Push ->
             case arizona_socket:handle_info(Push, Socket0) of
                 {reply, Frame, Socket1} ->
                     {Frames, Close} = settle({ok, Socket1}, Socket),

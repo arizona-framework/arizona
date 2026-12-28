@@ -400,7 +400,7 @@ describe('applyOps -- destructive ops on a marker-only target', () => {
         warn.mockRestore();
     });
 
-    it('refuses the real stream-among-siblings OP_REPLACE instead of wiping the view', () => {
+    it('refuses an OP_REPLACE naming a slot instead of a view', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         setupSiblings();
         const before = sibRoot().innerHTML;

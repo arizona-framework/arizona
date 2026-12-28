@@ -9,11 +9,16 @@
     state_accumulates_across_calls/1,
     error_outcome_threads_state/1,
     crash_preserves_prior_state/1,
+    crash_reports_leave_values_out/1,
+    unencodable_result_log_leaves_values_out/1,
+    status_leaves_values_out/1,
     resource_read_threads_state/1,
     prompt_get_threads_state/1,
     stop_removes_registration/1,
     stale_pid_is_swept/1,
     count_sweeps_dead_sessions/1,
+    lookup_finds_a_session_of_its_route_only/1,
+    count_spans_captured_values/1,
     idle_ttl_terminates/1,
     ignores_unknown_messages/1,
     notify_pushes_to_channel/1,
@@ -28,6 +33,11 @@
     cancel_stops_streaming_tool/1,
     cancel_unknown_id_is_noop/1,
     streaming_worker_crash_errors_conn/1,
+    streaming_conn_death_cancels/1,
+    streaming_id_in_flight_refused/1,
+    buffered_id_in_flight_refused/1,
+    stale_streaming_done_ignored/1,
+    streaming_cap_rejects/1,
     dispatch_bounded_timeout/1,
     streaming_tool_holds_session/1,
     terminate_kills_streaming_worker/1,
@@ -68,11 +78,16 @@ all() ->
         state_accumulates_across_calls,
         error_outcome_threads_state,
         crash_preserves_prior_state,
+        crash_reports_leave_values_out,
+        unencodable_result_log_leaves_values_out,
+        status_leaves_values_out,
         resource_read_threads_state,
         prompt_get_threads_state,
         stop_removes_registration,
         stale_pid_is_swept,
         count_sweeps_dead_sessions,
+        lookup_finds_a_session_of_its_route_only,
+        count_spans_captured_values,
         idle_ttl_terminates,
         ignores_unknown_messages,
         notify_pushes_to_channel,
@@ -87,6 +102,11 @@ all() ->
         cancel_stops_streaming_tool,
         cancel_unknown_id_is_noop,
         streaming_worker_crash_errors_conn,
+        streaming_conn_death_cancels,
+        streaming_id_in_flight_refused,
+        buffered_id_in_flight_refused,
+        stale_streaming_done_ignored,
+        streaming_cap_rejects,
         dispatch_bounded_timeout,
         streaming_tool_holds_session,
         terminate_kills_streaming_worker,
@@ -176,6 +196,98 @@ crash_preserves_prior_state(_Config) ->
     ),
     ?assertEqual({false, ~"2"}, count_call(Pid, 3, #{})).
 
+%% What gen_server, proc_lib and the supervisor print of a session that crashes, and the
+%% reason `stop/1` exits with, name the callback and hold nothing a client sent.
+crash_reports_leave_values_out(_Config) ->
+    Id = ~"session-id-secret",
+    {module, _} = code:ensure_loaded(arizona_mcp_secrets_server),
+    Start = fun(State) ->
+        Session = (session())#{mod := arizona_mcp_secrets_server, state := State},
+        arizona_mcp_sup:start_session(Id, Session, opts(#{}))
+    end,
+    Sent = #{~"token" => ~"typed-secret"},
+    Stopped = logged(fun() ->
+        {ok, Pid} = Start(Sent),
+        ok = sys:suspend(Pid),
+        ok = arizona_mcp_session:notify(Pid, ~"m", #{~"a" => ~"queued-secret"}),
+        try
+            arizona_mcp_session:stop(Pid)
+        catch
+            exit:Reason -> Reason
+        end
+    end),
+    NotStarted = logged(fun() -> Start(Sent#{bad_channels => true}) end),
+    %% The row, not `lookup/1`, which sweeps a dead session's.
+    ?assertEqual([], ets:lookup(arizona_mcp_sessions, Id)),
+    [
+        begin
+            ?assertMatch({Name, {_, _}}, {Name, binary:match(Text, Name)}),
+            [
+                ?assertEqual({Name, Secret, nomatch}, {Name, Secret, binary:match(Text, Secret)})
+             || Secret <- [Id, ~"typed-secret", ~"queued-secret"]
+            ]
+        end
+     || {Name, Text} <- [
+            {~"Generic server", Stopped},
+            {~"child_terminated", Stopped},
+            {~"arizona_mcp_secrets_server:terminate/2", Stopped},
+            {~"arizona_mcp_secrets_server:channels/1", NotStarted}
+        ]
+    ].
+
+%% A result no JSON can hold is logged by its shape, however deep in it the value is.
+unencodable_result_log_leaves_values_out(_Config) ->
+    Session = (session())#{mod := arizona_mcp_secrets_server, state := #{}},
+    Text = logged(fun() ->
+        _Frame = arizona_mcp_handler:run_streaming_tool(
+            Session, ~"nested", #{~"to" => ~"typed-secret"}, 1, #{token => 1, to => self()}
+        ),
+        ok
+    end),
+    ?assertMatch({_, _}, binary:match(Text, ~"{unsupported_type,{hello,'...'}}")),
+    ?assertEqual(nomatch, binary:match(Text, ~"typed-secret")).
+
+status_leaves_values_out(_Config) ->
+    {_Id, Pid} = start(60000),
+    State = sys:get_state(Pid),
+    ?assertEqual(
+        #{
+            state => #{mod => arizona_mcp_test_server},
+            message => {dispatch, ~"tools/call", #{~"arguments" => '...'}, 1},
+            reason => {badmatch, 1},
+            log => []
+        },
+        arizona_mcp_session:format_status(#{
+            state => State,
+            message => {dispatch, ~"tools/call", #{~"arguments" => ~"typed-secret"}, 1},
+            reason => {badmatch, 1},
+            log => [~"typed-secret"]
+        })
+    ).
+
+%% What `Fun` logs, as the default formatter prints it, with the value it returns.
+logged(Fun) ->
+    ok = logger:add_handler(?MODULE, arizona_test_log_handler, #{
+        level => warning, config => #{pid => self()}
+    }),
+    try
+        Value = Fun(),
+        %% The supervisor logs a child's crash after the caller has its answer.
+        _ = supervisor:which_children(arizona_mcp_sup),
+        iolist_to_binary([
+            [logger_formatter:format(E, #{single_line => false}) || E <- log_events()],
+            io_lib:format("~0tp", [Value])
+        ])
+    after
+        ok = logger:remove_handler(?MODULE)
+    end.
+
+log_events() ->
+    receive
+        {arizona_test_log_handler, Event} -> [Event | log_events()]
+    after 0 -> []
+    end.
+
 resource_read_threads_state(_Config) ->
     {_Id, Pid} = start(60000),
     %% A stateful resource read threads its returned state back too.
@@ -210,16 +322,46 @@ count_sweeps_dead_sessions(_Config) ->
     %% never presents that id again, so lookup/1's lazy sweep can't fire -- yet
     %% the row must not consume max_sessions capacity forever: count/1 sweeps
     %% dead pids itself.
-    RouteKey = ~"/count-sweep",
-    {_Id, Pid} = start_opts(#{route_key => RouteKey}),
-    ?assertEqual(1, arizona_mcp_session_registry:count(RouteKey)),
+    Route = ~"/count-sweep",
+    {_Id, Pid} = start_opts(#{route_key => {Route, #{}}}),
+    ?assertEqual(1, arizona_mcp_session_registry:count(Route)),
     Ref = erlang:monitor(process, Pid),
     exit(Pid, kill),
     receive
         {'DOWN', Ref, process, Pid, _} -> ok
     after 5000 -> ct:fail(session_did_not_die)
     end,
-    ?assertEqual(0, arizona_mcp_session_registry:count(RouteKey)).
+    ?assertEqual(0, arizona_mcp_session_registry:count(Route)).
+
+%% A session is the route's that opened it, under the values its path captured;
+%% the app's own `lookup/1` finds it by id alone.
+lookup_finds_a_session_of_its_route_only(_Config) ->
+    Key = {#{path => ~"/t/:tenant/mcp"}, #{~"tenant" => ~"a"}},
+    {Id, Pid} = start_opts(#{route_key => Key}),
+    ?assertEqual({ok, Pid}, arizona_mcp_session_registry:lookup(Id, Key)),
+    ?assertEqual({ok, Pid}, arizona_mcp_session_registry:lookup(Id)),
+    [
+        ?assertEqual(error, arizona_mcp_session_registry:lookup(Id, Other))
+     || Other <- [
+            {#{path => ~"/other"}, #{~"tenant" => ~"a"}},
+            {#{path => ~"/t/:tenant/mcp"}, #{~"tenant" => ~"b"}}
+        ]
+    ],
+    ok = exit_and_wait(Pid),
+    ?assertEqual(error, arizona_mcp_session_registry:lookup(Id, Key)).
+
+%% The cap counts the declared route, whatever its path captured. The option
+%% values are data, though a match pattern would read them as a wildcard.
+count_spans_captured_values(_Config) ->
+    Route = #{path => ~"/count/:t", extra => '_'},
+    Other = Route#{extra => '$1'},
+    {_, A} = start_opts(#{route_key => {Route, #{~"t" => ~"a"}}}),
+    {_, B} = start_opts(#{route_key => {Route, #{~"t" => ~"b"}}}),
+    {_, C} = start_opts(#{route_key => {Other, #{~"t" => ~"a"}}}),
+    ?assertEqual(2, arizona_mcp_session_registry:count(Route)),
+    ?assertEqual(1, arizona_mcp_session_registry:count(Other)),
+    [ok = arizona_mcp_session:stop(Pid) || Pid <- [A, B, C]],
+    ?assertEqual(0, arizona_mcp_session_registry:count(Route)).
 
 idle_ttl_terminates(_Config) ->
     {Id, Pid} = start(100),
@@ -348,8 +490,7 @@ log_respects_set_level(_Config) ->
 cancel_stops_streaming_tool(_Config) ->
     {_Id, Pid} = start(60000),
     ConnPid = self(),
-    %% Start a blocking streaming tool in a worker, then cancel it by id. The
-    %% casts are ordered, so the worker is registered before the cancel.
+    %% Start a blocking streaming tool in a worker, then cancel it by id.
     ok = arizona_mcp_session:start_streaming_tool(Pid, ~"block", #{}, 7, ~"tok", ConnPid),
     ok = arizona_mcp_session:cancel(Pid, 7),
     %% The POST loop (us) is told to stop and gets no result.
@@ -380,6 +521,119 @@ streaming_worker_crash_errors_conn(_Config) ->
             ?assertNotEqual(nomatch, binary:match(Bin, ~"\"code\":-32603"))
     after 5000 -> ct:fail(no_error_result)
     end.
+
+%% A POST loop that dies with no disconnect to report cannot cancel its call, so
+%% the session does: the worker dies, and its id and its place under the cap are
+%% free again.
+streaming_conn_death_cancels(_Config) ->
+    {_Id, Pid} = start_opts(#{max_pending => 1}),
+    Conn = spawn(timer, sleep, [infinity]),
+    Worker = start_block(Pid, 7, Conn),
+    WRef = erlang:monitor(process, Worker),
+    ok = exit_and_wait(Conn),
+    receive
+        {'DOWN', WRef, process, Worker, killed} -> ok
+    after 5000 -> ct:fail(worker_not_killed)
+    end,
+    ?assertMatch({reply, _}, arizona_mcp_session:dispatch(Pid, ~"ping", #{}, 7)),
+    _ = start_block(Pid, 7, self()),
+    ok = arizona_mcp_session:stop(Pid).
+
+%% A second request under the id of a running stream is refused, streaming or
+%% not; the first stays tracked, so it is still cancellable and dies with the
+%% session.
+streaming_id_in_flight_refused(_Config) ->
+    {_Id, Pid} = start(60000),
+    Worker = start_block(Pid, 7, self()),
+    ?assertMatch(
+        {error, #{~"id" := 7, ~"error" := #{~"code" := -32600}}},
+        arizona_mcp_session:start_streaming_tool(
+            Pid, ~"block", #{watch => self()}, 7, ~"tok", self()
+        )
+    ),
+    receive
+        {block_started, _} -> ct:fail(second_stream_started)
+    after 100 -> ok
+    end,
+    [
+        ?assertMatch(
+            {error, #{~"error" := #{~"code" := -32600}}},
+            arizona_mcp_session:dispatch(Pid, Method, Params, 7)
+        )
+     || {Method, Params} <:- [
+            {~"ping", #{}}, {~"resources/subscribe", #{~"uri" => ~"mem://dup"}}
+        ]
+    ],
+    WRef = erlang:monitor(process, Worker),
+    ok = arizona_mcp_session:cancel(Pid, 7),
+    receive
+        {'DOWN', WRef, process, Worker, killed} -> ok
+    after 5000 -> ct:fail(worker_not_killed)
+    end,
+    %% The id is free once its request is done.
+    ?assertMatch({reply, _}, arizona_mcp_session:dispatch(Pid, ~"ping", #{}, 7)).
+
+%% The same for a buffered request, running (7) or waiting its turn (8).
+buffered_id_in_flight_refused(_Config) ->
+    {_Id, Pid} = start(60000),
+    Self = self(),
+    Params = #{~"name" => ~"block", ~"arguments" => #{watch => Self}},
+    _C1 = spawn(fun() ->
+        Self ! {r1, arizona_mcp_session:dispatch(Pid, ~"tools/call", Params, 7)}
+    end),
+    receive
+        {block_started, _} -> ok
+    after 5000 -> ct:fail(block_did_not_start)
+    end,
+    _C2 = spawn(fun() -> Self ! {r2, arizona_mcp_session:dispatch(Pid, ~"ping", #{}, 8)} end),
+    timer:sleep(50),
+    [
+        begin
+            ?assertMatch(
+                {error, #{~"error" := #{~"code" := -32600}}},
+                arizona_mcp_session:dispatch(Pid, ~"ping", #{}, Id, 1000)
+            ),
+            ?assertMatch(
+                {error, #{~"error" := #{~"code" := -32600}}},
+                arizona_mcp_session:start_streaming_tool(
+                    Pid, ~"block", #{}, Id, ~"tok", self()
+                )
+            )
+        end
+     || Id <- [7, 8]
+    ],
+    ok = arizona_mcp_session:cancel(Pid, 7),
+    receive
+        {r2, R2} -> ?assertMatch({reply, _}, R2)
+    after 5000 -> ct:fail(queued_not_run)
+    end.
+
+%% A worker cancelled as it finished reports late, when its id may name a new
+%% stream: that one stays tracked.
+stale_streaming_done_ignored(_Config) ->
+    {_Id, Pid} = start(60000),
+    Worker = start_block(Pid, 7, self()),
+    Pid ! {streaming_done, self(), 7},
+    WRef = erlang:monitor(process, Worker),
+    ok = arizona_mcp_session:cancel(Pid, 7),
+    receive
+        {'DOWN', WRef, process, Worker, killed} -> ok
+    after 5000 -> ct:fail(worker_untracked)
+    end.
+
+%% `max_pending` caps the running streams too, apart from the buffered queue.
+streaming_cap_rejects(_Config) ->
+    {_Id, Pid} = start_opts(#{max_pending => 2}),
+    _ = start_block(Pid, 1, self()),
+    _ = start_block(Pid, 2, self()),
+    ?assertMatch(
+        {error, #{~"id" := 3, ~"error" := #{~"message" := ~"Session overloaded"}}},
+        arizona_mcp_session:start_streaming_tool(Pid, ~"block", #{}, 3, ~"tok", self())
+    ),
+    ?assertMatch({reply, _}, arizona_mcp_session:dispatch(Pid, ~"ping", #{}, 4)),
+    ok = arizona_mcp_session:cancel(Pid, 1),
+    _ = start_block(Pid, 3, self()),
+    ok = arizona_mcp_session:stop(Pid).
 
 notify_unencodable_is_dropped(_Config) ->
     {_Id, Pid} = start(60000),
@@ -834,7 +1088,7 @@ terminate_calls_app(_Config) ->
         buffer_max => 256,
         max_pending => 100,
         keepalive_ms => infinity,
-        route_key => ~"/test"
+        route_key => {~"/test", #{}}
     },
     {ok, Pid} = arizona_mcp_sup:start_session(Id, Session, SessionOpts),
     ok = arizona_mcp_session:stop(Pid),
@@ -861,7 +1115,7 @@ supervisor_shutdown_runs_terminate(_Config) ->
         buffer_max => 256,
         max_pending => 100,
         keepalive_ms => infinity,
-        route_key => ~"/test"
+        route_key => {~"/test", #{}}
     },
     {ok, Pid} = arizona_mcp_sup:start_session(Id, Session, SessionOpts),
     ok = arizona_mcp_session:start_streaming_tool(
@@ -932,6 +1186,24 @@ session_kill_reaps_workers(_Config) ->
 %% Helpers
 %% --------------------------------------------------------------------
 
+%% Start a blocking streaming call fed to `Conn`, returning its worker.
+start_block(Pid, Id, Conn) ->
+    ok = arizona_mcp_session:start_streaming_tool(
+        Pid, ~"block", #{watch => self()}, Id, ~"tok", Conn
+    ),
+    receive
+        {block_started, Worker} -> Worker
+    after 5000 -> ct:fail(worker_did_not_start)
+    end.
+
+exit_and_wait(Pid) ->
+    Ref = erlang:monitor(process, Pid),
+    true = exit(Pid, kill),
+    receive
+        {'DOWN', Ref, process, Pid, _} -> ok
+    after 5000 -> ct:fail(still_alive)
+    end.
+
 no_more_events() ->
     receive
         {mcp_event, _} -> ct:fail(unexpected_event)
@@ -976,15 +1248,18 @@ start(TtlMs, BufferMax) ->
 %% set just the knob it exercises (e.g. `max_pending`, `keepalive_ms`).
 start_opts(Overrides) ->
     Id = integer_to_binary(erlang:unique_integer([positive])),
+    {ok, Pid} = arizona_mcp_sup:start_session(Id, session(), opts(Overrides)),
+    {Id, Pid}.
+
+opts(Overrides) ->
     Base = #{
         ttl_ms => 60000,
         buffer_max => 256,
         max_pending => 100,
         keepalive_ms => infinity,
-        route_key => ~"/test"
+        route_key => {~"/test", #{}}
     },
-    {ok, Pid} = arizona_mcp_sup:start_session(Id, session(), maps:merge(Base, Overrides)),
-    {Id, Pid}.
+    maps:merge(Base, Overrides).
 
 recv_event() ->
     receive

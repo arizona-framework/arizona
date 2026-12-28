@@ -51,6 +51,14 @@ from state: focus a field, set the title, start a transition, copy to the
 clipboard. It is the same reasoning behind there being deliberately no
 `set_text`/`set_html` -- writing content from an effect would fight the diff
 engine, which is authoritative for what a view shows.
+
+## Selectors
+
+A `Selector` is any CSS selector, and most commands act on every element it matches. So
+one built from user data can match more than intended: with
+`hide(<<"#item-", Id/binary>>)`, an `Id` of `x, .notice` hides every notice too. Build
+selectors from ids the app generates, or refuse one holding anything but letters, digits,
+`_` and `-`.
 """.
 -behaviour(arizona_command_builder).
 
@@ -471,7 +479,13 @@ applied on **any** status, as if raised by the trigger but with none of its fiel
 they go to the view the trigger's own events go to (its `az-target`, else its
 enclosing view), and a `fetch` among them posts no form. `on_error` (and
 an `arizona:fetch-error` DOM event) runs only when there is no usable effects body
--- a non-JSON page, an empty non-2xx, or a network failure.
+-- a response that is not `application/json`, an empty non-2xx, one a redirect took
+to another origin, or a network failure.
+
+The effects run as the app's own, so they are taken only from the origin the request
+was sent to: an endpoint that redirects where a request parameter says does not let
+another site run commands in the page. A cross-origin endpoint named in `fetch/2`
+itself is the app's choice, and its answer is applied.
 
 To re-render the live view, return an `arizona_js:push_event` in the response: the
 client relays it over the existing WebSocket and the view re-renders through its

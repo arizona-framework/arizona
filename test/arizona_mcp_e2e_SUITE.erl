@@ -46,11 +46,19 @@
     session_delete_releases_channel_get/1,
     session_buffered_cancel_frees_request/1,
     session_max_sessions_503/1,
+    session_of_another_route_404/1,
+    session_of_another_tenant_404/1,
+    session_url_spellings_are_one_route/1,
+    session_survives_route_recompile/1,
+    session_stream_id_in_flight_refused/1,
     auth_missing_token_401/1,
     auth_valid_token_ok/1,
     session_init_crash_internal_error/1,
     stateless_streaming_init_crash_internal_error/1
 ]).
+
+%% The `auth` hook of `/t/:tenant/mcp`.
+-export([tenant_auth/1]).
 
 -define(LISTENER, arizona_mcp_e2e).
 -define(ALLOWED_ORIGIN, ~"http://localhost:3000").
@@ -105,6 +113,11 @@ cases() ->
         session_delete_releases_channel_get,
         session_buffered_cancel_frees_request,
         session_max_sessions_503,
+        session_of_another_route_404,
+        session_of_another_tenant_404,
+        session_url_spellings_are_one_route,
+        session_survives_route_recompile,
+        session_stream_id_in_flight_refused,
         auth_missing_token_401,
         auth_valid_token_ok,
         session_init_crash_internal_error,
@@ -154,6 +167,15 @@ init_per_group(Group, Config) ->
             origins => [?ALLOWED_ORIGIN],
             sessions => true,
             max_sessions => 1
+        }},
+        {mcp, ~"/mcp-private", arizona_mcp_test_server, #{
+            sessions => true,
+            auth => Auth
+        }},
+        {mcp, ~"/t/:tenant/mcp", arizona_mcp_test_server, #{
+            sessions => true,
+            max_sessions => 2,
+            auth => {?MODULE, tenant_auth}
         }}
     ],
     {ok, Port} = arizona_conformance_driver:start(Driver, ?LISTENER, Routes, #{}),
@@ -690,8 +712,8 @@ session_death_releases_streaming_post(Config) ->
     ?assertNotEqual(nomatch, binary:match(Head, ~"200 OK")),
     %% Kill the session brutally: terminate/2 never runs, so only the conn
     %% loop's monitor on the session can release it. (The same monitor closes
-    %% the lookup-then-cast race -- a session dead before the cast delivers an
-    %% immediate 'DOWN' instead of leaving the loop waiting forever.)
+    %% the gap after the call that started the tool -- a session dead by then
+    %% delivers an immediate 'DOWN' instead of leaving the loop waiting forever.)
     {ok, Pid} = arizona_mcp_session_registry:lookup(SessionId),
     exit(Pid, kill),
     ?assertEqual(ended, wait_ended(Sock, 5000)),
@@ -758,6 +780,111 @@ session_max_sessions_503(Config) ->
     Deleted = request(Config, "DELETE", "/mcp-capped", session_header(SessionId), <<>>),
     ?assertEqual(204, status_code(Deleted)).
 
+%% A session opened behind one route's `auth` is unknown on every other route: the
+%% weaker one can neither use it, stream from it, cancel its requests nor end it.
+session_of_another_route_404(Config) ->
+    Token = "Authorization: Bearer let-me-in\r\n",
+    Opened = post(Config, "/mcp-private", Token, initialize_body()),
+    SessionId = header_value(Opened, ~"mcp-session-id"),
+    Header = session_header(SessionId),
+    ok = assert_unknown(Config, "/mcp-session", Header),
+    %% A cancel through the other route is accepted, as any notification, and
+    %% stops nothing.
+    Body = block_body(61),
+    Sock = stream_post(Config, "/mcp-private", [Header, Token], Body),
+    _Head = recv_until(Sock, ~"\r\n\r\n", 5000),
+    Cancel =
+        ~"""
+    {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":61}}
+    """,
+    ?assertEqual(202, status_code(post(Config, "/mcp-session", Header, Cancel))),
+    ?assertEqual(open, wait_ended(Sock, 300)),
+    ?assertEqual(202, status_code(post(Config, "/mcp-private", [Header, Token], Cancel))),
+    ?assertEqual(ended, wait_ended(Sock, 5000)),
+    ok = gen_tcp:close(Sock),
+    Deleted = request(Config, "DELETE", "/mcp-private", [Header, Token], <<>>),
+    ?assertEqual(204, status_code(Deleted)).
+
+%% One route, two tenants: `auth` passes each on its own path, and a session
+%% opened under one captured value is unknown under the other. Both count toward
+%% the route's `max_sessions`.
+session_of_another_tenant_404(Config) ->
+    As = fun(Tenant) -> ["X-Tenant: ", Tenant, "\r\n"] end,
+    [A, B] = [
+        begin
+            Opened = post(Config, "/t/" ++ Tenant ++ "/mcp", As(Tenant), initialize_body()),
+            header_value(Opened, ~"mcp-session-id")
+        end
+     || Tenant <- ["a", "b"]
+    ],
+    ?assertEqual(503, status_code(post(Config, "/t/c/mcp", As("c"), initialize_body()))),
+    ok = assert_unknown(Config, "/t/b/mcp", [session_header(A), As("b")]),
+    [
+        ?assertEqual(
+            204,
+            status_code(
+                request(
+                    Config,
+                    "DELETE",
+                    "/t/" ++ Tenant ++ "/mcp",
+                    [session_header(Id), As(Tenant)],
+                    <<>>
+                )
+            )
+        )
+     || {Tenant, Id} <:- [{"a", A}, {"b", B}]
+    ],
+    ok.
+
+tenant_auth(Req0) ->
+    {#{~"tenant" := Tenant}, Req} = arizona_req:bindings(Req0),
+    case arizona_req:headers(Req) of
+        {#{~"x-tenant" := Tenant}, _Req} -> ok;
+        _ -> {reject, 403}
+    end.
+
+%% `/mcp-capped/` and `//mcp-capped` are the declared route: they neither get an
+%% allowance of their own nor hide its sessions.
+session_url_spellings_are_one_route(Config) ->
+    Opened = post(Config, "/mcp-capped", [], initialize_body()),
+    Header = session_header(header_value(Opened, ~"mcp-session-id")),
+    [
+        begin
+            ?assertEqual(503, status_code(post(Config, Path, [], initialize_body()))),
+            ?assertEqual(200, status_code(post(Config, Path, Header, ping_body())))
+        end
+     || Path <- ["/mcp-capped/", "//mcp-capped", "/mcp-capped?x=1"]
+    ],
+    Deleted = request(Config, "DELETE", "//mcp-capped/", Header, <<>>),
+    ?assertEqual(204, status_code(Deleted)).
+
+%% A hot reload recompiles the listener's routes; the sessions open on them go on.
+session_survives_route_recompile(Config) ->
+    Header = session_header(open_session(Config, "/mcp-session")),
+    ok = arizona_server_registry:recompile_routes(),
+    ?assertEqual(200, status_code(post(Config, "/mcp-session", Header, ping_body()))).
+
+%% A second streaming call under a running one's id is answered as JSON, not
+%% streamed, and the first is still cancellable.
+session_stream_id_in_flight_refused(Config) ->
+    Header = session_header(open_session(Config)),
+    Sock = stream_post(Config, "/mcp-session", Header, block_body(62)),
+    _Head = recv_until(Sock, ~"\r\n\r\n", 5000),
+    Second = post(
+        Config,
+        "/mcp-session",
+        [Header, "Accept: application/json, text/event-stream\r\n"],
+        block_body(62)
+    ),
+    ?assertMatch(#{~"id" := 62, ~"error" := #{~"code" := -32600}}, body_json(Second)),
+    Cancel =
+        ~"""
+    {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":62}}
+    """,
+    ?assertEqual(202, status_code(post(Config, "/mcp-session", Header, Cancel))),
+    ?assertEqual(ended, wait_ended(Sock, 5000)),
+    gen_tcp:close(Sock).
+
 %% --------------------------------------------------------------------
 %% Auth-gated tests (/mcp-auth, auth => bearer hook)
 %% --------------------------------------------------------------------
@@ -795,6 +922,30 @@ stateless_streaming_init_crash_internal_error(Config) ->
 %% --------------------------------------------------------------------
 %% Helpers
 %% --------------------------------------------------------------------
+
+%% Every verb answers the session as unknown through `Path`: a buffered and a
+%% streaming POST, the GET channel, and a DELETE.
+assert_unknown(Config, Path, Headers) ->
+    ?assertEqual(404, status_code(post(Config, Path, Headers, ping_body()))),
+    Accept = "Accept: application/json, text/event-stream\r\n",
+    ?assertEqual(404, status_code(post(Config, Path, [Headers, Accept], block_body(60)))),
+    ?assertEqual(404, status_code(request(Config, "GET", Path, Headers, <<>>))),
+    ?assertEqual(404, status_code(request(Config, "DELETE", Path, Headers, <<>>))),
+    ok.
+
+ping_body() ->
+    ~"""
+    {"jsonrpc":"2.0","id":1,"method":"ping"}
+    """.
+
+%% A streaming call of the tool that never returns.
+block_body(Id) ->
+    iolist_to_binary([
+        ~"{\"jsonrpc\":\"2.0\",\"id\":",
+        integer_to_binary(Id),
+        ~",\"method\":\"tools/call\",\"params\":{\"name\":\"block\",\"arguments\":{},",
+        ~"\"_meta\":{\"progressToken\":\"t\"}}}"
+    ]).
 
 open_session(Config) ->
     open_session(Config, "/mcp-session").
@@ -910,7 +1061,7 @@ post_stream_until(Config, Path, ExtraHeaders, Body, Needle) ->
 
 %% Every process currently running a streaming tool. A worker is an anonymous
 %% spawn with no handle reachable from outside the connection, so it is
-%% identified by the `run_streaming_tool/6` frame on its stack.
+%% identified by the `run_streaming_tool` frame on its stack.
 streaming_workers() ->
     [Pid || Pid <- erlang:processes(), in_streaming_tool(Pid)].
 

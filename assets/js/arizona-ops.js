@@ -12,6 +12,7 @@ import {
     isStale,
     reconcilePipWindows,
     retireStaleCopies,
+    viewIn,
 } from './arizona-docs.js';
 import {
     anyHookDefs,
@@ -35,7 +36,8 @@ import {
 import { reportCaught } from './arizona-util.js';
 
 /**
- * Op codes -- each op is a flat array: [opcode, "viewId:az", ...args].
+ * Op codes -- each op is a flat array: [opcode, "viewId:az", ...args], except
+ * REPLACE, whose target is the view id alone.
  * Codes match the server-side OP_* constants in include/arizona_wire.hrl, 3 included: it is
  * unassigned there too (the removed innerHTML op), so nothing emits it and no
  * handler here claims it. Reusing it for a new op means changing both sides
@@ -48,7 +50,7 @@ import { reportCaught } from './arizona-util.js';
  * @property {number} INSERT - [5, target, key, pos, html]
  * @property {number} REMOVE - [6, target, key]
  * @property {number} ITEM_PATCH - [7, target, key, innerOps]
- * @property {number} REPLACE - [8, target, html] -- outerHTML (navigate)
+ * @property {number} REPLACE - [8, viewId, html] -- outerHTML (navigate)
  * @property {number} MOVE - [9, target, key, afterKey] -- move keyed child
  * @property {number} LIST_PATCH - [10, target, subOps] -- positional list patch
  */
@@ -178,8 +180,8 @@ function carryPoppedNodiff(frag, resync, kept) {
         // widgets included: carrying from it would hand the fresh view dead
         // widgets, and placeholders that bring nested windows back to life.
         if (isStale(entry)) continue;
-        const fresh = frag.getElementById(entry.id);
-        const stale = entry.win.document.getElementById(entry.id);
+        const fresh = viewIn(frag, entry.id);
+        const stale = viewIn(entry.win.document, entry.id);
         if (!fresh?.hasAttribute('az-view') || !stale || stale === fresh) continue;
         carryNodiff([stale], [fresh], /** @type {ParentNode} */ (fresh.parentNode), resync, kept);
     }
@@ -434,7 +436,9 @@ export function applyOps(ops, resync = false) {
         // rest of the batch, or the DOM desyncs from the already-advanced server
         // snapshot until a reload.
         try {
-            const found = resolve(op[1]);
+            // A REPLACE names a view, not a slot in one: its id is never split, since
+            // an app's id may itself end like a slot of another view (`balance:F-0`).
+            const found = op[0] === OP.REPLACE ? resolveView(op[1]) : resolve(op[1]);
             if (!found) {
                 // Loud like the stream-item warns: a silently dropped op (a
                 // server op addressed to a slot SSR never anchored) reads as
@@ -582,18 +586,37 @@ function hasMarkup(x, re) {
 /**
  * Ops that act on the element they resolve to as a whole, so they cannot be
  * applied to a marker-only resolution -- whose element is the slot's PARENT, not
- * the slot. `replaceWith` / `remove` on the parent takes the slot's static
- * siblings with it, and when the parent is the live root, the whole view. The
- * server never addresses these to a marker-anchored slot (the diff emits the
- * marker-aware `?OP_TEXT`), so this is a guard against a stray op, not a
- * supported path.
+ * the slot. `remove` on the parent takes the slot's static siblings with it, and
+ * when the parent is the live root, the whole view. The server never addresses
+ * these to a marker-anchored slot (the diff emits the marker-aware `?OP_TEXT`), so
+ * this is a guard against a stray op, not a supported path. (`OP_REPLACE` names a
+ * view, never a slot.)
  *
  * The stream placement ops (`INSERT`, `MOVE`) are NOT here: on a marker-only hit
  * the slot's markers are direct children of the resolved parent, so
  * `insertItemEl` / `moveItemEl` place inside the span through `slotBounds`.
  * @type {Set<number>}
  */
-const MARKER_UNSAFE_OPS = new Set([OP.REPLACE, OP.REMOVE_NODE]);
+const MARKER_UNSAFE_OPS = new Set([OP.REMOVE_NODE]);
+
+const DIGITS = /^\d+$/;
+
+/**
+ * Where the az of a `"viewId:az"` patch target starts, or 0 for a target with no
+ * view scope. A view id is the app's and may hold any character, `:` included, so the
+ * target is read from the right, by the shape of an az: `X`, or `X:n` for a further
+ * content slot of one element. `X` is dash-joined segments (see `MARKER_OPEN`), at
+ * least two of them, and never holds a `:` (`arizona_template:scope_slot/2` turns the
+ * one of an enclosing slot into a `-`). So the text after the last `:` is all digits
+ * exactly when it is the `n` of a compound az, and no id makes a target read two ways.
+ * @param {string} target
+ * @returns {number}
+ */
+function azStart(target) {
+    const i = target.lastIndexOf(':');
+    if (i === -1 || !DIGITS.test(target.substring(i + 1))) return i + 1;
+    return target.lastIndexOf(':', i - 1) + 1 || i + 1;
+}
 
 /**
  * The az half of a `"viewId:az"` patch target (the whole string when it carries
@@ -602,7 +625,21 @@ const MARKER_UNSAFE_OPS = new Set([OP.REPLACE, OP.REMOVE_NODE]);
  * @returns {string}
  */
 function azOf(target) {
-    return target.substring(target.indexOf(':') + 1);
+    return target.substring(azStart(target));
+}
+
+// Looser than an az's shape (`MARKER_OPEN`), and enough to be spliced into a selector:
+// nothing here can end the quoted attribute value.
+const SELECTABLE_AZ = /^[\w-]+(?::\d+)?$/;
+
+/**
+ * The root of the view an `OP_REPLACE` names, by its whole id.
+ * @param {string} viewId
+ * @returns {Resolution|null}
+ */
+function resolveView(viewId) {
+    const root = findViewRoot(viewId);
+    return root && { el: root, marker: false };
 }
 
 /**
@@ -619,12 +656,14 @@ function ownedBy(root, el) {
 }
 
 /**
- * The first element under `root`, views nested in it left out, carrying `az`.
+ * The first element under `root`, views nested in it left out, carrying `az`. A text no
+ * az can be matches nothing, rather than reaching the selector.
  * @param {Element} root
  * @param {string} az
  * @returns {Element|null}
  */
 function byAz(root, az) {
+    if (!SELECTABLE_AZ.test(az)) return null;
     const selector = `[az="${az}"]`;
     const el = root.querySelector(selector);
     if (!el || ownedBy(root, el)) return el;
@@ -634,8 +673,8 @@ function byAz(root, az) {
 
 /**
  * Resolve a patch target to a DOM element. Bare targets (no colon) resolve to
- * the view root element itself -- used by OP_REPLACE for navigation. Scoped
- * targets ("viewId:az") find the view root, then the element within it.
+ * the view root element itself. Scoped targets ("viewId:az", see `azStart`) find
+ * the view root, then the element within it.
  *
  * Three lookups, cheapest and most common first:
  * 1. an element carrying the az (the view root itself, or a descendant);
@@ -661,14 +700,10 @@ function byAz(root, az) {
  * @returns {Resolution|null}
  */
 function resolveOpTarget(target) {
-    const i = target.indexOf(':');
-    if (i === -1) {
-        const root = findViewRoot(target);
-        return root && { el: root, marker: false };
-    }
-    const viewId = target.substring(0, i);
-    const az = target.substring(i + 1);
-    const view = findViewRoot(viewId);
+    const i = azStart(target);
+    if (i === 0) return resolveView(target);
+    const az = target.substring(i);
+    const view = findViewRoot(target.substring(0, i - 1));
     if (!view) return null;
     if (view.getAttribute('az') === az) return { el: view, marker: false };
     const el = byAz(view, az);
@@ -685,7 +720,8 @@ function resolveOpTarget(target) {
 /**
  * The element a patch target resolves to, dropping the provenance flag. The
  * exported form; `applyOps` uses `resolveOpTarget` so it can refuse a destructive
- * op on a marker-only hit.
+ * op on a marker-only hit. A bare view id is the view's root, unless it holds a `:`:
+ * it then reads as a scoped target, as nothing tells the two apart here.
  * @param {string} target
  * @returns {Element|null}
  */
@@ -835,6 +871,7 @@ function cachedKeyMap(streams, el, az) {
 
 /**
  * Look up a stream's keyed child, within the stream's slot span when it has one.
+ * `key` is as the page holds it: an op's raw key goes through `pageText` first.
  * With a per-batch `streams` cache the children are scanned once and the map is
  * maintained by the batch's inserts/removes, so an N-op stream batch is O(N)
  * instead of one full child scan per op. A cached entry that went stale -- a
@@ -881,6 +918,7 @@ function itemByKey(streams, el, key, az) {
  * @param {string} [az] -- the op's slot az, used to anchor placement to the slot span
  */
 function insertItemEl(el, key, pos, html, streams = null, az) {
+    key = pageText(key);
     const frag = parseFragmentIn(el, html);
     const bounds = spanOf(streams, el, az);
     // Grab the keyed item from the payload BEFORE inserting it: re-querying the
@@ -927,6 +965,7 @@ function insertItemEl(el, key, pos, html, streams = null, az) {
  * @param {string} [az] -- the stream slot's az
  */
 function removeItemEl(el, key, streams = null, az) {
+    key = pageText(key);
     const item = itemByKey(streams, el, key, az);
     if (!item) {
         console.warn(`[arizona] stream item az-key="${key}" not found for remove`);
@@ -948,6 +987,7 @@ function removeItemEl(el, key, streams = null, az) {
  * @param {string} [az] -- the op's slot az, used to anchor placement to the slot span
  */
 function moveItemEl(el, key, afterKey, streams = null, az) {
+    key = pageText(key);
     const item = itemByKey(streams, el, key, az);
     if (!item) {
         console.warn(`[arizona] stream item az-key="${key}" not found for move`);
@@ -966,7 +1006,7 @@ function moveItemEl(el, key, afterKey, streams = null, az) {
         if (bounds) bounds.start.after(item);
         else el.prepend(item);
     } else {
-        const ref = itemByKey(streams, el, afterKey, az);
+        const ref = itemByKey(streams, el, pageText(afterKey), az);
         if (ref) {
             ref.after(item);
         } else {
@@ -991,6 +1031,7 @@ function moveItemEl(el, key, afterKey, streams = null, az) {
  * @param {string} [az] -- the stream slot's az
  */
 function applyItemPatch(container, key, innerOps, streams = null, az) {
+    key = pageText(key);
     const item = itemByKey(streams, container, key, az);
     if (!item) {
         console.warn(`[arizona] stream item az-key="${key}" not found for patch`);

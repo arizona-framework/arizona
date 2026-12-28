@@ -1,5 +1,6 @@
 -module(arizona_render_SUITE).
 -include_lib("stdlib/include/assert.hrl").
+-include_lib("common_test/include/ct.hrl").
 -include("arizona_wire.hrl").
 -dialyzer({nowarn_function, fingerprint_absent_when_no_f/1}).
 %% These two feed `zip_list_fp/2` / `zip_stream_fp/3` a template that violates
@@ -62,6 +63,12 @@
     raw_text_partial_sequence_at_slot_edge/1,
     raw_text_value_end_completed_by_static/1,
     raw_text_tag_name_needs_delimiter/1,
+    json_script_holds_no_markup/1,
+    json_script_static_lead_neutralized/1,
+    json_script_static_reference_neutralized/1,
+    json_script_types/1,
+    raw_text_empty_slot_hides_no_static/1,
+    raw_text_longest_end_tag_neutralized/1,
     rawtext_elements_markerless/1,
     rawtext_elements_diff_through_element/1,
     noscript_content_is_ordinary_html/1,
@@ -197,6 +204,12 @@ groups() ->
             raw_text_partial_sequence_at_slot_edge,
             raw_text_value_end_completed_by_static,
             raw_text_tag_name_needs_delimiter,
+            json_script_holds_no_markup,
+            json_script_static_lead_neutralized,
+            json_script_static_reference_neutralized,
+            json_script_types,
+            raw_text_empty_slot_hides_no_static,
+            raw_text_longest_end_tag_neutralized,
             rawtext_elements_markerless,
             rawtext_elements_diff_through_element,
             noscript_content_is_ordinary_html,
@@ -904,6 +917,160 @@ rawtext_elements_markerless(Config) when is_list(Config) ->
         end
      || {Fun, Name} <- rawtext_elements()
     ].
+
+%% A JSON script's content may be parsed as markup (its component renders inside an
+%% `<svg>`), so its values hold no `<`, which would start an element, and no `&`, whose
+%% references would decode into the JSON. The page, a live page's first render and its
+%% diffs, and a generated file all carry them so, wherever the script is written.
+json_script_holds_no_markup(Config) ->
+    Data = #{~"a" => ~"<img src=x onerror=alert(1)></script><!--", ~"b" => ~"&quot;,&amp;"},
+    Islands = fun(HTML) ->
+        [
+            begin
+                [_Tag, Rest] = binary:split(Element, ~">"),
+                [Content, _After] = binary:split(Rest, ~"</script>"),
+                ?assertEqual(nomatch, binary:match(Content, [~"<", ~"&"])),
+                json:decode(Content)
+            end
+         || Element <- tl(binary:split(HTML, ~"<script", [global]))
+        ]
+    end,
+    Opts = #{bindings => #{data => Data}},
+    SSR = iolist_to_binary(arizona_render:render_view_to_iolist(arizona_json_island, Opts)),
+    ?assertEqual([Data, Data, Data], Islands(SSR)),
+
+    Dir = filename:join(?config(priv_dir, Config), "json_script"),
+    {[Out], []} = arizona_static:generate(Dir, [
+        {arizona_json_island, ~"index.html", #{bindings => #{data => Data}}}
+    ]),
+    {ok, Page} = file:read_file(Out),
+    %% The last one is the page's own list of event names.
+    ?assertEqual([Data, Data, Data], lists:sublist(Islands(Page), 3)),
+
+    {ok, Pid} = arizona_live:start_link(arizona_json_island, #{data => Data}, undefined, []),
+    {ok, ~"island", Payload, _Observed} = arizona_live:mount_and_render(Pid),
+    Live = iolist_to_binary(json:encode(Payload)),
+    ?assertEqual(nomatch, binary:match(Live, [~"<img", ~"&quot;"])),
+    ?assertEqual(3, length(binary:matches(Live, ~"u003cimg"))),
+
+    Next = Data#{~"c" => ~"<b>"},
+    {ok, Ops, _, _} = arizona_live:handle_event(Pid, ~"island", ~"set", Next),
+    %% One op per script, each the script's whole content.
+    ?assertEqual(3, length(Ops)),
+    [
+        begin
+            ?assertEqual(nomatch, binary:match(Json, [~"<", ~"&"])),
+            ?assertEqual(Next, json:decode(Json))
+        end
+     || [?OP_TEXT, _Az, #{~"d" := [Json]}] <:- Ops
+    ].
+
+%% The `<` may be the static text's: any byte that would start a tag or a comment after
+%% it is escaped, and one that would not is left as it is.
+json_script_static_lead_neutralized(Config) when is_list(Config) ->
+    Lead = fun(V) ->
+        script_content(
+            iolist_to_binary(
+                element(1, arizona_render:render(arizona_json_island:lead(#{v => V})))
+            )
+        )
+    end,
+    ?assertEqual(~"\"<\\u0069mg src=x>\"", Lead(~"img src=x>")),
+    ?assertEqual(~"\"<\\u002fscript>\"", Lead(~"/script>")),
+    ?assertEqual(~"\"<\\u0021--\"", Lead(~"!--")),
+    ?assertEqual(~"\"<\\u003fx\"", Lead(~"?x")),
+    ?assertEqual(~"\"< 1\"", Lead(~" 1")),
+    ?assertEqual(~"\"<\"", Lead(<<>>)).
+
+%% A `&` ending the static text begins a character reference where the content is parsed
+%% as markup, so a value cannot carry it on, nor through an empty slot between.
+json_script_static_reference_neutralized(Config) when is_list(Config) ->
+    Ref = fun(A, V) ->
+        script_content(
+            iolist_to_binary(
+                element(1, arizona_render:render(arizona_json_island:lead_ref(#{a => A, v => V})))
+            )
+        )
+    end,
+    Attack = ~"quot;,\"x\":\"1",
+    ?assertEqual(~"{\"u\":\"a&\\u0071uot;,\"x\":\"1\"}", Ref(<<>>, Attack)),
+    ?assertEqual(~"{\"u\":\"a&\\u0071uot;\"}", Ref(~"quot;", <<>>)),
+    ?assertEqual(~"{\"u\":\"a&\\u0023x22;\"}", Ref(<<>>, ~"#x22;")),
+    ?assertEqual(~"{\"u\":\"a&\\u0071uo\\u0074;\"}", Ref(~"quo", ~"t;")),
+    ?assertEqual(~"{\"u\":\"a&\\u00334\"}", Ref(<<>>, 34)),
+    ?assertEqual(~"{\"u\":\"a&=b\"}", Ref(<<>>, ~"=b")).
+
+%% A slot may be empty, or become empty while its neighbour stays as it was, so a value
+%% is safe beside the static text before it from the start: on the page, a live render,
+%% and in both directions of a diff, which ships the neighbour's value unchanged.
+raw_text_empty_slot_hides_no_static(Config) when is_list(Config) ->
+    Img = ~"><img src=x onerror=alert(1)>",
+    [
+        begin
+            Value = <<Nasty/binary, Img/binary>>,
+            Tmpl = fun(A) -> arizona_raw_text_script:Fun(#{a => A, v => Value}) end,
+            Closed = fun(HTML) -> length(binary:matches(HTML, <<"</", Name/binary, ">">>)) end,
+            ?assertEqual(1, Closed(iolist_to_binary(element(1, arizona_render:render(Tmpl(~"")))))),
+            {HTML, Snap, _Views} = arizona_render:render(Tmpl(From), #{}),
+            ?assertEqual({Fun, From, 1}, {Fun, From, Closed(iolist_to_binary(HTML))}),
+            {Ops, _} = arizona_diff:diff(Tmpl(To), Snap),
+            ?assertEqual({Fun, To, []}, {Fun, To, [Op || Op <- Ops, Closed(zip_op(Op)) =/= 0]})
+        end
+     || {Fun, Name, Nasty} <- [
+            {gap_script, ~"script", ~"/script"},
+            {gap_json, ~"script", ~"/script"},
+            {gap_style, ~"style", ~"/style"},
+            {gap_title, ~"title", ~"/title"},
+            {gap_textarea, ~"textarea", ~"/textarea"},
+            {gap_xmp, ~"xmp", ~"/xmp"},
+            {gap_static, ~"script", ~"pt"},
+            {gap_nodiff, ~"script", ~"/script"}
+        ],
+        {From, To} <- [{~"a", ~""}, {~"", ~"a"}]
+    ],
+    %% The markup start a JSON script also guards.
+    ?assertEqual(
+        ~"\"<\\u0069mg src=x>\"",
+        script_content(render_script(gap_json, #{a => ~"", v => ~"img src=x>"}))
+    ).
+
+%% `</textarea` is longer than the other end tags: the value alone may hold all of it
+%% after a static `<`, whatever static follows, or only the byte that ends its name.
+raw_text_longest_end_tag_neutralized(Config) when is_list(Config) ->
+    [
+        ?assertEqual(1, length(binary:matches(render_raw_text(Fun, V), ~"</textarea>")))
+     || {Fun, V} <- [{textarea_lead, ~"/textarea><b>"}, {textarea_name, ~"><b>"}]
+    ].
+
+%% The content an op ships: its text, or its template with the values in place.
+zip_op([?OP_TEXT, _Az, #{~"s" := [S | Statics], ~"d" := Dynamics}]) ->
+    iolist_to_binary([S | lists:zipwith(fun(D, After) -> [D, After] end, Dynamics, Statics)]);
+zip_op([?OP_TEXT, _Az, Text]) when is_binary(Text) ->
+    Text.
+
+%% Which scripts hold JSON. Any other keeps the script rule, where a `<` may be an
+%% operator.
+json_script_types(Config) when is_list(Config) ->
+    Format = fun(Type) -> arizona_html:data_format(script, #{~"type" => Type}) end,
+    [
+        ?assertEqual(json, Format(Type))
+     || Type <- [
+            ~"application/json",
+            ~" Application/JSON ; charset=utf-8",
+            ~"\r\n\t\fapplication/json\r\n",
+            ~"text/json",
+            ~"application/ld+json",
+            ~"importmap",
+            ~"speculationrules"
+        ]
+    ],
+    [
+        ?assertEqual(none, Format(Type))
+     || Type <- [~"", ~"module", ~"text/javascript", ~"text/x-template", ~"+json", ~"json"]
+    ],
+    ?assertEqual(json, arizona_html:data_format(~"SCRIPT", #{~"TYPE" => ~"application/json"})),
+    ?assertEqual(none, arizona_html:data_format(script, #{})),
+    ?assertEqual(none, arizona_html:data_format(style, #{~"type" => ~"application/json"})).
 
 %% Markerless does not mean frozen: like `<style>`, the content folds into one nested
 %% template at the element's own `az`, so a change re-renders that element's content.

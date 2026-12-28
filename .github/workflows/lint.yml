@@ -48,10 +48,23 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The archive must carry actionlint's own build attestation for this very tag,
+      # which needs no checksum here to update beside the version.
       - name: Install actionlint
         run: |
-          version=1.7.11
+          # renovate datasource: github-tags, depName: rhysd/actionlint
+          version=v1.7.11
+          archive=actionlint_${version#v}_linux_amd64.tar.gz
           url=https://github.com/rhysd/actionlint/releases/download
-          curl -sSL "${url}/v${version}/actionlint_${version}_linux_amd64.tar.gz" \
-            | sudo tar xzf - -C /usr/local/bin actionlint
+          cd "${RUNNER_TEMP}"
+          curl -fsSL -o "${archive}" "${url}/${version}/${archive}"
+          gh attestation verify "${archive}" \
+            --repo rhysd/actionlint \
+            --signer-workflow rhysd/actionlint/.github/workflows/release.yaml \
+            --source-ref "refs/tags/${version}"
+          mkdir actionlint-bin
+          tar xzf "${archive}" -C actionlint-bin actionlint
+          echo "${RUNNER_TEMP}/actionlint-bin" >> "${GITHUB_PATH}"
+        env:
+          GH_TOKEN: ${{github.token}}
       - run: make check-actions

@@ -8,6 +8,9 @@
 -export([all/0]).
 -export([groups/0]).
 -export([match_binds_and_decodes/1]).
+-export([every_spelling_of_a_path_is_one_route/1]).
+-export([routes_differing_in_escapes_are_one/1]).
+-export([route_literals_are_decoded_once/1]).
 -export([method_routing/1]).
 -export([allow_lists_the_methods_of_a_path/1]).
 -export([asset_route_matches_below_its_path/1]).
@@ -24,6 +27,9 @@ groups() ->
     [
         {table, [parallel], [
             match_binds_and_decodes,
+            every_spelling_of_a_path_is_one_route,
+            routes_differing_in_escapes_are_one,
+            route_literals_are_decoded_once,
             method_routing,
             allow_lists_the_methods_of_a_path,
             asset_route_matches_below_its_path,
@@ -54,6 +60,76 @@ match_binds_and_decodes(Config) when is_list(Config) ->
         {ok, _, #{~"name" := ~"%G1"}}, arizona_route_table:match(~"GET", ~"/users/%G1", Table)
     ),
     ?assertEqual(not_found, arizona_route_table:match(~"GET", ~"/users", Table)).
+
+%% Else a guarded route could be passed by, into a wildcard after it, under a name the
+%% guard does not match and a file system does.
+every_spelling_of_a_path_is_one_route(Config) when is_list(Config) ->
+    Table = compile([
+        get_route(~"/files/a+b/*rest"), get_route(~"/files/my%20docs/:name"), get_route(~"/*all")
+    ]),
+    Route = fun(Path) ->
+        {ok, #{route := {get, Declared, _, _}}, Bindings} =
+            arizona_route_table:match(~"GET", Path, Table),
+        {Declared, Bindings}
+    end,
+    [
+        ?assertEqual({Path, {~"/files/a+b/*rest", #{~"rest" => [~"x"]}}}, {Path, Route(Path)})
+     || Path <- [
+            ~"/files/a+b/x",
+            ~"/files/a%2Bb/x",
+            ~"/files/a%2bb/x",
+            ~"/%66iles/a+%62/%78",
+            ~"/./files/%2e/a+b/./x/.",
+            %% A WebSocket frame may name a path with no slash before it.
+            ~"./files/a+b/x",
+            ~"files/a+b/x"
+        ]
+    ],
+    [
+        ?assertEqual({Path, {~"/files/my%20docs/:name", #{~"name" => ~"x"}}}, {Path, Route(Path)})
+     || Path <- [~"/files/my%20docs/x", ~"/files/m%79%20docs/x", ~"/files/my docs/x"]
+    ],
+    %% An escaped slash is part of its segment, and a dot-dot is the handler's to refuse.
+    [
+        ?assertEqual({Path, {~"/*all", #{~"all" => All}}}, {Path, Route(Path)})
+     || {Path, All} <- [
+            {~"/files/a+b%2Fx", [~"files", ~"a+b/x"]},
+            {~"/files/x/../a+b/x", [~"files", ~"x", ~"..", ~"a+b", ~"x"]},
+            {~"/files/%2E%2E/x", [~"files", ~"..", ~"x"]},
+            {~"/files/.a/x", [~"files", ~".a", ~"x"]}
+        ]
+    ],
+    ?assertEqual([~"GET", ~"HEAD"], arizona_route_table:allow(~"/files/%61+b/x", Table)),
+    [?assertEqual({~"/*all", #{~"all" => []}}, Route(Path)) || Path <- [~"/", ~".", ~"/%2E", <<>>]].
+
+%% A route is read as a path is, its `:` and `*` before its escapes: an escaped one is text.
+route_literals_are_decoded_once(Config) when is_list(Config) ->
+    Table = compile([
+        get_route(~"/./a/%2E/b"), get_route(~"/%3Aid"), get_route(~"/%2Aall"), get_route(~"/%G1%41")
+    ]),
+    [
+        ?assertMatch(
+            {ok, #{route := {get, Declared, _, _}}, #{}} when is_binary(Declared),
+            arizona_route_table:match(~"GET", Path, Table)
+        )
+     || {Path, Declared} <- [
+            {~"/a/b", ~"/./a/%2E/b"},
+            {~"/:id", ~"/%3Aid"},
+            {~"/%3aid", ~"/%3Aid"},
+            {~"/*all", ~"/%2Aall"},
+            {~"/%G1%41", ~"/%G1%41"}
+        ]
+    ],
+    [
+        ?assertEqual({Path, not_found}, {Path, arizona_route_table:match(~"GET", Path, Table)})
+     || Path <- [~"/other", ~"/%G1A"]
+    ].
+
+routes_differing_in_escapes_are_one(Config) when is_list(Config) ->
+    ?assertError(
+        {unreachable_route, 2, ~"/café", _},
+        compile([get_route(~"/caf%C3%A9"), get_route(~"/café")])
+    ).
 
 method_routing(Config) when is_list(Config) ->
     Table = compile([get_route(~"/a"), route(post, ~"/a"), route('*', ~"/any")]),

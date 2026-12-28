@@ -30,14 +30,32 @@ adapter's own:
 ]}
 ```
 
-By convention an adapter also takes `compress` and `error_template`, and builds the
-`BuildOpts` it compiles its routes with by calling `arizona_route:build_opts(Routes, Opts)`
-with the listener's routes and options, never by hand: that is where the listener option set
-lives (`compress`, `error_template` when set, and `reload_url` when the listener serves a
-`{reload, Path, _}` route, which gives its live routes the reloader's features), so a new
-option needs no adapter change. `error_template` is a `{Module, Function}` answering a page crash
-on any of the listener's live routes, in any render target; unset, a crash answers plain text
-naming the request ID (see the `arizona_http` moduledoc).
+By convention an adapter also takes `compress` and `error_template`, and builds the `BuildOpts` it
+compiles its routes with by calling `arizona_route:build_opts(Routes, Opts)` with the listener's
+routes and options, never by hand: that is where the listener option set lives (`compress`,
+`error_template` when set, and `reload_url` when the listener serves a `{reload, Path, _}` route,
+which gives its live routes the reloader's features), so a new option needs no adapter change (it
+also logs the start's one warning about development features, so call it once per listener start,
+not per recompile). `error_template` is a `{Module, Function}` answering a page crash on any of the
+listener's live routes, in any render target; unset, a crash answers plain text naming the request
+ID (see the `arizona_http` moduledoc).
+
+### The WebSocket frame limit
+
+A client may send a frame of up to 1 MiB on Roadrunner and 10 MiB on the Cowboy adapter. The largest
+one Arizona needs is an event carrying a form's fields. The limit is what one client can make a
+session buffer, so set it to what the app's largest form needs, with room for the client's
+fingerprint announcement (about 10 KB):
+
+```erlang
+%% arizona_roadrunner: a message may not be smaller than a frame, so set both
+#{proto_opts => #{ws => #{max_frame_size => 262144, max_message_size => 262144}}}
+
+%% arizona_cowboy
+#{ws_opts => #{max_frame_size => 262144}}
+```
+
+A frame over it closes the connection (`1009`), its event lost, and the client reconnects.
 
 ### The request ID
 
@@ -117,7 +135,11 @@ escape such as `%G1` is kept as written, its `+` still a space, never a `400`; a
 the number of query keys and answer `400` past it, not counting, on a WebSocket upgrade, the ones
 Arizona's client adds: `_az_path`, `_az_reconnect`, `_az_fps_follow`, `_az_refusal` and `_az_caps`,
 each once), `parse_cookies/1`,
-`parse_headers/1` (lowercase names; a repeated field combined in order, `Cookie` lines joined by a semicolon),
+`parse_headers/1` (lowercase names; a repeated field combined in order, `Cookie` lines joined by a
+semicolon; `host` always the request's authority, made from `:authority` over HTTP/2 and HTTP/3,
+where browsers send no `host` field, with the port left out when it is the scheme's default, as
+browsers do: the Origin check compares it with `Origin`, so without it every same-origin POST and
+upgrade gets `403`),
 `read_body/1` (`{ok, Body, Raw1}`, or `{error, too_large | trailers_too_large | timeout |
 invalid}`), and `scheme/1` (the connection's own, `https` only on TLS). `resolve_route/3` resolves a
 navigate target: its full contract is on the callback in `arizona_req`. In short, never crash or
@@ -165,16 +187,18 @@ A server whose router already expresses the rules (roadrunner) may compile to it
 
 - Routes are tried in declaration order; the first match wins. A route the earlier ones fully
   shadow is a configuration error, refused at start.
-- `:name` captures one segment, `*name` the rest (zero or more segments, as a list). Each
-  captured segment is percent-decoded on its own, after the split, each escape to the octet it
-  encodes, UTF-8 or not, so such a capture never fails the match: `/p/%FF` matches `/p/:id` with
+- `:name` captures one segment, `*name` the rest (zero or more segments, as a list). A path is
+  split at each `/`, then every segment is percent-decoded on its own, each escape to the octet it
+  encodes, UTF-8 or not, so an escape never fails the match: `/p/%FF` matches `/p/:id` with
   `<<255>>`, and `/w/a%2Fb` matches `/w/*rest` with `[<<"a/b">>]`. Unlike a query param, a `+`
-  stays a `+`. A segment holding a malformed escape (`%G1`, a trailing `%4`) is kept whole, as
-  written, none of its escapes decoded (`a%41%G1` stays `a%41%G1`), over HTTP, on a navigate and
-  in a WebSocket upgrade's `_az_path` alike: it is a path to match, not a bad request. Literals
-  match the raw bytes, case-sensitively. Empty segments and a trailing slash are ignored.
-  A check on the raw request path ahead of the adapter can therefore be passed by another spelling
-  of the path; see "Guarding a page" in [architecture.md](architecture.md).
+  stays a `+`. A route's literal segments are decoded too and compared case-sensitively, so
+  `/%61dmin` is the route `/admin`, and `/caf%C3%A9` and `/café` are one route. A segment holding a
+  malformed escape (`%G1`, a trailing `%4`) is kept whole, as written, none of its escapes decoded
+  (`a%41%G1` stays `a%41%G1`), over HTTP, on a navigate and in a WebSocket upgrade's `_az_path`
+  alike: it is a path to match, not a bad request. Empty segments, `.` segments (`%2E` too) and a
+  trailing slash are ignored; a `..` is a segment like any other, for an asset route to refuse. A
+  check on the raw request path ahead of the adapter can therefore be passed by another spelling of
+  the path; see "Guarding a page" in [architecture.md](architecture.md).
 - Several routes may share a path with different methods. A path that matches but whose method
   no matching route allows gets `405` with an `Allow` header listing the methods of **every**
   route matching that URL, across different patterns.
@@ -250,7 +274,8 @@ passes. What each does:
   gets `304`. It hashes the uncompressed body, which is why compression wraps it.
 - `compress` -- gzip or deflate by `Accept-Encoding`, for a body above a size threshold
   (roadrunner's is 860 bytes).
-- `{cors, Config}` -- preflight and response headers for the configured origins.
+- `{cors, Config}` -- preflight and response headers for the configured origins. `origins => any`
+  never comes with `credentials => true`: `arizona_route:transforms/2` refuses the pair.
 - `security_headers` / `{security_headers, Config}` -- by default `x-content-type-options:
   nosniff`, `x-frame-options: SAMEORIGIN`, and `referrer-policy:
   strict-origin-when-cross-origin`; `Config` overrides or drops each one (`false`) and opts into

@@ -27,6 +27,7 @@ identical to the previous inlined emission.
 -export([content_slot_close/0]).
 -export([is_void/1]).
 -export([raw_text_kind/2]).
+-export([data_format/2]).
 -export([content_context/2]).
 -export([scope_static/3]).
 -export([supports_list_patch/0]).
@@ -124,6 +125,8 @@ identical to the previous inlined emission.
 %% Past the first metacharacter, a tail shorter than this has no run long enough
 %% for slicing to pay off, so the plain append loop takes it.
 -define(SHORT_TAIL, 16).
+%% The most bytes a sequence takes after its `<`: `/textarea` and the byte ending the name.
+-define(SEQUENCE_MAX, 10).
 %% How many of a document's last bytes embed_attrs/2 reads for its `</body>`.
 -define(DOC_END_MAX, 64).
 
@@ -373,6 +376,42 @@ raw_text_kind_name(_Other, _Context) ->
 rawtext_names() ->
     [~"style", ~"xmp", ~"iframe", ~"noembed", ~"noframes"].
 
+%% A `<script>` of a JSON type is a data block: the browser runs none of it, and in a JSON
+%% string `<` and `&` can always be written as escapes. The types are the JSON ones of the
+%% MIME Sniffing standard (`application/json`, `text/json` and any `+json`, such as
+%% `application/ld+json`), parameters and the whitespace around aside, and the two
+%% script types HTML itself parses as JSON. Any other type is JavaScript or a format of
+%% the author's own, where `\u003c` may not mean `<`.
+-spec data_format(arizona_renderer:tag(), #{binary() => binary()}) -> none | json.
+data_format(Tag, LiteralAttrs) ->
+    case tag_name(Tag) of
+        ~"script" ->
+            Types = [V || N := V <- LiteralAttrs, arizona_ascii:lowercase(N) =:= ~"type"],
+            case lists:any(fun is_json_type/1, Types) of
+                true -> json;
+                false -> none
+            end;
+        _Other ->
+            none
+    end.
+
+is_json_type(Type) ->
+    [Essence | _Params] = binary:split(Type, ~";"),
+    case arizona_ascii:lowercase(trim_end(skip_space(Essence))) of
+        ~"application/json" -> true;
+        ~"text/json" -> true;
+        ~"importmap" -> true;
+        ~"speculationrules" -> true;
+        Other -> is_json_suffix(Other)
+    end.
+
+skip_space(<<C, Rest/binary>>) when ?IS_SPACE(C) -> skip_space(Rest);
+skip_space(Bin) -> Bin.
+
+is_json_suffix(Essence) ->
+    Size = byte_size(Essence),
+    Size > 5 andalso binary_part(Essence, Size, -5) =:= ~"+json".
+
 -spec content_context(arizona_renderer:tag(), arizona_renderer:content_context()) ->
     arizona_renderer:content_context().
 content_context(Tag, Parent) ->
@@ -477,11 +516,13 @@ format_error(dynamic_in_raw_text) ->
     "decodes no character references in raw text, so HTML-escaping cannot apply there and "
     "the value can close the JavaScript string it sits in, or the element itself (XSS). "
     "Mark it with a literal ?raw(...) at the slot to state the value is already safe for "
-    "the script/CSS context, and only then -- serialize data first, e.g. "
-    "{script, [], [?raw(json:encode(Data))]}. The ?raw has to sit at the slot itself: a "
+    "the script/CSS context, and only then -- hand data over as JSON, in a script typed so: "
+    "{script, [{type, ~\"application/json\"}], [?raw(json:encode(Data))]}, whose values are "
+    "written to be safe wherever the element renders, inside <svg> included. The ?raw has to "
+    "sit at the slot itself: a "
     "variable holding one reaches the slot only when its expression reads a binding, so "
     "compute the value into a variable and wrap it here (Json = json:encode(Data), then "
-    "{script, [], [?raw(Json)]}), not the other way round. Literal script/CSS text is "
+    "?raw(Json)), not the other way round. Literal script/CSS text is "
     "static, not a slot, and needs no wrapper";
 format_error(local_in_raw_text) ->
     "a content ?local cannot be used inside a raw-text element "
@@ -576,7 +617,8 @@ raw_text_effect(~"style") -> "would be read as CSS";
 raw_text_effect(_TextElement) -> "would show as text".
 
 raw_text_remedy(~"script") ->
-    "Render the data the script needs as text, e.g. ?raw(json:encode(Data))";
+    "Render the data the script needs as text, e.g. ?raw(json:encode(Data)) in a script "
+    "of type application/json";
 raw_text_remedy(~"style") ->
     "Render the CSS as text";
 raw_text_remedy(_TextElement) ->
@@ -1528,13 +1570,17 @@ escape_runs(Bin, Acc, _Run) ->
 %% breakout/2 below defines that set; a value that legitimately needs one of them
 %% inside a raw-text element is a breakout by definition.
 %%
-%% `Before` and `After` are the (at most 8) bytes of template static text right
-%% before and right after the slot in the same element, `<<>>` where a dynamic or the
-%% element boundary sits instead. The tokenizer reads static and value as one stream,
-%% so a sequence can straddle them: `~"var s = '<"` then a value `/script>...` closes
-%% the element though the value holds no `<`. A `<` inside the value is rewritten in
-%% place; when the `<` is the static's, the value's FIRST byte -- the one that
-%% completes the sequence -- is escaped instead (lead_break/4).
+%% `Before` and `After` are the (at most 32) bytes of template static text before and
+%% after the slot in the same element. `After` ends at the next dynamic; `Before` reads
+%% through the dynamics between, as if they were empty, since one may be: a value stays
+%% as it was written when only its neighbour changes, so it is safe beside an empty one
+%% from the start. An escape made for a neighbour that is not empty still reads back as
+%% the byte (in `<xmp>` and the like, where nothing decodes, the backslash shows). The
+%% tokenizer reads static and value as one stream, so a sequence can straddle them:
+%% `~"var s = '<"` then a value `/script>...` closes the element though the value holds
+%% no `<`. A `<` inside the value is rewritten in place; when the `<` is the static's,
+%% the value's FIRST byte -- the one that completes the sequence -- is escaped instead
+%% (lead_break/4).
 %%
 %% The end of the known text is judged conservatively. `After` lets a value ending in
 %% a partial sequence (`x</scr`) be judged against the static that finishes it; where
@@ -1562,10 +1608,19 @@ escape_runs(Bin, Acc, _Run) ->
 %% (which reads back as the same text), and a template with no element renders its
 %% text (`arizona_template:text_markup/2`); one with elements is refused.
 %%
+%% A `<script>` of a JSON type (data_format/2) has every `<` of its values written
+%% `\u003c` and every `&` `\u0026`, which JSON strings read back as the same text (JSON
+%% has neither outside one). Its content may be parsed as markup: a component compiles as
+%% HTML content wherever it renders, and inside `<svg>` a `<` starts an element, while
+%% `&quot;` decodes to the quote that ends the JSON string. A reference the static text
+%% begins (`a&`, then a value `quot;`) is broken as a `<` there is, on the value's first
+%% byte (ref_break/2).
+%%
 %% The template's own static text is not checked: it is the author's markup, so
 %% statics that spell a sequence around an EMPTY value (`</scr`, `<<>>`, `ipt>`) are
 %% the author's own close tag, and an empty value has no byte to escape anyway.
--spec neutralize_raw_text(arizona_renderer:tag(), binary(), binary(), term()) -> term().
+-spec neutralize_raw_text(arizona_renderer:raw_text_tag(), binary(), binary(), term()) ->
+    term().
 neutralize_raw_text(Tag, Before, After, Value) ->
     %% Resolve the element's tokenizer state ONCE per slot, then thread the answer
     %% (not the tag) through the byte loop, so the per-character path stays a plain
@@ -1586,6 +1641,9 @@ raw_text_1(Ctx, Value) when is_atom(Value) ->
     %% the binary it would have become and neutralize that; the rendered bytes are
     %% identical either way.
     neutralize(Ctx, atom_to_binary(Value));
+raw_text_1({json, _, _} = Ctx, Value) when is_number(Value) ->
+    %% Digits spell no `<` sequence, but they carry on a static `&#`.
+    neutralize(Ctx, arizona_template:to_bin(Value));
 raw_text_1(Ctx, Value) ->
     %% A `?raw` opt-out is the *only* shape a raw-text content slot can carry (the
     %% parse transform rejects an unmarked one), and it opts out of HTML *escaping*,
@@ -1606,7 +1664,7 @@ raw_text_markup({{rcdata, Name}, _, _} = Ctx, Tmpl) ->
         {ok, Bin} -> neutralize(Ctx, Bin);
         markup -> arizona_template:markup_in_raw_text(?MODULE, Name, Tmpl)
     end;
-raw_text_markup({script, _, _}, Tmpl) ->
+raw_text_markup({Mode, _, _}, Tmpl) when Mode =:= script; Mode =:= json ->
     arizona_template:markup_in_raw_text(?MODULE, ~"script", Tmpl);
 raw_text_markup({{rawtext, Name}, _, _}, Tmpl) ->
     arizona_template:markup_in_raw_text(?MODULE, Name, Tmpl).
@@ -1616,6 +1674,8 @@ raw_text_markup({{rawtext, Name}, _, _}, Tmpl) ->
 %% `<iframe>`, `<noembed>`, `<noframes>`) is plain RAWTEXT, whose sole exit is an end
 %% tag carrying the element's OWN name -- so that name rides along (lowercased:
 %% HTML tag names are ASCII case-insensitive, and the match below is too).
+raw_text_mode({_Script, json}) ->
+    json;
 raw_text_mode(Tag) when is_atom(Tag) ->
     raw_text_mode(atom_to_binary(Tag));
 raw_text_mode(Tag) ->
@@ -1654,16 +1714,26 @@ raw_text_chardata(_Ctx, Value) ->
 neutralize({_Mode, _Lead, _After}, <<>>) ->
     <<>>;
 neutralize({Mode, Lead, After}, Bin) ->
-    Out = neutralize_bytes(Mode, Bin, After, <<>>),
-    case lead_break(Mode, Lead, Bin, After) of
+    Out =
+        case Mode of
+            json -> binary:replace(Bin, [~"<", ~"&"], fun json_escape/1, [global]);
+            _Other -> neutralize_bytes(Mode, Bin, After, <<>>)
+        end,
+    case
+        lead_break(Mode, Lead, Bin, After) orelse
+            (Mode =:= json andalso ref_break(Lead, Bin))
+    of
         true ->
-            %% The first byte continues a sequence begun after `<`, so it is never a
-            %% `<` itself and the loop above emitted it unchanged.
+            %% The first byte continues a sequence begun after `<`, or a reference begun
+            %% after `&`, so it is never a `<` or `&` itself and was emitted unchanged.
             <<C, Rest/binary>> = Out,
             <<(escape_byte(Mode, C))/binary, Rest/binary>>;
         false ->
             Out
     end.
+
+json_escape(~"<") -> ~"\\u003c";
+json_escape(~"&") -> ~"\\u0026".
 
 neutralize_bytes(_Mode, <<>>, _After, Acc) ->
     Acc;
@@ -1674,9 +1744,9 @@ neutralize_bytes(Mode, <<C, R/binary>>, After, Acc) ->
     neutralize_bytes(Mode, R, After, <<Acc/binary, C>>).
 
 %% A `<` near the value's end reads on into the following static. No sequence after
-%% `<` takes more than 8 bytes, so a farther `<` never reaches it, and 8 bytes of
-%% `After` always decide the sequence before they run out.
-tail_with(R, After) when byte_size(R) < 8 ->
+%% `<` takes more than ?SEQUENCE_MAX bytes, so a farther `<` never reaches it, and the
+%% bytes of `After` always decide the sequence before they run out.
+tail_with(R, After) when byte_size(R) < ?SEQUENCE_MAX ->
     <<R/binary, After/binary>>;
 tail_with(R, _After) ->
     R.
@@ -1684,16 +1754,34 @@ tail_with(R, _After) ->
 %% Does a `<` among the static's trailing bytes begin a sequence that runs into the
 %% value? One that ends inside the static is the template's own text, not this
 %% slot's to break. The text after the `<` is only assembled once a `<` is found,
-%% and from the value's first 8 bytes, not a copy of the whole value.
+%% and from the value's first bytes, not a copy of the whole value.
 lead_break(Mode, <<"<", S/binary>>, Bin, After) ->
-    Head = binary_part(Bin, 0, min(8, byte_size(Bin))),
-    case breakout(Mode, <<S/binary, Head/binary, After/binary>>) of
+    Head =
+        case Bin of
+            <<Enough:?SEQUENCE_MAX/binary, _/binary>> -> Enough;
+            _Short -> <<Bin/binary, After/binary>>
+        end,
+    case breakout(Mode, <<S/binary, Head/binary>>) of
         {_Kind, Span} when Span > byte_size(S) -> true;
         _NoneOrStatic -> lead_break(Mode, S, Bin, After)
     end;
 lead_break(Mode, <<_C, S/binary>>, Bin, After) ->
     lead_break(Mode, S, Bin, After);
 lead_break(_Mode, <<>>, _Bin, _After) ->
+    false.
+
+%% Does the static end in a `&` whose character reference the value's first byte carries
+%% on? Told by the bytes a reference is made of, whether or not one of that name exists.
+ref_break(Lead, <<C, _/binary>>) when ?IS_ALNUM(C); C =:= $#; C =:= $; ->
+    case binary:matches(Lead, ~"&") of
+        [] ->
+            false;
+        Refs ->
+            {Pos, 1} = lists:last(Refs),
+            <<_:Pos/binary, $&, Begun/binary>> = Lead,
+            lists:all(fun(B) -> ?IS_ALNUM(B) orelse B =:= $# end, binary_to_list(Begun))
+    end;
+ref_break(_Lead, _Bin) ->
     false.
 
 %% The value's first byte, escaped so the sequence no longer reads as one. In a
@@ -1703,7 +1791,7 @@ lead_break(_Mode, <<>>, _Bin, _After) ->
 %% the byte breaks the sequence. `<iframe>`, `<noembed>` and `<noframes>` content is
 %% never displayed, and `<xmp>` shows the backslash -- only in text that would
 %% otherwise have closed it. Every byte that can complete a sequence is ASCII.
-escape_byte(script, C) ->
+escape_byte(Mode, C) when Mode =:= script; Mode =:= json ->
     <<"\\u00", (binary:encode_hex(<<C>>, lowercase))/binary>>;
 escape_byte({rcdata, _Name}, C) ->
     <<"&#", (integer_to_binary(C))/binary, ";">>;
@@ -1771,6 +1859,14 @@ raw_text_breakout(Mode, R) ->
 %% CSS parser reads as the identifier bytes `u003c` -- and `<!--`/`-->` are
 %% themselves legitimate CSS tokens (CDO/CDC). Tag names match ASCII
 %% case-insensitively, as the tokenizer does; any other `<` keeps its own byte.
+%%
+%% In a JSON script, whose content may be parsed as markup, a `<` of the static text right
+%% before the value also begins a tag or a comment with whatever byte can start one.
+breakout(json, R) ->
+    case breakout(script, R) of
+        nomatch -> markup_start(R);
+        Sequence -> Sequence
+    end;
 breakout(Mode, <<$/, R/binary>>) ->
     case end_tag_name(Mode, R) of
         nomatch -> nomatch;
@@ -1791,6 +1887,11 @@ breakout(script, R) ->
 breakout({_RawOrRcdata, _Name}, <<>>) ->
     {close, 0};
 breakout({_RawOrRcdata, _Name}, _R) ->
+    nomatch.
+
+markup_start(<<C, _/binary>>) when ?IS_ALPHA(C); C =:= $/; C =:= $!; C =:= $? ->
+    {escape, 1};
+markup_start(_R) ->
     nomatch.
 
 %% Which end tags close this element, as end_tag_name/2's bytes-taken or `nomatch`.

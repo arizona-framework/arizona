@@ -176,6 +176,61 @@ describe('Document Picture-in-Picture (multi-document views)', () => {
         pip.fire('pagehide'); // restore
     });
 
+    // An id can come from user input: an element of the app sharing the view's, in
+    // the page or in the window, never stands in for it.
+    it('pops out, patches and brings back the view an app element shares its id with', async () => {
+        document.body.innerHTML =
+            '<p id="v">app</p><main><div id="v" az-view><i id="old"></i><b az="F1-0">a</b></div></main>';
+        const pip = makePipWindow();
+        Object.defineProperty(pip.document, 'defaultView', { value: pip });
+        stubPip(pip);
+        await requestPip('v');
+        expect(pip.document.querySelector('div[az-view]')).not.toBeNull();
+        applyOps([[OP.TEXT, 'v:F1-0', 'b']]);
+        expect(pip.document.querySelector('b')?.textContent).toBe('b');
+
+        // A resync renders the page again: the window takes the fresh view, not the
+        // element beside it.
+        const main = '<main id="r" az-view><p id="v">app</p><div id="v" az-view>c</div></main>';
+        document.querySelector('main')?.setAttribute('id', 'r');
+        applyOps([[OP.REPLACE, 'r', main]], true);
+        expect(pip.document.querySelector('div[az-view]')?.textContent).toBe('c');
+
+        // A replace under a new id re-keys the window, though its page holds an
+        // element under the old one.
+        applyOps([[OP.REPLACE, 'v', '<div id="w" az-view><p id="v">app</p>d</div>']], true);
+        exitPip('w');
+        expect(pip.closed).toBe(true);
+        expect(document.querySelector('#w')?.textContent).toBe('appd');
+    });
+
+    it('pops out a view whose id holds a NUL by either spelling', async () => {
+        document.body.innerHTML = '<div az-view></div>';
+        document.querySelector('div')?.setAttribute('id', 'n\uFFFD');
+        const pip = makePipWindow();
+        Object.defineProperty(pip.document, 'defaultView', { value: pip });
+        stubPip(pip);
+        await requestPip('n\0');
+        expect(pip.document.querySelector('[az-view]')).not.toBeNull();
+        expect(await requestPip('n\uFFFD')).toBeNull();
+        exitPip('n\0');
+        expect(pip.closed).toBe(true);
+    });
+
+    it('takes a view id that is no string as its text', async () => {
+        document.body.innerHTML = '<div id="7" az-view></div>';
+        const pip = makePipWindow();
+        Object.defineProperty(pip.document, 'defaultView', { value: pip });
+        stubPip(pip);
+        expect(await requestPip(/** @type {any} */ (null))).toBeNull();
+        await requestPip(/** @type {any} */ (7));
+        expect(pip.document.querySelector('[az-view]')).not.toBeNull();
+        exitPip(/** @type {any} */ (null));
+        expect(pip.closed).toBe(false);
+        exitPip(/** @type {any} */ (7));
+        expect(pip.closed).toBe(true);
+    });
+
     // A replace of the popped-out view (a reconnect's resync re-renders it in its
     // window) leaves the element moved out a stale copy: closing the window brings
     // back the view as it is now.
