@@ -164,8 +164,10 @@ until_closed({reply, Frame, Socket}) ->
 until_closed({ok, Socket}) ->
     Pid = arizona_socket:live_pid(Socket),
     receive
-        {arizona_push, _, _, _, _} = Push -> until_closed(arizona_socket:handle_info(Push, Socket));
-        {'EXIT', Pid, _} = Exit -> until_closed(arizona_socket:handle_info(Exit, Socket))
+        {arizona_push, _, _, _, _, _} = Push ->
+            until_closed(arizona_socket:handle_info(Push, Socket));
+        {'EXIT', Pid, _} = Exit ->
+            until_closed(arizona_socket:handle_info(Exit, Socket))
     after 2000 -> error({page_still_open, Pid})
     end.
 

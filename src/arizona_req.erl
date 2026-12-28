@@ -619,6 +619,9 @@ client effect so the browser pushes the new URL. Only a path on this origin
 (see `location_kind/1`) can be followed that way: for any other `Location` --
 an identity provider, another subdomain -- the WS transport has the browser load
 the gated path over HTTP instead, where this redirect is a real 3xx.
+
+A `Location` is sent as given, to any site. Check one taken from the request (a `next`
+parameter) first: `location_kind/1` answers `local` for a path on this origin.
 """.
 -spec redirect(Request, Location) -> Request when
     Request :: request(),
@@ -665,6 +668,10 @@ that must deliver it as a client navigation rather than an HTTP 3xx.
 The input is normalized as a browser's URL parser does first: leading C0
 controls and spaces are trimmed and every tab, LF and CR is removed, so
 `/<TAB>/host` is `//host` and `java<TAB>script:` is `javascript:`.
+
+Use it too on a URL from a user before it is an `href` or another URL attribute (refuse
+`unsafe`: escaping does not stop `javascript:`), and on a redirect target from a request
+parameter (follow only `local`: an `external` one can be any site).
 """.
 -spec location_kind(Location) -> local | external | unsafe when
     Location :: binary().

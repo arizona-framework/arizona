@@ -87,14 +87,15 @@ cors_grants_only_allowed_origins(Config) when is_list(Config) ->
         {200, [], <<>>}
     ),
     ?assertEqual([{~"vary", ~"origin"}], Denied),
-    %% `any` with credentials echoes the origin: a browser rejects `*` there.
-    {200, Echoed, _} = wrap(
+    %% `any` never echoes the origin. With credentials, which route compilation refuses,
+    %% a browser then rejects the response.
+    {200, Uncompiled, _} = wrap(
         Cors(#{origins => any, credentials => true}),
         ~"GET",
         #{~"origin" => Trusted},
         {200, [], <<>>}
     ),
-    ?assertEqual(Trusted, proplists:get_value(~"access-control-allow-origin", Echoed)),
+    ?assertEqual(~"*", proplists:get_value(~"access-control-allow-origin", Uncompiled)),
     {200, Star, _} = wrap(
         Cors(#{origins => any}), ~"GET", #{~"origin" => Trusted}, {200, [], <<>>}
     ),

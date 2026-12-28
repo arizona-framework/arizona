@@ -27,7 +27,8 @@ streaming POST are controller `loop` replies, fed by `handle_info/3`.
 -export([handle_info/3]).
 -export([dispatch/3]).
 -export([handle_method/4]).
--export([run_streaming_tool/6]).
+-export([run_streaming_tool/5]).
+-export([log_crash/4]).
 -export([message_frame/1]).
 
 %% --------------------------------------------------------------------
@@ -38,6 +39,7 @@ streaming POST are controller `loop` replies, fed by `handle_info/3`.
 -export_type([auth_hook/0]).
 -export_type([auth_result/0]).
 -export_type([route_opts/0]).
+-export_type([route_key/0]).
 
 %% --------------------------------------------------------------------
 %% Ignore xref warnings
@@ -79,16 +81,28 @@ streaming POST are controller `loop` replies, fed by `handle_info/3`.
     auth => auth_hook(),
     sessions => boolean(),
     max_sessions => pos_integer() | infinity,
+    %% Caps a session's queued buffered requests and, apart, its running streams.
+    session_max_pending => pos_integer(),
+    %% Buffered requests only: a streaming call has no timeout.
+    request_timeout_ms => timeout(),
     session_ttl_ms => pos_integer(),
     session_buffer_max => pos_integer(),
     %% Localhost gate (default `false`, safe-by-default like `origins`): unless
     %% `true`, refuse a request whose peer is not a loopback address, regardless
     %% of the listener's bind interface. `arizona_dev_mcp` relies on this for its
-    %% always-on `eval` (RCE). Void behind a same-host proxy/tunnel -- use `auth`
-    %% for non-direct remote exposure.
+    %% always-on `eval` (RCE). With no `auth`, a request a proxy marked as
+    %% forwarded is refused too; one from a same-host proxy/tunnel that adds no
+    %% header passes -- use `auth` for non-direct remote exposure.
     allow_remote_access => boolean(),
     _ => term()
 }.
+
+%% What a session belongs to: the route that opened it, as declared (its path,
+%% handler and options, so two spellings of its URL are one route and a listener
+%% serving the same path behind another `auth` is another), and the values its
+%% `:param`/`*name` segments captured, since `auth` may decide by them.
+%% Recompiling a listener's routes replays the same terms, so the key survives it.
+-type route_key() :: {Route :: term(), Captured :: arizona_req:bindings()}.
 
 %% --------------------------------------------------------------------
 %% Macros
@@ -120,8 +134,9 @@ streaming POST are controller `loop` replies, fed by `handle_info/3`.
 %% `request_timeout_ms` opt. Generous, since a tool may legitimately run a while.
 -define(DEFAULT_REQUEST_TIMEOUT_MS, 60000).
 
-%% Cap on queued (not-yet-running) buffered requests per session, overridable via
-%% the route's `session_max_pending` opt. Generous -- a well-behaved client has
+%% Cap on queued (not-yet-running) buffered requests per session, and, counted
+%% apart, on its running streaming calls; overridable via the route's
+%% `session_max_pending` opt. Generous -- a well-behaved client has
 %% at most a handful in flight.
 -define(DEFAULT_MAX_PENDING, 100).
 
@@ -129,6 +144,11 @@ streaming POST are controller `loop` replies, fed by `handle_info/3`.
 %% via the route's `session_keepalive_ms` opt (`infinity` disables it). Shorter
 %% than common 60s proxy idle timeouts.
 -define(DEFAULT_KEEPALIVE_MS, 30000).
+
+%% Request headers a proxy adds to what it forwards (lowercase, as parsed).
+-define(FORWARDING_HEADERS, [
+    ~"forwarded", ~"x-forwarded-for", ~"x-forwarded-host", ~"x-forwarded-proto", ~"via"
+]).
 
 %% --------------------------------------------------------------------
 %% API Functions
@@ -156,9 +176,9 @@ handle(Req0, #{state := Opts}) ->
 serve(~"POST", Req, Opts) ->
     gated(Req, Opts, fun() -> handle_post(Req, Opts) end);
 serve(~"GET", Req, Opts) ->
-    {session_verb(Req, Opts, fun() -> handle_get(Req) end), Req};
+    {session_verb(Req, Opts, fun() -> handle_get(Req, Opts) end), Req};
 serve(~"DELETE", Req, Opts) ->
-    {session_verb(Req, Opts, fun() -> handle_delete(Req) end), Req};
+    {session_verb(Req, Opts, fun() -> handle_delete(Req, Opts) end), Req};
 serve(_Method, Req, Opts) ->
     {method_not_allowed(Opts), Req}.
 
@@ -194,6 +214,8 @@ gate(Req, Opts) ->
     case check_remote_access(Req, Opts) of
         forbidden ->
             status(403);
+        forwarded ->
+            forwarded_refused();
         ok ->
             case check_origin(Req, Opts) of
                 forbidden ->
@@ -215,20 +237,44 @@ gate(Req, Opts) ->
 %% (a genuinely-remote MCP opts in explicitly) rather than leaning on the mount
 %% helper to close the hole.
 %%
-%% Caveat: the peer is the immediate TCP peer, so a same-host reverse proxy or a
-%% dev tunnel (ngrok/cloudflared) makes every client look loopback -- pair any
-%% non-direct remote exposure with an `auth` hook; the peer check alone can't see
-%% past a local hop.
+%% The peer is the immediate TCP peer, so a same-host reverse proxy or a dev
+%% tunnel (ngrok/cloudflared) makes every client look loopback. A request such a
+%% hop marked as forwarded is therefore refused unless the route has an `auth`
+%% hook to judge it. A hop that adds no header is not seen: pair any non-direct
+%% exposure with `auth`. The `Host` is not judged, since a custom local name is
+%% legitimate.
 check_remote_access(Req, Opts) ->
     case maps:get(allow_remote_access, Opts, false) of
         false ->
             case is_loopback_peer(arizona_req:peer(Req)) of
-                true -> ok;
+                true -> check_forwarded(Req, Opts);
                 false -> forbidden
             end;
         true ->
             ok
     end.
+
+check_forwarded(_Req, #{auth := Hook}) when Hook =/= undefined ->
+    ok;
+check_forwarded(Req, _Opts) ->
+    {Headers, _Req} = arizona_req:headers(Req),
+    case maps:with(?FORWARDING_HEADERS, Headers) of
+        None when map_size(None) =:= 0 -> ok;
+        _Forwarded -> forwarded
+    end.
+
+forwarded_refused() ->
+    json(
+        403,
+        arizona_jsonrpc:error(
+            null,
+            -32600,
+            <<
+                "Refused: a proxy forwarded this request and the route serves only local clients. "
+                "Set the route's `auth` option, or `allow_remote_access` on a trusted network"
+            >>
+        )
+    ).
 
 %% A loopback peer: IPv4 127.0.0.0/8, IPv6 `::1`, or an IPv4-mapped
 %% `::ffff:127.0.0.0/8`. A missing peer (`undefined`) fails closed.
@@ -517,54 +563,61 @@ valid_page_size(N) when is_integer(N), N >= 1 ->
 reply_session(#{method := Method, params := Params, id := Id} = Request, Req, Opts) ->
     case Id of
         undefined ->
-            session_notification(Method, Params, Req),
+            session_notification(Method, Params, Req, Opts),
             status(202);
         _ when Method =:= ~"initialize" ->
             session_initialize(Params, Id, Req, Opts);
         _ ->
-            session_request(Method, Params, Id, Request, Req, request_timeout(Opts))
+            session_request(Request, Req, Opts)
     end.
 
 %% A `notifications/cancelled {requestId}` cancels the in-flight streaming
 %% request on the addressed session; any other notification is accepted with no
 %% action. (Stateless mode has no session to route a cancel to.)
-session_notification(~"notifications/cancelled", #{~"requestId" := RequestId}, Req) ->
+session_notification(~"notifications/cancelled", #{~"requestId" := RequestId}, Req, Opts) ->
     case header(~"mcp-session-id", Req) of
         undefined ->
             ok;
         SessionId ->
-            case arizona_mcp_session_registry:lookup(SessionId) of
+            case arizona_mcp_session_registry:lookup(SessionId, route_key(Req, Opts)) of
                 {ok, Pid} -> arizona_mcp_session:cancel(Pid, RequestId);
                 error -> ok
             end
     end;
-session_notification(_Method, _Params, _Req) ->
+session_notification(_Method, _Params, _Req, _Opts) ->
     ok.
+
+%% The key a session is opened under and found by. The options carry the route's
+%% handler and declared path (`arizona_route:controller/1`), so they are the route.
+-spec route_key(Req, Opts) -> route_key() when
+    Req :: arizona_req:request(),
+    Opts :: route_opts().
+route_key(Req, Opts) ->
+    {Captured, _Req} = arizona_req:bindings(Req),
+    {Opts, Captured}.
 
 %% The configured buffered-request timeout.
 request_timeout(Opts) ->
     maps:get(request_timeout_ms, Opts, ?DEFAULT_REQUEST_TIMEOUT_MS).
 
 session_initialize(Params, Id, Req, Opts) ->
-    %% The route key is the request path, so the `max_sessions` cap is per route
-    %% (two routes sharing a handler module still cap independently).
-    RouteKey = arizona_req:path(Req),
-    case at_capacity(RouteKey, Opts) of
+    case at_capacity(Opts) of
         true ->
             json(503, arizona_jsonrpc:error(Id, -32603, ~"Server at capacity"));
         false ->
-            start_initialized_session(Params, Id, RouteKey, Opts)
+            start_initialized_session(Params, Id, route_key(Req, Opts), Opts)
     end.
 
-%% Reject a new session once this route is at its `max_sessions` cap. The count
+%% Reject a new session once this route is at its `max_sessions` cap, whatever
+%% spelling of its URL and whatever `:param` values its sessions came by. The count
 %% is read just before starting, so a burst of concurrent initializes can admit
 %% a few over the cap -- fine for a soft limit.
-at_capacity(RouteKey, Opts) ->
+at_capacity(Opts) ->
     case maps:get(max_sessions, Opts, infinity) of
         infinity ->
             false;
         Max ->
-            arizona_mcp_session_registry:count(RouteKey) >= Max
+            arizona_mcp_session_registry:count(Opts) >= Max
     end.
 
 start_initialized_session(Params, Id, RouteKey, #{handler := Mod} = Opts) ->
@@ -590,19 +643,22 @@ start_initialized_session(Params, Id, RouteKey, #{handler := Mod} = Opts) ->
         {200, [{~"mcp-session-id", SessionId} | Headers], Body}
     catch
         Class:Reason:Stacktrace ->
-            logger:error("MCP initialize crashed: ~ts:~tp~n~tp", [Class, Reason, Stacktrace]),
+            ok = log_crash("MCP initialize crashed", Class, Reason, Stacktrace),
             json(arizona_jsonrpc:error(Id, -32603, ~"Internal error"))
     end.
 
-session_request(Method, Params, Id, Request, Req, Timeout) ->
+session_request(#{method := Method, params := Params, id := Id}, Req, Opts) ->
     case header(~"mcp-session-id", Req) of
         undefined ->
-            json(arizona_jsonrpc:error(reply_id(Request), -32600, ~"Missing Mcp-Session-Id"));
+            json(arizona_jsonrpc:error(Id, -32600, ~"Missing Mcp-Session-Id"));
         SessionId ->
             with_session(
                 SessionId,
+                route_key(Req, Opts),
                 fun(Pid) ->
-                    {_Tag, Object} = arizona_mcp_session:dispatch(Pid, Method, Params, Id, Timeout),
+                    {_Tag, Object} = arizona_mcp_session:dispatch(
+                        Pid, Method, Params, Id, request_timeout(Opts)
+                    ),
                     safe_json(Object, Id)
                 end,
                 fun() -> unknown_session(Id) end
@@ -610,17 +666,18 @@ session_request(Method, Params, Id, Request, Req, Timeout) ->
     end.
 
 %% The 404 a session-scoped request gets when its `Mcp-Session-Id` names no live
-%% session -- the client should re-initialize.
+%% session of this route -- the client should re-initialize.
 unknown_session(Id) ->
     json(404, arizona_jsonrpc:error(Id, -32600, ~"Unknown or expired session")).
 
-handle_delete(Req) ->
+handle_delete(Req, Opts) ->
     case header(~"mcp-session-id", Req) of
         undefined ->
             status(400);
         SessionId ->
             with_session(
                 SessionId,
+                route_key(Req, Opts),
                 fun(Pid) ->
                     ok = arizona_mcp_session:stop(Pid),
                     status(204)
@@ -631,24 +688,26 @@ handle_delete(Req) ->
 
 %% GET opens the server-to-client SSE channel: attach this loop process to
 %% the named session, then stream events from it.
-handle_get(Req) ->
+handle_get(Req, Opts) ->
     case header(~"mcp-session-id", Req) of
         undefined ->
             status(400);
         SessionId ->
             with_session(
                 SessionId,
+                route_key(Req, Opts),
                 fun(Pid) -> attach_or_reject(Pid, header(~"last-event-id", Req)) end,
                 fun() -> status(404) end
             )
     end.
 
-%% Resolve a session id and call into it. The registry lookup and the
+%% Resolve a session id of the route `RouteKey` and call into it. A session another
+%% route opened is not found: its own route's gate guards it. The registry lookup and the
 %% subsequent gen_server call are not atomic, so a session that dies in the
 %% gap surfaces as a `noproc`/`normal` exit -- treat that, like an unknown id,
 %% as not-found rather than crashing the connection.
-with_session(SessionId, Found, NotFound) ->
-    case arizona_mcp_session_registry:lookup(SessionId) of
+with_session(SessionId, RouteKey, Found, NotFound) ->
+    case arizona_mcp_session_registry:lookup(SessionId, RouteKey) of
         {ok, Pid} ->
             try
                 Found(Pid)
@@ -685,7 +744,7 @@ sse_headers() ->
 %% session mode); it relays `notifications/progress` and the final result back
 %% as messages, which the loop's `handle_info/3` pushes -- progress events
 %% first, then the result, then stop.
-serve_streaming(#{name := Name, args := Args, token := Token, id := Id}, Req, Opts) ->
+serve_streaming(#{name := Name, args := Args, token := Token, id := Id} = Call, Req, Opts) ->
     ConnPid = self(),
     case sessions_enabled(Opts) of
         false ->
@@ -708,16 +767,14 @@ serve_streaming(#{name := Name, args := Args, token := Token, id := Id}, Req, Op
                     %% session, no monitor, and no TTL, so a blocking tool would
                     %% otherwise run for the life of the node.
                     Worker = spawn_link(fun() ->
-                        ok = run_streaming_tool(Session, Name, Args, Id, Ctx, ConnPid)
+                        Frame = run_streaming_tool(Session, Name, Args, Id, Ctx),
+                        ConnPid ! {mcp_result, Frame}
                     end),
                     %% Track the worker so a client disconnect kills it.
                     stream_loop(#{mcp_post_stream => true, worker => Worker})
             catch
                 Class:Reason:Stacktrace ->
-                    logger:error(
-                        "MCP streaming init crashed: ~ts:~tp~n~tp",
-                        [Class, Reason, Stacktrace]
-                    ),
+                    ok = log_crash("MCP streaming init crashed", Class, Reason, Stacktrace),
                     json(arizona_jsonrpc:error(Id, -32603, ~"Internal error"))
             end;
         true ->
@@ -727,30 +784,24 @@ serve_streaming(#{name := Name, args := Args, token := Token, id := Id}, Req, Op
                 SessionId ->
                     with_session(
                         SessionId,
-                        fun(Pid) ->
-                            %% Monitor the session before starting the tool: a
-                            %% session dying at any point -- including the gap
-                            %% between the registry lookup and this cast (which
-                            %% then starts no worker) -- releases the loop via
-                            %% the 'DOWN' instead of leaving the POST open
-                            %% forever (a dead target delivers one immediately).
-                            Mon = erlang:monitor(process, Pid),
-                            ok = arizona_mcp_session:start_streaming_tool(
-                                Pid, Name, Args, Id, Token, ConnPid
-                            ),
-                            %% Track the session + request id so a disconnect
-                            %% cancels it (a `notifications/cancelled` arrives on
-                            %% its own POST instead).
-                            stream_loop(#{
-                                mcp_post_stream => true,
-                                session => Pid,
-                                id => Id,
-                                session_mon => Mon
-                            })
-                        end,
+                        route_key(Req, Opts),
+                        fun(Pid) -> stream_on_session(Pid, Call, ConnPid) end,
                         fun() -> unknown_session(Id) end
                     )
             end
+    end.
+
+stream_on_session(Pid, #{name := Name, args := Args, token := Token, id := Id}, ConnPid) ->
+    case arizona_mcp_session:start_streaming_tool(Pid, Name, Args, Id, Token, ConnPid) of
+        ok ->
+            %% Track the session + request id so a disconnect cancels it (a
+            %% `notifications/cancelled` arrives on its own POST instead). The
+            %% monitor releases the loop when the session dies, at once when it
+            %% already has.
+            Mon = erlang:monitor(process, Pid),
+            stream_loop(#{mcp_post_stream => true, session => Pid, id => Id, session_mon => Mon});
+        {error, Object} ->
+            json(Object)
     end.
 
 %% The streaming-POST loop: a request-scoped stream (no resumability), tagged so
@@ -760,38 +811,46 @@ stream_loop(LoopState) ->
     {loop, 200, sse_headers(), LoopState}.
 
 -doc """
-Run a streaming `tools/call` against a snapshot of `Session`, relaying the
-result (and, via `Ctx`, any `notifications/progress`) to `ConnPid`. Threads no
-state back -- streaming runs on a snapshot, and only the serialized buffered
-queue mutates session state. Shared by the stateless worker and the session
-process; exported for the latter's cross-module call.
+Run a streaming `tools/call` against a snapshot of `Session`, relaying any
+`notifications/progress` via `Ctx` and returning the result's frame for the
+caller to send as `{mcp_result, Frame}`. Threads no state back -- streaming
+runs on a snapshot, and only the serialized buffered queue mutates session
+state. Shared by the stateless worker and the session process; exported for the
+latter's cross-module call.
 """.
--spec run_streaming_tool(Session, Name, Args, Id, Ctx, ConnPid) -> ok when
+-spec run_streaming_tool(Session, Name, Args, Id, Ctx) -> Frame when
     Session :: session(),
     Name :: binary(),
     Args :: map(),
     Id :: arizona_jsonrpc:id(),
     Ctx :: arizona_mcp:progress_ctx(),
-    ConnPid :: pid().
-run_streaming_tool(Session, Name, Args, Id, Ctx, ConnPid) ->
+    Frame :: iodata().
+run_streaming_tool(Session, Name, Args, Id, Ctx) ->
     %% Guard the whole run -- the `tools/1` read and the result's encoding
     %% included: a crash must answer -32603 rather than leave the POST loop
     %% hanging, and a tool whose content `json:encode/1` rejects must fail here
     %% rather than in the connection process pushing the frame. The tool's
     %% returned state is discarded (snapshot semantics).
-    Frame =
-        try
-            {Object, _NewState} = run_tool(Session, Name, Args, Id, Ctx),
-            message_frame(Object)
-        catch
-            Class:Reason:Stacktrace ->
-                logger:error(
-                    "MCP streaming tool crashed: ~ts:~tp~n~tp", [Class, Reason, Stacktrace]
-                ),
-                message_frame(arizona_jsonrpc:error(Id, -32603, ~"Internal error"))
-        end,
-    ConnPid ! {mcp_result, Frame},
-    ok.
+    try
+        {Object, _NewState} = run_tool(Session, Name, Args, Id, Ctx),
+        message_frame(Object)
+    catch
+        Class:Reason:Stacktrace ->
+            ok = log_crash("MCP streaming tool crashed", Class, Reason, Stacktrace),
+            message_frame(arizona_jsonrpc:error(Id, -32603, ~"Internal error"))
+    end.
+
+%% Internal: every crash the MCP modules answer is logged here, the arguments a client
+%% sent left out (`arizona_error:loggable/2`).
+-doc false.
+-spec log_crash(What, Class, Reason, Stacktrace) -> ok when
+    What :: unicode:chardata(),
+    Class :: error | exit | throw,
+    Reason :: term(),
+    Stacktrace :: erlang:stacktrace().
+log_crash(What, Class, Reason0, Stacktrace0) ->
+    {Reason, Stacktrace} = arizona_error:loggable(Reason0, Stacktrace0),
+    logger:error("~ts: ~ts:~tp~n~tp", [What, Class, Reason, Stacktrace]).
 
 %% Validate the tool name, run it, and shape the outcome into a
 %% `{ResultObject, NewState}` pair (the streaming caller keeps only the result
@@ -820,7 +879,7 @@ reply_dispatch(Mod, Request, PageSize) ->
         notification -> status(202)
     catch
         Class:Reason:Stacktrace ->
-            logger:error("MCP dispatch crashed: ~ts:~tp~n~tp", [Class, Reason, Stacktrace]),
+            ok = log_crash("MCP dispatch crashed", Class, Reason, Stacktrace),
             json(arizona_jsonrpc:error(reply_id(Request), -32603, ~"Internal error"))
     end.
 
@@ -856,7 +915,7 @@ safe_json(Object, Id) ->
         json(Object)
     catch
         Class:Reason:Stacktrace ->
-            logger:error("MCP response encode failed: ~ts:~tp~n~tp", [Class, Reason, Stacktrace]),
+            ok = log_crash("MCP response encode failed", Class, Reason, Stacktrace),
             json(arizona_jsonrpc:error(Id, -32603, ~"Internal error"))
     end.
 

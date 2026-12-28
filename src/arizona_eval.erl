@@ -533,10 +533,12 @@ it, so two views under one id collapse into one entry: one instance is never
 unmounted, the other's slot is updated from its state, and everything addressed
 to either reaches only one. `arizona_live` therefore arms the check around every
 render or diff it runs, by storing
-`{RootBindings, RootHandler, Outside, #{}}` under `'$arizona_view_ids'` and
+`{RootBindings, RootHandler, Outside, #{}, undefined}` under `'$arizona_view_ids'` and
 erasing it after: every child view the pass evaluates (`eval_stateful`) or keeps
 (this function) claims its id, and a second claim of one id, or a claim of the
-root's own id, raises `{duplicate_view_id, Id, FirstHandler, SecondHandler}`.
+root's own id, raises `{duplicate_view_id, Id, FirstHandler, SecondHandler}`. Two ids
+the page holds as one (a NUL reads as U+FFFD there) are one id: a view mounted under
+such an id claims the other spellings too (`claim_page_id/3`).
 `Outside` is `none` for a pass that renders the whole tree, or
 `{Views, ChildSnapshot}` for one that renders a single child's subtree: every
 view of `Views` outside that snapshot's `child_views` is mounted elsewhere on the
@@ -551,15 +553,17 @@ claim_view_ids(Views) ->
     case erlang:get('$arizona_view_ids') of
         undefined ->
             ok;
-        {#{id := RootId}, RootH, _Outside, _Claimed} when is_map_key(RootId, Views) ->
+        {#{id := RootId}, RootH, _Outside, _Claimed, _NulIds} when is_map_key(RootId, Views) ->
             #{RootId := #{handler := Second}} = Views,
             duplicate_view_id(RootId, RootH, Second);
-        {RootB, RootH, Outside, Claimed} ->
+        {RootB, RootH, Outside, Claimed, NulIds} ->
             Merged = maps:merge(Claimed, Views),
             case map_size(Merged) =:= map_size(Claimed) + map_size(Views) of
                 true ->
                     ok = check_outside(Views, Outside),
-                    _Previous = erlang:put('$arizona_view_ids', {RootB, RootH, Outside, Merged}),
+                    _Previous = erlang:put(
+                        '$arizona_view_ids', {RootB, RootH, Outside, Merged, NulIds}
+                    ),
                     ok;
                 false ->
                     [{Id, #{handler := Second}} | _] =
@@ -569,21 +573,61 @@ claim_view_ids(Views) ->
             end
     end.
 
-claim_view_id(Id, H) ->
+claim_view_id(Id, H, Old) ->
     case erlang:get('$arizona_view_ids') of
         undefined ->
             ok;
-        {#{id := Id}, RootH, _Outside, _Claimed} ->
+        {#{id := Id}, RootH, _Outside, _Claimed, _NulIds} ->
             duplicate_view_id(Id, RootH, H);
-        {_RootB, _RootH, _Outside, #{Id := #{handler := First}}} ->
+        {_RootB, _RootH, _Outside, #{Id := #{handler := First}}, _NulIds} ->
             duplicate_view_id(Id, First, H);
-        {RootB, RootH, Outside, Claimed} ->
+        {RootB, RootH, Outside, Claimed, NulIds} ->
             ok = check_outside(#{Id => #{handler => H}}, Outside),
             _Previous = erlang:put(
-                '$arizona_view_ids', {RootB, RootH, Outside, Claimed#{Id => #{handler => H}}}
+                '$arizona_view_ids',
+                {RootB, RootH, Outside, Claimed#{Id => #{handler => H}}, NulIds}
             ),
-            ok
+            %% The views already mounted read apart from each other, so only a new one
+            %% can read as another.
+            case Old of
+                #{Id := _} -> ok;
+                #{} -> claim_page_id(Id, H, Old)
+            end
     end.
+
+%% Claims, for a view mounted under an id holding a NUL or a U+FFFD, every other id in
+%% use the page holds as the same text: a view of this pass or a kept one that has it
+%% then raises the duplicate, whichever claims first.
+claim_page_id(Id, H, Old) when is_binary(Id) ->
+    PageId = arizona_live:page_id(Id),
+    case PageId =/= Id orelse binary:match(Id, ~"\x{FFFD}") =/= nomatch of
+        true ->
+            {#{id := RootId} = RootB, RootH, Outside, Claimed, NulIds0} =
+                erlang:get('$arizona_view_ids'),
+            NulIds = nul_ids(NulIds0, Old),
+            _Previous = erlang:put(
+                '$arizona_view_ids', {RootB, RootH, Outside, Claimed, NulIds}
+            ),
+            Same =
+                [PageId] ++
+                    [RootId || arizona_live:page_id(RootId) =:= PageId] ++
+                    [NulId || #{PageId := NulId} <- [NulIds]],
+            claim_view_ids(#{Other => #{handler => H} || Other <- Same, Other =/= Id});
+        false ->
+            ok
+    end;
+claim_page_id(_Id, _H, _Old) ->
+    ok.
+
+%% The mounted views whose id the page spells otherwise, by that spelling. Built once a
+%% pass, on its first use.
+nul_ids(undefined, Old) ->
+    #{
+        PageId => Id
+     || Id := _ <- Old, PageId <- [arizona_live:page_id(Id)], PageId =/= Id
+    };
+nul_ids(NulIds, _Old) ->
+    NulIds.
 
 check_outside(_Views, none) ->
     ok;
@@ -633,7 +677,8 @@ format_error({duplicate_view_id, Id, First, Second}, _StackTrace) ->
             "view id ~0tp is used by two views in one render (~s and ~s). A live "
             "process keys its views by id, so every ?stateful needs an id no other "
             "view on the page uses, the root view's included -- for a list, derive "
-            "it from the item key (e.g. <<\"row-\", Key/binary>>).",
+            "it from the item key (e.g. <<\"row-\", Key/binary>>). A page holds a NUL as "
+            "U+FFFD, so ids that differ only there are the same id.",
             [Id, First, Second]
         )
     };
@@ -973,7 +1018,7 @@ eval_stateful(H, Props, {Old, _New} = Views) ->
     end.
 
 eval_stateful_lifecycle(H, Props, Id, {Old, New}) ->
-    ok = claim_view_id(Id, H),
+    ok = claim_view_id(Id, H, Old),
     %% Bracket the whole lifecycle. mount/1 and handle_update/3 callbacks
     %% are user code; their ?get calls would otherwise land in the outer
     %% dynamic's tracked deps.

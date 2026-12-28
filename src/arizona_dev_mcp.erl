@@ -52,11 +52,13 @@ arizona_dev_mcp:route(~"/mcp")
 arizona_dev_mcp:route(~"/mcp", #{allow_remote_access => true, auth => Hook})
 ```
 
-**Limitation -- the peer check is void behind a proxy or tunnel.** It trusts the
+**Limitation -- the peer check cannot see past a proxy or tunnel.** It trusts the
 *immediate TCP peer*, so a same-host reverse proxy or a dev tunnel
 (ngrok/cloudflared/port-forward) makes every remote client look like loopback,
 and binding the listener to loopback does **not** help (the tunnel connects to
-loopback anyway). Whenever the port is reachable through anything but a direct
+loopback anyway). With no `auth` hook the handler refuses a request the hop marked
+as forwarded (`Forwarded`, `X-Forwarded-For`/`-Host`/`-Proto`, `Via`), but one that
+adds no such header still passes. Whenever the port is reachable through anything but a direct
 local socket, treat the peer check as void and gate `eval` with an `auth` hook (a
 shared secret). Binding loopback (`proto_opts => #{ip => {127,0,0,1}}`) only
 hardens against a *direct* remote connection, and `proxy_protocol => true` lets a

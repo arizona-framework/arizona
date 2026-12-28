@@ -48,6 +48,10 @@ response (and, in store mode, the session store). Thread it through
 | sendfile | `{sendfile, Status, Headers, {Path, Offset, Length}}` |
 | loop | `{loop, Status, Headers, State}` -- the controller exports `handle_info/3` |
 
+A reply to `arizona_js:fetch/2` is applied only when it says it is JSON: build it with
+`reply_effects/1,2` or `reply_redirect/1`, or send `content-type: application/json`
+(no `+json` type) beside a hand-made `{"e": [...]}` body.
+
 Every adapter answers a buffered reply. The others are a capability the
 adapter declares (`c:arizona_server:capabilities/0`): `dispatch/3` refuses one it
 lacks with `{unsupported_reply, Kind, Adapter}` before the session commits,
@@ -252,7 +256,9 @@ origin (or on a `<base href>`'s, when it names another), never on the endpoint's
 differ only for a cross-origin (CORS) endpoint. A scheme other than `http`/`https`
 (`javascript:`, `data:`) raises `{unsafe_redirect, Location}`: the client would run it in
 the page, so a `Location` taken from the request (a `next` parameter) would be script
-injection.
+injection. An `http`/`https` URL is followed to any site, so check such a `Location`
+first: follow it only when `arizona_req:location_kind/1` answers `local`, or it is on a list
+of your own.
 
 This is a SPA navigation over the existing WebSocket, so it suits same-identity
 redirects. After an **identity change** (login/logout), or a rotation that gives a

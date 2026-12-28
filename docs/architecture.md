@@ -237,6 +237,34 @@ fix. What `Offset` counts depends on where the bytes were refused:
 Handler effects are not template values; the socket encodes them, so a non-UTF-8
 string in one is named on the same failure path.
 
+### Values from users
+
+A value in a template is escaped, so it cannot add markup. What it means where it lands is the
+app's to check:
+
+- **A URL.** `{href, ?get(url)}` escapes the value, but `javascript:alert(1)` is a complete URL
+  that runs in the page when clicked. Check the scheme of any URL attribute (`href`, `src`,
+  `action`, `formaction`, an SVG `xlink:href`) built from user data:
+  `arizona_req:location_kind/1` reads it as a browser does and answers `local` (a path on this
+  origin), `external` (an `http`/`https`, scheme-relative or relative URL) or `unsafe` (any other
+  scheme). Check it where the value is stored, or before rendering it. A literal prefix
+  (`[~"/u/", ?get(name)]`) fixes the scheme by itself.
+- **A redirect target.** A `next` parameter handed to `arizona_req:redirect/2,3`,
+  `arizona_controller:reply_redirect/1` or `arizona_js:navigate/1,2` can send the user to any
+  site. Only an `unsafe` scheme is refused for you, so follow one only when
+  `arizona_req:location_kind/1` answers `local`, or it is on a list of your own.
+- **A selector.** `arizona_js:hide(<<"#item-", Id/binary>>)` takes a CSS selector, so an `Id` of
+  `x, .notice` hides every notice too. Build selectors from ids the app generates, or refuse one
+  holding anything but letters, digits, `_` and `-`.
+- **A view id.** A `?stateful` whose id is another view's (the root's `~"page"`, say) raises
+  `duplicate_view_id`, so a user who can pick the id can break the page. Prefix it
+  (`<<"room-", Id/binary>>`), and use data that is unique in the list.
+- **Data for a script.** Put it in a script with a literal JSON type and read it from there:
+  `{script, [{type, ~"application/json"}], [?raw(json:encode(Data))]}`. Its values are written so
+  that they are the same data wherever the script renders ("Data scripts" under
+  [Op codes](#op-codes)). JSON inside JavaScript code is not safe where the browser parses it as
+  markup.
+
 ## Render targets outside core
 
 Every target's macro names its `arizona_renderer` backend, core's included:
@@ -277,7 +305,7 @@ The callbacks, by whether a backend must implement them (every one is documented
 
 | Kind | Callbacks |
 | --- | --- |
-| Required | `name/1`, `element_open/1`, `az_attr/1`, `element_open_end/2`, `element_void_close/0`, `element_close/1`, `attr/2`, `attr_bool/2`, `attr_command/2`, `attr_dynamic_prefix/1`, `children_sep/0`, `each_items/1`, `text_child/1`, `content_slot_az/2`, `content_slot_open/1`, `content_slot_close/0`, `is_void/1`, `raw_text_kind/2`, `content_context/2`, `scope_static/3`, `supports_list_patch/0`, `target/0`, `supports_live_root/0`, `content_type/0`, `error_template/1`, `supports_local/0`, `supports_nodiff_keep/0`, `implied_attrs/2`, `single_root_document/0`, `supports_keyed_item_ops/0`, `boolean_attrs/0`, `attr_names/0`, `escape/1`, `wire_escape/1`, `neutralize_raw_text/4`, `render_attr/2`, `wire_attr/2`, `format_error/1` |
+| Required | `name/1`, `element_open/1`, `az_attr/1`, `element_open_end/2`, `element_void_close/0`, `element_close/1`, `attr/2`, `attr_bool/2`, `attr_command/2`, `attr_dynamic_prefix/1`, `children_sep/0`, `each_items/1`, `text_child/1`, `content_slot_az/2`, `content_slot_open/1`, `content_slot_close/0`, `is_void/1`, `raw_text_kind/2`, `data_format/2`, `content_context/2`, `scope_static/3`, `supports_list_patch/0`, `target/0`, `supports_live_root/0`, `content_type/0`, `error_template/1`, `supports_local/0`, `supports_nodiff_keep/0`, `implied_attrs/2`, `single_root_document/0`, `supports_keyed_item_ops/0`, `boolean_attrs/0`, `attr_names/0`, `escape/1`, `wire_escape/1`, `neutralize_raw_text/4`, `render_attr/2`, `wire_attr/2`, `format_error/1` |
 | Optional | `selection_role/2`, `controlled/3`, `embed_attrs/2`, `embed_static_page/2` |
 | Required if | `markup_text/2` when `supports_local/0` is `true`; `mark_choices/2` when `selection_role/2` is implemented |
 
@@ -520,7 +548,8 @@ per-inner-dynamic diff the `view_id` child-view path uses (`diff_child_dynamics/
 minus the `[VId, ChildOps]` wrapper, since a plain nested template is inline in the
 parent view. It recurses through nested-nested templates to the deepest slot; an
 inner attribute change is a precise `?OP_SET_ATTR`. A wholesale `?OP_TEXT` re-render
-is the fallback only when the statics differ (a different branch / structure change).
+is the fallback only when the statics differ (a different branch / structure change) or
+the slot holds another child view (a different `id`).
 
 **`?OP_TEXT` escaping -- text vs HTML.** SSR escapes a dynamic value
 (`render_dyn/1` -> `escape_value/1`); the live diff sends it **raw** (`make_op/3` ->
@@ -1047,13 +1076,16 @@ handle_event(~"inc", _P, B) ->
   `Set-Cookie` (HttpOnly honored) without navigating, so it suits flows that rotate a session cookie
   while keeping form fields and showing inline validation. Hits a controller route (e.g. `{post,
   ...}`) that returns the `{"e": [...]}` effects payload via `arizona_controller:reply_effects/1`;
-  those effects are applied (against the trigger element) **whenever the body parses, even on a
-  `4xx`** (so the controller can use a real status and still drive inline validation). To re-render
+  those effects are applied (against the trigger element) **whatever the status, a `4xx`
+  included** (so the controller can use a real status and still drive inline validation), when the
+  body is sent as `application/json`. To re-render
   the **submitting** view, return an `arizona_js:push_event` in the response -- the client relays it
   over the existing WebSocket and the view re-renders via `handle_event` (no pubsub); broadcast over
   `arizona_pubsub` only to reach **other** views. `on_error` (plus an `arizona:fetch-error` DOM
-  event) runs only when there is no usable effects body -- a non-JSON page, an empty non-2xx, or a
-  network failure. The event's detail is `{url, status, requestId}`, `requestId` the response's
+  event) runs only when there is no usable effects body -- a response that is not
+  `application/json`, an empty non-2xx, one a redirect took to another origin than the request was
+  sent to (its effects would run as the app's own), or a network failure. The event's detail is
+  `{url, status, requestId}`, `requestId` the response's
   `x-request-id` (the ID the server's log lines name; a cross-origin response gives it only when
   its cors `expose` lists it), or `{url, error, requestId}` when the request or its body failed,
   `requestId` `null` only when no response came.
@@ -1126,7 +1158,8 @@ plain browser. See [os.md](os.md).
 **Selector targeting:** the broadcast commands (`toggle`/`show`/`hide`, the `*_class` and
 `*_attr` ops, `reset_form`) act on **all** elements matching the selector;
 `focus`/`blur`/`scroll_to`/`select`/`copy_to_clipboard`/`show_modal`/`close_modal`
-act on the **first** match.
+act on the **first** match. A selector built from user data can match more than intended: see
+[Values from users](#values-from-users).
 
 **Payload auto-collection** (`push_event`): When `push_event` fires on an element, the client
 auto-collects a base payload from the element and event context, then merges explicit payload on
@@ -1727,9 +1760,9 @@ Simplified gen_server wrapper:
   recoverable -- a DOM-derived guess would not be
 - `handle_info/2` -- gen_server callback for Erlang messages (`Pid ! Msg`, `erlang:send_after`,
   etc.). If handler exports `handle_info/2`, calls it, diffs, and pushes `{arizona_push, RootViewId,
-  Ops, Effects}` to `transport_pid`. Pre-mount messages and handlers without `handle_info/2` are
-  silently dropped, except a drain, a `disconnect/2` and the transport's exit, which stop the
-  process. Empty ops+effects are not pushed
+  Ops, Effects, Observed, SentAt}` to `transport_pid`. Pre-mount messages and handlers without
+  `handle_info/2` are silently dropped, except a drain, a `disconnect/2` and the transport's exit,
+  which stop the process. Empty ops+effects are not pushed
 - `navigate/3,5` -- `navigate(Pid, NewHandler, InitBindings [, OnMount, OnEvent])`. Tears
   the old page down in this order: **cancel timers first** (`cancel_pending_timers/0` erases the whole
   `$arizona_timers` registry, cancels every ref, then drains already-delivered
@@ -1771,8 +1804,9 @@ snapshot}}` and `sent_fps` tracks fingerprints already shipped to the client for
 
 `compute_changed/2` builds the Changed map by comparing old and new bindings key-by-key.
 
-`push/4` sends `{arizona_push, RootViewId, Ops, Effects}` to the transport PID -- `RootViewId`
-names the emitting page's root view.
+`push/4` sends `{arizona_push, RootViewId, Ops, Effects, Observed, SentAt}` to the transport PID --
+`RootViewId` names the emitting page's root view, `Observed` holds the `az-*` names and command
+modules the render met, and `SentAt` is the monotonic time in milliseconds.
 No-ops when PID is `undefined` or ops and effects are both empty.
 
 ### Per-view messages and the timer registry
@@ -1868,13 +1902,17 @@ lives here independent of the server.
   (in-place, same-handler -> `patch/3`, else falls back to navigate), `[target, event, payload]`.
   The last three may carry a trailing integer reply ref (`0..2^53-1`), which the frame's result
   answers exactly once (`answer/2`): spliced into the front of its reply frame, or alone
-  (`{"r":Ref}`) when the frame produced none. A close answers nothing
-- `handle_info/2` -- handle `{arizona_push, ViewId, Ops, Effects}` from `arizona_live` (ops
-  tagged with the view id the push names), the `arizona_resync_timeout` backstop, and `EXIT`
-  signals from the live process. On a synchronous event/patch/navigate reply, every push already
-  queued in the socket mailbox up to the live process's barrier is taken, whatever view id it
-  names, and shipped first (causal wire order), in the reply frame ahead of its own ops. For a
-  navigate their ops ride ahead of the `OP_REPLACE`: one may carry the first statics of a
+  (`{"r":Ref}`) when the frame produced none. A close answers nothing. The fingerprints are taken
+  once per connection (a repeat is ignored), at most 10000 of them, and one over 32 bytes, which no
+  template has, is dropped (its statics would only be sent again)
+- `handle_info/2` -- handle `{arizona_push, ViewId, Ops, Effects, Observed, SentAt}` from
+  `arizona_live` (ops tagged with the view id the push names), the `arizona_resync_timeout`
+  backstop, and `EXIT` signals from the live process. A push that waited over 60 s with over 100
+  messages still queued behind it closes 1001 (see "A client that falls behind" below). On a synchronous
+  event/patch/navigate reply, every push already queued in the socket mailbox up to the live
+  process's barrier is taken, whatever view id it names, and shipped first (causal wire order), in
+  the reply frame ahead of its own ops. For a navigate their ops ride ahead of the `OP_REPLACE`: one
+  may carry the first statics of a
   fingerprint the replace then references bare, and the replace supersedes them anyway. Their
   effects are dropped and logged by op code (a client applies a frame's effects after its ops, so
   they would run against the new page), with a warning for a dropped `navigate`/`patch` that
@@ -1882,12 +1920,32 @@ lives here independent of the server.
   this socket navigates its live process: `arizona_live:navigate/3,5` are transport-facing (apps
   navigate through the `arizona_js:navigate`/`patch` effects)
 
+**A client that falls behind.** The live process pushes without waiting for the client, so the
+updates a client does not take pile up in the transport's mailbox. Two bounds end it:
+
+- A client that takes nothing blocks the transport in its send, until the server's own send timeout
+  ends the connection (Ranch's `send_timeout`, 30 s by default, under Cowboy; Roadrunner's listener
+  option of the same name). Until then the socket is not running and can close nothing, so on a
+  server with no send timeout such a client keeps its queue.
+- A client that takes frames slower than the page sends them may never meet that timeout, so the
+  socket closes 1001 once a push has waited over 60 s and over 100 messages are still queued behind
+  it. The client reconnects and gets one render of the page as it is now. A burst does not trigger
+  it, however large, unless delivering it takes over a minute.
+
+Memory is therefore bounded by a time, not a size: about what one page pushes in a minute, plus what
+queues while one send is blocked, more when its frames are large. A view fed by a fast source should
+render on a tick (`?send_after`, keeping the latest value in between) rather than once per message,
+which also spares every client the frames it cannot show.
+
+A transport outside core (a terminal session) has its own queue and is not covered.
+
 **Exit reason to close code** -- five cases, plus the mount-failure and refusal closes, and the difference
 matters because the JS worker treats **any non-1000 code as reconnectable**:
 
 | Exit reason | Close code | Client behaviour |
 | ----------- | ---------- | ---------------- |
 | `{shutdown, drain}` | `?CLOSE_GOING_AWAY` (1001) | **Reconnects** -- the deliberate drain path (RFC 6455 §7.4 "going away"); the main thread preserves form state |
+| none: the client fell behind the page's updates | 1001 | **Reconnects** -- one render replaces the backlog (see "A client that falls behind" below) |
 | `normal` | 1000 | No reconnect |
 | `{shutdown, disconnect}` | 1000 | No reconnect -- `arizona_live:disconnect/2`, its effects shipped first (see [Ending live pages](#ending-live-pages)). An `unmount/1` that raises on the way out makes it a crash (4500) |
 | `shutdown` / `{shutdown, _}` (any other reason) | 1000 | No reconnect -- opt into the reconnect path by exiting `{shutdown, drain}` explicitly |
@@ -1994,8 +2052,9 @@ post-mount state needed to dispatch events and navigate. `handler` is the curren
 a `patch` frame can tell same-handler in-place patch from a full navigate); `pending_flash` holds a
 one-shot flash carried in-process across an SPA navigate/patch; `pending_resync` holds the backstop
 timer ref while a flagged reconnect waits for its `cached_fps` frame (`undefined` once flushed, or
-when the connection never deferred); `layouts` holds the connect route's layouts, so either frame
-kind can tell an in-place swap from one needing the whole page rebuilt; `flash_replay` holds the
+when the connection never deferred); `fps_announced` tells whether the client's one announcement
+came; `layouts` holds the connect route's layouts, so either
+frame kind can tell an in-place swap from one needing the whole page rebuilt; `flash_replay` holds the
 path whose middlewares produced `pending_flash`, when they did. Flash over a WS navigate requires
 a destination that stays on the socket: a target degrading to a full-page navigation destroys it
 (and a WS frame has no `Set-Cookie` leg), so a middleware-set flash is replayed by navigating to
@@ -2098,7 +2157,10 @@ The `Path` is client-supplied (the `_az_path` upgrade param, or a navigate/patch
 callback returns `error` -- never crashes -- when it does not resolve to a live route: no matching
 route, a non-live route (controller/asset/ws), or a method mismatch. A WS upgrade to such a path
 is rejected with `404`; an in-session navigate/patch degrades to a full-page navigation
-(`arizona_js:navigate(Path, #{full => true})`) rather than tearing down the live session.
+(`arizona_js:navigate(Path, #{full => true})`) rather than tearing down the live session. So does
+one whose path and query pass 8 KiB together, unresolved: a request line that long is refused over
+HTTP by default (Roadrunner takes 8192 bytes, Cowboy 8000), and a frame has no limit of its own. The
+load leaves the answer to the server, a `414` or the page where its limit is higher.
 
 A target that *does* resolve degrades the same way when its `layouts` differ from the ones
 already on screen. Layouts render once, at SSR: `?OP_REPLACE` swaps only the view *inside* them
@@ -2513,6 +2575,12 @@ production. Enabling one also switches that cookie to its `__Host-` prefixed nam
 (`__Host-az_session` / `__Host-az_flash`), whose browser-enforced Secure + `Path=/` + Domain-less
 rules close sibling-subdomain cookie tossing.
 
+`arizona_session_store_ets` has no size bound. A session lives in it for `session_max_age` from its
+last write, so a route that writes one for an anonymous visitor adds a row per request without a
+cookie: a crawler that keeps no cookies makes one per page, each held for 7 days by default. Write a
+session only once there is something to keep (a sign-in, a cart), or limit the rate of such requests
+ahead of the app, shorten `session_max_age`, or use a store with a bound of its own.
+
 ## API -- `arizona_controller.erl`
 
 Reply helpers for **controller routes** -- plain HTTP handlers (a verb tag like `{post, ...}`, or
@@ -2552,7 +2620,9 @@ Roadrunner and Cowboy have all four.
   `full => true`, since `pushState` refuses another origin; a relative one loads in full, resolved
   against the URL the response came from (after redirects), as over HTTP -- not against the
   page that posted or its `<base href>`. An unsafe scheme (`javascript:`, `data:`) raises
-  `{unsafe_redirect, Location}` rather than reach the client
+  `{unsafe_redirect, Location}` rather than reach the client. An `http`/`https` URL to any site is
+  followed, so check a `Location` taken from the request
+  ([Values from users](#values-from-users))
 
 The response is deliberately **effects-only, no ops**: a stateless controller holds no diff
 snapshot to make ops from (hence the `accept: application/json` request header). To re-render the
@@ -2599,12 +2669,14 @@ middleware of the server itself) cannot guard a live page:
 - **The WebSocket reaches every live route.** An upgrade names its page in the query
   (`/ws?_az_path=/admin/settings`), and a client on a public page can send a navigate frame for
   `/admin/settings`. The rule sees a request for `/ws`, or no request at all.
-- **One route answers several paths.** Empty segments and a trailing slash are ignored, so
-  `//admin/settings`, `/admin//settings` and `/admin/settings/` are all `/admin/settings`. A page
-  load is redirected to the declared form, but a navigate frame is not.
+- **One route answers several paths.** Empty segments, `.` segments and a trailing slash are
+  ignored and escapes decoded, so `//admin/settings`, `/admin/settings/`, `/./admin/settings` and
+  `/%61dmin/settings` are all `/admin/settings`. A page load with a repeated or a different trailing
+  slash is redirected to the declared form; the other spellings, and a navigate frame, are not.
 
 The second point holds for controller and asset routes too, which redirect nothing, and for a step
-that compares `arizona_req:path/1`, which is the path as the client sent it. Attach the gate to the
+that compares `arizona_req:path/1`, which is the path as the client sent it: one that asks for a
+login when the path is `/admin` lets `/%61dmin` through. Attach the gate to the
 routes it protects instead of testing the path:
 
 ```erlang
@@ -2617,11 +2689,12 @@ Admin = #{middlewares => [{my_auth, require_admin}]},
 ```
 
 Only `live` and controller routes run steps; the listener refuses to start with one on any other
-route (`middlewares_not_run`). Serve files that need a check from a controller, gate the live routes
-rather than the `ws` route they connect through, and give an `mcp` route its `auth` option (see
-[mcp.md](mcp.md)). A page already open when access is taken away is a separate case: see
-[Ending live pages](#ending-live-pages) and
-[Event hooks](#event-hooks).
+route (`middlewares_not_run`). Serve files that need a check from a controller, and keep them
+outside every `asset` directory: a guarded route inside one does not cover a link to its files, nor
+`x.pdf.gz` beside a guarded `x.pdf`. Gate the live routes rather than the `ws` route they connect
+through, and give an `mcp` route its `auth` option (see [mcp.md](mcp.md)). A page already open when
+access is taken away is a separate case: see [Ending live pages](#ending-live-pages) and [Event
+hooks](#event-hooks).
 
 ## API -- `arizona_http.erl`
 
@@ -2674,6 +2747,9 @@ A `*name` stands for any path, so such a route declares no ending: its pages ans
 and without, and only repeated slashes redirect. For one URL there, name it in a `<link
 rel="canonical">`.
 
+Only slashes are judged. The router also decodes escapes and ignores `.` segments, and a path spelled
+so (`/%64ocs`), which no link writes by accident, is served where it is.
+
 Only a page load is redirected. Controllers, assets, `mcp` and `reload` routes, navigates and
 patches answer on every spelling, and `render/3` never redirects. The redirect carries
 `cache-control: no-cache`, since a browser that reused it unchecked would loop once the route is
@@ -2714,7 +2790,9 @@ What to watch for:
   - `{error, 500, ContentType, iodata(), Request}` -- a crash in a middleware or the render, or
     (on a listener serving a reload route) a stashed hot-reload error, logged with
     `request_id=<Id>` in its text, the request carrying `cache-control: no-store` (replacing a
-    stashed one). With no listener `error_template` the body is plain text naming the ID
+    stashed one). The line names the binding keys and leaves their values out, as every crash
+    line core writes does unless the dev reloader is on (`arizona_error:loggable/2`).
+    With no listener `error_template` the body is plain text naming the ID
     (`arizona_error:error_text/1`), never the crash. A named template is handed the route
     bindings, `request_id` and the whole crash as `error_info`; core's
     `arizona_error_template` asks the crashed route's render backend (`-arizona_targets` on its
@@ -2902,7 +2980,8 @@ correct handler's `handle_info/2` -- root or child. The root view ID is matched 
 backward compatibility. Delayed sends use `?send_after(Time, Msg)` /
 `arizona_live:send_after(ViewId, Time, Msg)`. PubSub subscriptions use `?subscribe(Topic)` /
 `?unsubscribe(Topic)`. After `handle_info/2` returns, the template is re-rendered and diffed, and
-ops+effects are sent as `{arizona_push, RootViewId, Ops, Effects}` to the transport PID.
+ops+effects are sent as `{arizona_push, RootViewId, Ops, Effects, Observed, SentAt}` to the
+transport PID.
 
 **Events:** Client sends `[target, eventName, payload]` over WebSocket. `arizona_roadrunner_ws`
 dispatches to `arizona_live:handle_event/4`. The gen_server checks the views map -- if target is a
@@ -3165,7 +3244,13 @@ child's own event renders only that child's subtree, so there the views mounted 
 page count as claimed too. Without the check the two instances collapsed into one entry: one was
 never unmounted, the other's slot was updated from its state, and every event reached only one.
 Re-rendering the same view in a later pass, keeping it, or swapping its handler under the same id
-are one claim each. SSR keeps no views map and does not check.
+are one claim each. SSR keeps no views map and does not check, so such a page loads and then fails
+as it connects. An id built from user data needs a prefix of its own (see [Values from
+users](#values-from-users)).
+
+A page holds a NUL as U+FFFD, so ids that differ only there are one DOM id, and one duplicate: a
+view mounted under an id holding either character claims the other spellings in use too. Only a new
+view pays for it, since the views already mounted read apart from each other.
 
 **Slots:** Slots are implemented via stateless children and bindings. A layout places the page it
 wraps with the **`?inner_content`** macro; the binding key is fixed (`apply_layouts/4` injects
@@ -3428,9 +3513,10 @@ down -- a hooked widget, an embedded component, a status badge:
   down report closes of their own, which announce nothing until a mount has ended the outage --
   unless one is a `4501` or a `4502` that schedules a page load, the moment a widget has to save its
   state. Write listeners to be idempotent. `code` is the close code the browser reports: the
-  server's (`1001` drain, `4500` crash, `4501` mount failure) or, for a connection that ended
-  without a close frame -- a network drop, a failed handshake, a first connect that never opened --
-  `1006`. The client also closes with `4500` itself, on a frame it cannot read (bad JSON, a
+  server's (`1001` drain or a client that fell behind, `4500` crash, `4501` mount failure) or, for
+  a connection that ended without a close frame -- a network drop, a failed handshake, a first
+  connect that never opened -- `1006`. The client also closes with `4500` itself, on a frame it
+  cannot read (bad JSON, a
   fingerprint it does not hold): the page would otherwise go stale with the socket up. The error
   still reaches the console and `window`'s `error` event, and the reconnect remounts the view, which
   loses its in-memory state as after any dropped connection. `reloadInMs` is the delay of the page
@@ -3663,7 +3749,11 @@ The descriptor is **not** re-evaluated, so `handle_update/3` is not called, when
   mount only, so changed props never reach it either.
 
 And it is `mount/1`, not `handle_update/3`, that runs on the child's first appearance and when a
-render keeps the id but switches the handler (the old instance is unmounted first).
+render keeps the id but switches the handler (the old instance is unmounted first). An `id` prop
+that changes names another view: the slot is rendered whole (one `?OP_TEXT`, wherever the child
+sits), the new view is mounted with fresh state and the old one unmounted, its timers and queued
+messages with it. An id already on the page keeps that view's state in its new place, so two
+children that trade ids trade places.
 
 `unmount/1` runs when an instance is removed -- either the parent stopped rendering it (conditional,
 a list or stream item leaving the DOM, or navigate) or the live process is shutting down. Use it to
@@ -3856,6 +3946,35 @@ them `raw` there had forced the author to mark the value `?raw`, splicing it ver
 context that parses markup, where the `</script>`/`</style>` neutralization behind that opt-out
 is not the breakout available.
 
+**Data scripts -- raw text in every context.** The transform knows only the content context of the
+template it compiles. A `?stateless` component compiles as HTML content, so one placed inside an
+`<svg>` has its `<script>` classified `raw` while the browser parses that script's content as
+markup: a `<` in a JSON string starts an element, and a `&quot;` in one decodes to a quote that ends
+the string. The backend's `data_format/2` closes this for a script holding JSON, told by
+its literal `type`: `application/json`, `text/json`, any `+json` type (`application/ld+json`),
+`importmap` and `speculationrules`. The type counts as literal when it is written in the attribute
+as text or as a whole literal `?raw`; held in a variable (`T = ~"application/json"`, then `{type,
+T}`) it is a computed value like any other, and the script gets the JavaScript rule. Its content is
+`raw` in every context, so the slot takes a `?raw` there too, and `neutralize_raw_text/4` gets the
+tag as `{script, json}` and writes every `<` of a value as `\u003c` and every `&` as `\u0026`. A
+JSON string reads both back unchanged, and JSON has neither character outside a string. A `<` or `&`
+that ends the static text before a value is kept from starting an element or a reference with it, by
+escaping the value's first byte. The page, a live render, a diff's ops and a generated file all
+evaluate the same slot, so all carry the same bytes.
+
+Everything else keeps the rule of the context it was compiled in, so these stay the author's to
+avoid when a component may render inside an `<svg>` (or, however written, inside `<math>`, whose
+context is not tracked):
+
+- a `?raw` value in a **JavaScript** `<script>`, or in one whose `type` is computed. A `<` there may
+  be an operator, so it cannot be rewritten. Move the data to a JSON script;
+- a `?raw` value in a `<style>` (`<` is part of CSS media queries), an `<xmp>` or an `<iframe>`;
+- the **static** text of any of them, a JSON script's included: it is spliced as written, so write a
+  `<` or `&` in a literal JSON string as its escape.
+
+A `?raw` value in a `<script>` or `<style>` written directly inside an `<svg>` is markup, as in any
+other element.
+
 **Exception -- raw-text elements (`script`/`style`/`textarea`/`title`).** The browser does not
 parse HTML comments inside these, so a comment marker becomes literal content and corrupts it (an
 inline module script's `<!--` is even a `SyntaxError`). A dynamic content slot inside a raw-text
@@ -3905,8 +4024,10 @@ sanctioned use -- a `?raw(json:encode(Data))` data island, whose consumer reads 
 script markerless and render-once exactly as before. The backend classifies the tag via the
 `arizona_renderer` `raw_text_kind/2` callback: `raw` (`script`, `style` and the other RAWTEXT
 elements) renders the value
-**verbatim** (the browser decodes no character references there, so HTML-escaping would corrupt it
--- this is what makes a `?raw` JSON-LD blob or a computed inline boot-script URL correct);
+without HTML escaping (the browser decodes no character references there, so escaping would corrupt
+it), as written but for the breakout rewrites below, and in a JSON script (a JSON-LD blob) with `<`
+and `&` written as their JSON escapes. So a CSP hash of an inline script must be taken over the
+rendered text, not over the value handed to `?raw`;
 `escapable` (`textarea`/`title`) HTML-escapes a scalar (references *are* decoded there) but is still
 markerless. Because a `raw` slot is spliced byte for byte and escaping is *impossible* there, the
 parse transform **requires** the value to carry a literal `?raw(...)` at the slot
@@ -3915,7 +4036,8 @@ position where user data reaches the output unescaped, free to close the JavaScr
 in. Literal script/CSS text is static, not a slot, so it is unaffected; `escapable` elements escape
 and so are not gated. The opt-out marks the value trusted for HTML *escaping*, not for the raw-text
 tokenizer -- a trusted JSON blob's own string data can still spell an element breakout -- so
-`arizona_html:neutralize_raw_text/4` unwraps the `?raw` and neutralizes the payload anyway. It takes
+`arizona_html:neutralize_raw_text/4` unwraps the `?raw` and neutralizes the payload anyway (for a
+JSON script, by escaping every `<` and `&`: "Data scripts" above). It takes
 the **tag**, because which sequences break out is a property of that element's tokenizer state rather
 than of raw text at large. `</script`/`</style` becomes `<\/script` in both elements -- strictly
 only the *appropriate* end tag (the one whose name matches the element being parsed) closes a
@@ -3928,7 +4050,7 @@ rewriting them there would defend nothing while corrupting the stylesheet (`\u00
 escape a CSS parser reads as `u003c`, and `<!--`/`-->` are legitimate CSS CDO/CDC tokens). A
 tag name counts only where the tokenizer reads one -- followed by whitespace, `/` or `>`, or by
 the end of the value, which a neighbour may complete -- so `i<scripts.length` is left alone. It
-also takes the slot's **static neighbours** (the template text right before and after it in the
+also takes the slot's **static neighbours** (the template text before and after it in the
 element), because the tokenizer reads static and value as one stream: `~"var s = '<"` followed by
 a value `/script>...` closes the element though the value holds no `<`. When the `<` is the
 static's, the value's first byte is escaped instead (`\u002f` in a script, a space-terminated
@@ -3942,16 +4064,23 @@ breakout through on the very form the compile error recommends -- and a `?raw` w
 those. An integer and a float cannot spell a sequence, so they pass through; an effect command is
 not text and is refused (`effect_in_content`).
 
-**Where the known text ends, a partial sequence counts.** A slot sees at most 8 bytes of each
-static neighbour; past them -- another slot, whose bytes exist only at render time, or the
-element's end -- the next bytes are unknown, so a value ending in a **strict prefix** of a sequence
-(`<`, `</scr`, `<!`, `<!-`, `<scr`) is neutralized as if the rest followed. Every slot therefore
-defuses the partial it holds, whatever its neighbours are: a constant `?raw(~"x='<")` before an
-attacker's `/script>...`, two values split by a static (`~"</scr"`, `~"i"`, `~"pt>"`), and three
-slots reaching the double escape (`~"<!"`, `~"--<scr"`, `~"ipt>"`) all stay inside the element.
-The one thing not checked is the template's own static text, which is the author's markup: statics
-spelling a close tag around an *empty* value (`~"</scr"`, empty, `~"ipt>"`) are the author's own,
-and an empty value has no byte to escape.
+**An empty slot hides nothing.** The text before a slot is read through the slots between as if they
+were empty: in `[~"x='<", ?raw(A), ?raw(B)]` both values are judged as following the `<`, since `A`
+may be empty. It cannot depend on what `A` holds, because a diff keeps `B`'s value as it was when
+only `A` changes. With an `A` that is not empty, `B` may have its first byte escaped where nothing
+required it, which reads back as the same byte (in `<xmp>`, which decodes nothing, the backslash
+shows).
+
+**Where the known text ends, a partial sequence counts.** A slot sees at most 32 bytes of the static
+text around it; past them -- another slot, whose bytes exist only at render time, or the element's
+end -- the next bytes are unknown, so a value ending in a **strict prefix** of a sequence (`<`,
+`</scr`, `<!`, `<!-`, `<scr`) is neutralized as if the rest followed. Every slot therefore defuses
+the partial it holds, whatever its neighbours are: a constant `?raw(~"x='<")` before an attacker's
+`/script>...`, two values split by a static (`~"</scr"`, `~"i"`, `~"pt>"`), and three slots reaching
+the double escape (`~"<!"`, `~"--<scr"`, `~"ipt>"`) all stay inside the element. The one thing not
+checked is the template's own static text, which is the author's markup: statics spelling a close
+tag around an *empty* value (`~"</scr"`, empty, `~"ipt>"`) are the author's own, and an empty value
+has no byte to escape.
 A dynamic *attribute* on a raw-text element
 stays fully diffable -- only
 the content slot is markerless. Limitation: the slot will not update after the initial render, and
@@ -4009,8 +4138,20 @@ markers, so an `OP_REMOVE` or `OP_ITEM_PATCH` for one stream never lands on the 
 ## Target scoping
 
 Patch targets on the wire are `"viewId:relativeTarget"`. Root view `<<"page">>`: `"page:0"`,
-`"page:1"`. Child view `<<"counter">>`: `"counter:0"`, `"counter:1"`. Bare targets (no `:`) resolve
-to the view root via `document.getElementById(target)` -- used by `OP_REPLACE` during navigate.
+`"page:1"`. Child view `<<"counter">>`: `"counter:0"`, `"counter:1"` (a real az carries its
+template's fingerprint: `"counter:1MRTX5Z-0"`). `OP_REPLACE` names the view alone, by its id.
+
+A view id is the app's and may hold any character, a `:` included, so a client splits a target
+**from the right**. In `?html` an az is `X`, or `X:n` for a further content slot of one element,
+where `X` is two or more dash-joined segments and holds no `:` -- so the text after the last `:` is
+all digits exactly when it is that `n`, and every target reads one way. A `?json` az never holds a
+`:` (a further slot is `XtN`), so there the last one splits.
+
+The web client finds a view by the element under its id that carries `az-view`, so an element of
+the app sharing the id does not stand in for it. A page holds a NUL as U+FFFD, so the client
+compares view ids and item keys in that form, and `arizona_live` reads an event's target so when no
+view has the id as sent.
+
 An az names a place in a view's markup, so a view holding another with the same markup (a comment
 tree) holds its az values twice: the client looks one up in the view named, never in a view nested
 in it, which it knows by its `az-view`.
@@ -4026,8 +4167,8 @@ target straight into the output iodata avoids allocating a rewritten op list fir
 The socket's op flattening unwraps the `[ChildViewId, ChildOps]` nesting only at the **top**
 level of an ops list, so a `?stateful` child inside a stream `?each` item ships the wrapper still
 nested inside its `OP_ITEM_PATCH` `innerOps`. The client tells the two apart by the head: an op
-code is a number, a wrapper's head is the child view id, whose ops it resolves against
-`getElementById(ChildViewId)` and applies with the same item-op dispatcher (so a grandchild
+code is a number, a wrapper's head is the child view id, whose ops it resolves against that
+view's root and applies with the same item-op dispatcher (so a grandchild
 wrapper recurses).
 
 ### Repeated stateless components -- per-instance az namespacing
@@ -4231,6 +4372,9 @@ rather than taken out on the session process, which would kill every request in 
 
 ### Dispatch, cancellation, and timeouts
 
+A request reusing the id of one still in flight is answered -32600, so an id always names one
+worker.
+
 Requests run in a worker process (the only exceptions are `resources/subscribe`/`unsubscribe`, which
 own a session-keyed pubsub subscription and run no app code), so the session process never blocks on
 app code -- it stays responsive to cancels, idle-reap, and server pushes even while a tool runs.
@@ -4239,7 +4383,8 @@ threading stays serialized) and replied to asynchronously; a request that outliv
 `request_timeout_ms` (default 60s) frees the client with a -32603 while the session keeps running
 it. A **streaming** `tools/call` runs concurrently in its own worker, reading a state snapshot and
 threading nothing back -- so the serialized buffered queue is the only path that mutates session
-state, and nothing races on it.
+state, and nothing races on it. It has no timeout; it ends when the tool returns, on a cancel, or
+when its connection does, which the session monitors.
 
 Any in-flight request is cancellable: a `notifications/cancelled {requestId}` (routed to the
 session) or a client disconnect kills the worker and frees the caller -- a buffered caller with a
@@ -4262,7 +4407,9 @@ connection, so it outlives any single request); later requests carrying that id 
 via `arizona_mcp_session_registry`, which runs them one at a time (each in a worker, so a slow tool
 never blocks the session) against its held state. A stateful callback's returned state threads back
 into the session, so the session is genuinely stateful across requests; a crash answers `-32603` and
-leaves the prior state intact. An idle session is reaped after `session_ttl_ms` (default 5 minutes).
+leaves the prior state intact. A session belongs to the route that opened it: the registry keys it
+by the declared route (path, handler, options) and what the path captured, and any other route
+answers its id as unknown. An idle session is reaped after `session_ttl_ms` (default 5 minutes).
 
 ### Resumability and server push
 
@@ -4310,15 +4457,16 @@ mid-pagination can skip or repeat an item (acceptable for the near-static MCP li
 ### Resource limits and keep-alive
 
 Three opt-in knobs bound a session-mode route. `max_sessions` caps the live sessions **per route**
-(the registry tags each session with the request path it opened on and counts by it, so two routes
-sharing a handler module still cap independently); an `initialize` past the cap is answered with a
-`503` plus a JSON-RPC error body. The count is read just before starting, so a burst of concurrent
-initializes can admit a few over the cap -- fine for a soft limit. `session_max_pending` (default
-100) bounds the per-session buffered-dispatch queue; a dispatch arriving with the queue full is
-rejected with a -32603 rather than enqueued. `session_keepalive_ms` (default 30s, `infinity`
-disables) makes the session emit a periodic `roadrunner_sse:comment/1` over an attached channel so
-idle proxies don't close the stream; the comment carries no event id, so it is never buffered for
-resumption, and the timer runs only while a channel is attached.
+(counted by the declared route, whatever spelling of its URL or `:param` values a session came by,
+so two routes sharing a handler module still cap independently); an `initialize` past the cap is
+answered with a `503` plus a JSON-RPC error body. The count is read just before starting, so a burst
+of concurrent initializes can admit a few over the cap -- fine for a soft limit.
+`session_max_pending` (default 100) bounds the per-session buffered-dispatch queue and, counted
+apart, the session's running streaming calls; a request arriving at the cap is rejected with a
+-32603. `session_keepalive_ms` (default 30s, `infinity` disables) makes the session emit a periodic
+`roadrunner_sse:comment/1` over an attached channel so idle proxies don't close the stream; the
+comment carries no event id, so it is never buffered for resumption, and the timer runs only while a
+channel is attached.
 
 ### Capability gating and security
 
@@ -4326,7 +4474,8 @@ resumption, and the timer runs only while a channel is attached.
 only when the matching capability was advertised, answering `method not found` otherwise. Tools are
 always available. Before any dispatch a request passes the security gate: the `Origin` allowlist (a
 DNS-rebinding defense), the loopback-peer check unless `allow_remote_access => true`
-(`arizona_req:peer/1`), and the route's optional `auth` hook, which is handed the
+(`arizona_req:peer/1`; with no `auth` a request carrying a proxy's forwarding header is refused
+too), and the route's optional `auth` hook, which is handed the
 `arizona_req:request()`.
 
 ### Known caveat -- loop backpressure

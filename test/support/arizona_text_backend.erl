@@ -28,6 +28,7 @@
 -export([content_slot_close/0]).
 -export([is_void/1]).
 -export([raw_text_kind/2]).
+-export([data_format/2]).
 -export([content_context/2]).
 -export([neutralize_raw_text/4]).
 -export([scope_static/3]).
@@ -90,6 +91,8 @@ is_void(~"br") -> true;
 is_void(_Tag) -> false.
 
 raw_text_kind(_Tag, _Context) -> none.
+
+data_format(_Tag, _LiteralAttrs) -> none.
 
 content_context(_Tag, Parent) -> Parent.
 

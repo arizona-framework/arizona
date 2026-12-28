@@ -822,11 +822,13 @@ export class NativeClient {
 
     // Resolve a top-level op's "ViewId:az" target within that view's own
     // registry, so two instances of the same stateful child (sharing a
-    // fingerprint's az values) don't collide. Mirrors the browser scoping the az
+    // fingerprint's az values) don't collide. The id is the app's and may hold a
+    // `:`; a JSON az never does (`arizona_json:content_slot_az/2` spells a further
+    // slot `X` + `tN`), so the last one splits. Mirrors the browser scoping the az
     // lookup to getElementById(ViewId). Undefined when unknown -- the caller
     // warns and skips the op.
     _resolve(target) {
-        const i = target.indexOf(':');
+        const i = target.lastIndexOf(':');
         return this.views.get(target.slice(0, i))?.get(target.slice(i + 1));
     }
 

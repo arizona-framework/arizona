@@ -844,6 +844,36 @@ function reportLost(holder, req, reason) {
 }
 
 /**
+ * Whether `resp` came from the origin `target` was sent to. The browser follows a
+ * redirect by itself, so an endpoint that redirects where a request parameter says
+ * would let another site answer, with effects that run in this page as the app's own.
+ * A cross-origin endpoint the app aims at itself answers from its own origin, or
+ * from the https one of the same host when the browser upgraded the request.
+ * @param {Response} resp
+ * @param {URL|null} sentTo
+ * @returns {boolean}
+ */
+function cameFrom(resp, sentTo) {
+    if (!resp.url || !sentTo) return true;
+    const from = new URL(resp.url);
+    return (
+        from.origin === sentTo.origin ||
+        (sentTo.protocol === 'http:' && from.protocol === 'https:' && from.host === sentTo.host)
+    );
+}
+
+/**
+ * Whether `resp` says its body is JSON, as `arizona_controller:reply_effects/1` does.
+ * Without the check any body that parses would run as commands, an uploaded file
+ * served back from this origin included.
+ * @param {Response} resp
+ * @returns {boolean}
+ */
+function isJson(resp) {
+    return /^application\/json\s*(;|$)/i.test(resp.headers.get('content-type') ?? '');
+}
+
+/**
  * Issue `req` in `slot` of `holder` (a queued one, of the flight it waited in) and
  * settle it: release, then its effects or `on_error`, its form reset, and the
  * request queued behind it. Under `latest` a GET or HEAD is abortable, and issuing
@@ -864,6 +894,15 @@ function issueFetch(holder, slot, req) {
     if (abortable) {
         req.ctl = new AbortController();
         req.init.signal = req.ctl.signal;
+    }
+    // Read now: a `<base>` may change before the response lands. One that does not
+    // parse gets no response: fetch rejects it, and on_error runs.
+    /** @type {URL|null} */
+    let sentTo = null;
+    try {
+        sentTo = pageUrl(String(req.target));
+    } catch {
+        /* fetch reports it */
     }
     const sent = fetch(req.target, req.init);
     const release = req.release ?? enterSlot(holder, slot);
@@ -917,7 +956,7 @@ function issueFetch(holder, slot, req) {
         received = resp;
         return resp.text().then((text) =>
             settle(() => {
-                // Apply the effects body whenever it parses -- even on a 4xx, so
+                // Apply the effects body whatever its status -- even on a 4xx, so
                 // the server can drive inline validation with a real status. The
                 // effects run against a stand-in for the trigger that names the view
                 // its own events go to (its az-target, else its enclosing view), so a
@@ -926,10 +965,19 @@ function issueFetch(holder, slot, req) {
                 // payload (the stand-in is no form or field, so autoPayload is
                 // empty; the controller passes any result explicitly). An empty 2xx
                 // body (a cookie-only response) applies nothing. on_error runs only
-                // when there is no usable effects body: a non-JSON page or an empty
-                // non-2xx.
+                // when there is no usable effects body: a body that is not
+                // JSON, an empty non-2xx, or anything a redirect took to another origin.
                 let effects = null;
-                if (text) {
+                const own = cameFrom(resp, sentTo);
+                if (!own) {
+                    console.warn(
+                        `[arizona] ignored the response of fetch "${url}": it was redirected to another origin (${new URL(resp.url).origin})`,
+                    );
+                } else if (text && !isJson(resp)) {
+                    console.warn(
+                        `[arizona] ignored the response of fetch "${url}": its content-type is not application/json`,
+                    );
+                } else if (text) {
                     try {
                         effects = JSON.parse(text).e || [];
                     } catch {
@@ -967,7 +1015,8 @@ function issueFetch(holder, slot, req) {
                     onError({ url, status: resp.status, requestId: requestIdOf(resp) });
                 }
                 // Honor az-form-reset only on a 2xx success, so a validation
-                // error (a non-2xx) keeps the typed fields, and only the
+                // error (a non-2xx) keeps the typed fields, as does an answer
+                // nothing of which was usable (a login page), and only the
                 // fields still showing what was sent -- and only for the last
                 // request of its slot: one queued behind it sends the form again,
                 // and so, under `latest`, does any request of the slot on the
@@ -976,7 +1025,7 @@ function issueFetch(holder, slot, req) {
                 const last = req.latest
                     ? !_inFlight.get(flight.holder)?.slots.has(slot)
                     : !flight.queued.has(slot);
-                if (resp.ok && reset && last) {
+                if (effects !== null && resp.ok && reset && last) {
                     try {
                         // The form as it is now: a reconnect resync may have
                         // re-homed the reset onto the form that replaced it.

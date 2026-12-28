@@ -105,7 +105,7 @@ const respond = async (/** @type {any} */ body, status = 200) => {
     p.resolve({
         ok: status < 300,
         status,
-        headers: new Headers(),
+        headers: new Headers({ 'content-type': 'application/json' }),
         text: () => Promise.resolve(body),
     });
     await new Promise((r) => setTimeout(r, 0));
@@ -183,7 +183,7 @@ describe('a fetch response whose page was replaced', () => {
                 p.resolve({
                     ok: false,
                     status: 500,
-                    headers: new Headers(),
+                    headers: new Headers({ 'content-type': 'text/html' }),
                     text: () => Promise.resolve('<html>500</html>'),
                 }),
         ],

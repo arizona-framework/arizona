@@ -443,6 +443,12 @@ a list of binaries, or a 1-arity fun), `methods` and `expose` (lists of binaries
 `headers` (a list of binaries or `reflect`), `credentials` (a boolean) and `max_age`
 (seconds, a non-negative integer); anything else fails route compilation with
 `{invalid_cors_opt, Key, Value}`.
+
+`credentials => true` lets the listed origins read responses to requests carrying the
+user's cookies, so it needs `origins` to be a list, or a fun that answers `true` only for
+an origin you trust. Beside `origins => any` it fails route compilation
+(`{invalid_cors_opt, credentials, true}`): any site the user visits could then act and
+read as that user, which browsers rule out for the `*` origin.
 """.
 -spec cors(Config) -> http_transform() when
     Config :: map().

@@ -66,6 +66,10 @@ routes() ->
             bindings => #{title => <<"StreamSiblings">>},
             layouts => Layouts
         }},
+        {live, <<"/view-ids">>, arizona_view_ids, #{
+            layouts => Layouts,
+            middlewares => [arizona_middleware:extract([params])]
+        }},
         {live, <<"/nodiff-widget">>, arizona_nodiff_widget, #{
             bindings => #{title => <<"NodiffWidget">>},
             layouts => Layouts

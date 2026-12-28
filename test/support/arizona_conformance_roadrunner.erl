@@ -20,7 +20,9 @@ start(Name, Routes, Opts) ->
     ServerOpts = #{
         transport_opts => [{port, Port}],
         routes => Routes,
-        compress => maps:get(compress, Opts, true)
+        compress => maps:get(compress, Opts, true),
+        %% HTTP/2 with prior knowledge beside HTTP/1.1, as a clear Cowboy listener has.
+        proto_opts => #{protocols => [http1, http2]}
     },
     case arizona_roadrunner_server:start(Name, ServerOpts) of
         {ok, _Pid} -> {ok, Port};

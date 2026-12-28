@@ -30,11 +30,21 @@ the slot, so a value can complete a sequence the static began (`'<` then
 -export([three/1]).
 -export([style_const_lead/1]).
 -export([trail_static/1]).
+-export([gap_script/1]).
+-export([gap_json/1]).
+-export([gap_style/1]).
+-export([gap_title/1]).
+-export([gap_textarea/1]).
+-export([gap_xmp/1]).
+-export([gap_static/1]).
+-export([gap_nodiff/1]).
+-export([textarea_lead/1]).
+-export([textarea_name/1]).
 
 -spec render(az:bindings()) -> az:template().
 render(Bindings) ->
     ?html(
-        {script, [{type, ~"application/json"}], [?raw(?get(json))]}
+        {script, [], [?raw(?get(json))]}
     ).
 
 -spec lead(az:bindings()) -> az:template().
@@ -104,3 +114,48 @@ style_const_lead(Bindings) ->
 -spec trail_static(az:bindings()) -> az:template().
 trail_static(Bindings) ->
     ?html({script, [], [~"x='", ?raw(?get(v)), ~"--<script>'"]}).
+
+%% A static `<`, a slot that may be empty, then the value that may complete it.
+-spec gap_script(az:bindings()) -> az:template().
+gap_script(Bindings) ->
+    ?html({script, [], [~"x='<", ?raw(?get(a)), ?raw(?get(v)), ~"'"]}).
+
+-spec gap_json(az:bindings()) -> az:template().
+gap_json(Bindings) ->
+    ?html(
+        {script, [{type, ~"application/json"}], [~"\"<", ?raw(?get(a)), ?raw(?get(v)), ~"\""]}
+    ).
+
+-spec gap_style(az:bindings()) -> az:template().
+gap_style(Bindings) ->
+    ?html({style, [], [~"a{content:'<", ?raw(?get(a)), ?raw(?get(v)), ~"'}"]}).
+
+-spec gap_title(az:bindings()) -> az:template().
+gap_title(Bindings) ->
+    ?html({title, [], [~"x<", ?get(a), ?raw(?get(v))]}).
+
+-spec gap_textarea(az:bindings()) -> az:template().
+gap_textarea(Bindings) ->
+    ?html({textarea, [], [~"x<", ?get(a), ?raw(?get(v)), ~"foo"]}).
+
+-spec gap_xmp(az:bindings()) -> az:template().
+gap_xmp(Bindings) ->
+    ?html({xmp, [], [~"x<", ?raw(?get(a)), ?raw(?get(v))]}).
+
+%% Statics on both sides of the slot that may be empty.
+-spec gap_static(az:bindings()) -> az:template().
+gap_static(Bindings) ->
+    ?html({script, [], [~"x='</scr", ?raw(?get(a)), ~"i", ?raw(?get(v)), ~"'"]}).
+
+-spec gap_nodiff(az:bindings()) -> az:template().
+gap_nodiff(Bindings) ->
+    ?html({script, ['az-nodiff'], [~"x='<", ?raw(?get(a)), ?raw(?get(v)), ~"'"]}).
+
+%% The longest end tag, completed by the value alone or by its first byte.
+-spec textarea_lead(az:bindings()) -> az:template().
+textarea_lead(Bindings) ->
+    ?html({textarea, [], [~"x<", ?raw(?get(v)), ~"foo"]}).
+
+-spec textarea_name(az:bindings()) -> az:template().
+textarea_name(Bindings) ->
+    ?html({textarea, [], [~"x</textarea", ?raw(?get(v))]}).

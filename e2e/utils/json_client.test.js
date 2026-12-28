@@ -351,6 +351,22 @@ describe('JSON client op application', () => {
         expect(client.tree().children[0]).toMatchObject({ type: 'Text', color: 'red' });
     });
 
+    // A view id is the app's: one spelled as another view's target is still its own.
+    it.each(['user:42', 'json_x:K-0', 'json_x:K-0t1', 'a::'])(
+        'patches only the view %j, whatever its id looks like',
+        (id) => {
+            const client = newClient();
+            const kid = (vid) =>
+                `{"type":"Kid","az_view":true,"id":${JSON.stringify(vid)},"az":"K-0","children":[]}`;
+            const root = `{"type":"Root","az_view":true,"id":"json_x","az":"R-0","children":[${kid('json_x_kid')},${kid(id)}]}`;
+            client._applyOps([[OP_REPLACE, 'json_x', { f: 'R', s: [root], d: [] }]]);
+            client._applyOps([[OP_SET_ATTR, `${id}:K-0`, 'color', 'red']]);
+            const [other, own] = client.tree().children;
+            expect(own.color).toBe('red');
+            expect(other.color).toBeUndefined();
+        },
+    );
+
     // A dynamic tap prop carries its command as an array, in the hydration payload
     // and on a later SET_ATTR alike, so the node stays tappable either way.
     it('keeps a dynamic command prop an array, mounted and patched', () => {

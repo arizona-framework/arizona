@@ -54,7 +54,7 @@ function writeLocalValue(el, target, value) {
         // can, and it would otherwise be detached with its instance left in
         // `_hooks` and `destroyed()` never called.
         // Held as the page holds the initial: a NUL as U+FFFD.
-        const text = value == null ? '' : pageText(String(value));
+        const text = value == null ? '' : pageText(value);
         const marker = findMarker(el, localMarkerAz(el, target[1]));
         if (marker) {
             forEachElementBetweenMarkers(marker, destroyHooks);
@@ -353,7 +353,7 @@ function forEachLocal(root, key, viewId, fn) {
 
 /**
  * Set a client-owned slot (`?local`) in one view, locally -- no server
- * round-trip. Use setAll for document-wide.
+ * round-trip. Use setAll for document-wide. The id is compared as the page holds it.
  * @param {string} viewId
  * @param {string} key
  * @param {*} value
@@ -361,7 +361,7 @@ function forEachLocal(root, key, viewId, fn) {
 export function set(viewId, key, value) {
     const root = findViewRoot(viewId);
     if (!root) return;
-    forEachLocal(root, key, viewId, (el, target) => writeLocalValue(el, target, value));
+    forEachLocal(root, key, pageText(viewId), (el, target) => writeLocalValue(el, target, value));
 }
 
 /**
@@ -376,14 +376,14 @@ export function setAll(key, value) {
 
 /**
  * Read a client-owned slot (`?local`) from the DOM.
- *   get(key) -- first match anywhere | get(viewId, key) -- one view
+ *   get(key) -- first match anywhere | get(viewId, key) -- one view (a null id: anywhere)
  * @param {string} a
  * @param {string} [b]
  * @returns {*}
  */
 export function get(a, b) {
     const scoped = b !== undefined;
-    const viewId = scoped ? a : null;
+    const viewId = scoped && a != null ? pageText(a) : null;
     const key = scoped ? /** @type {string} */ (b) : a;
     /** @type {*} */
     let result;

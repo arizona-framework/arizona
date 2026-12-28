@@ -133,7 +133,7 @@ render(Bindings) ->
 %% How many bytes of a raw-text slot's static neighbours reach `Backend:neutralize_raw_text/4`
 %% -- the bound `arizona_renderer` sets on that callback, so the call embeds this
 %% many bytes per side rather than the whole static.
--define(RAW_TEXT_NEIGHBOUR_BYTES, 8).
+-define(RAW_TEXT_NEIGHBOUR_BYTES, 32).
 
 %% Process-dictionary key for the binary literals folded into template statics
 %% while compiling a module (see extract_binary_value/1 and latin1_warnings/2).
@@ -222,11 +222,13 @@ render(Bindings) ->
     %% The tag that produced `raw_text_kind`, handed to the backend's `neutralize_raw_text/4`:
     %% the neutralization a value needs belongs to *that element's* tokenizer state
     %% (`<script>` is script data, `<style>` is RAWTEXT), not to raw text at large.
-    raw_text_tag = undefined :: arizona_renderer:tag(),
+    %% With its data format when it has one (Backend:data_format/2).
+    raw_text_tag = undefined :: arizona_renderer:raw_text_tag(),
     %% The static text following the child being compiled, up to the next dynamic,
-    %% while inside a `raw` raw-text element (static_run_after/2). With the static
-    %% before it (static_run_before/1) it goes to `neutralize_raw_text/4`: a breakout can
-    %% straddle a slot and its static neighbour.
+    %% while inside a raw-text element (static_run_after/2). With the static before it
+    %% (static_run_before/2) it goes to `neutralize_raw_text/4`: a breakout can straddle a
+    %% slot and its static neighbour.
+    raw_text_before = <<>> :: binary(),
     raw_text_after = <<>> :: binary(),
     %% Content context of the enclosing element while compiling its children
     %% (Backend:content_context/2), `undefined` at a template's root. The backend
@@ -4949,7 +4951,7 @@ compile_element(Tag, AuthoredAttrs, AuthoredChildren, Line, State0) ->
     {Attrs0, Children} = element_parts(
         Backend, {Tag, State0#state.content_ctx}, AuthoredAttrs, AuthoredChildren, Line
     ),
-    RawKind = Backend:raw_text_kind(Tag, State0#state.content_ctx),
+    {RawKind, RawTag} = raw_text_class(Backend, Tag, AuthoredAttrs, State0#state.content_ctx),
     ChildCtx = Backend:content_context(Tag, State0#state.content_ctx),
     Attrs1 = maybe_inject_nodiff(maybe_inject_or_raise_az_view(Attrs0, Line, State0), Line, State0),
     %% The descriptor reads the locals as written: a chooser's value is rewritten
@@ -4993,7 +4995,7 @@ compile_element(Tag, AuthoredAttrs, AuthoredChildren, Line, State0) ->
             %% Scope the raw-text context to this element's children, then restore
             %% the parent's so a following sibling is not treated as raw text.
             State7 = compile_element_children(
-                Children, ElemAz, RawKind, Tag, ChildCtx, Line, State6
+                Children, ElemAz, RawKind, RawTag, ChildCtx, Line, State6
             ),
             State8 = buf_append(State7, Backend:element_close(TagBin)),
             State8#state{
@@ -5001,6 +5003,40 @@ compile_element(Tag, AuthoredAttrs, AuthoredChildren, Line, State0) ->
                 raw_text_tag = State0#state.raw_text_tag,
                 content_ctx = State0#state.content_ctx
             }
+    end.
+
+%% How an element's dynamic content is emitted (Backend:raw_text_kind/2), and the tag
+%% its values are neutralized for. An element holding data (Backend:data_format/2) is
+%% raw text in every content context: escaped as data its content reads the same whether
+%% the parser takes it as raw text or as markup, which a component's own compile cannot
+%% know, while slot markers and character references would not.
+raw_text_class(Backend, Tag, Attrs, Ctx) ->
+    case Backend:data_format(Tag, literal_attrs(Backend, Attrs)) of
+        none -> {Backend:raw_text_kind(Tag, Ctx), Tag};
+        Format -> {raw, {Tag, Format}}
+    end.
+
+%% The attributes whose value is literal text, or a whole literal `?raw` of it, by name.
+literal_attrs(Backend, Attrs) ->
+    #{
+        extract_attr_name(Backend, NameAST) => Text
+     || {tuple, _, [{Kind, _, _} = NameAST, ValueAST]} <- Attrs,
+        Kind =:= atom orelse Kind =:= bin,
+        {ok, Text} <- [literal_attr_text(Backend, ValueAST)]
+    }.
+
+literal_attr_text(Backend, {call, _, _, [Markup]} = ValueAST) ->
+    case is_raw_call(ValueAST) andalso literal_text(Markup) of
+        {ok, Bin} -> raw_attr_text(Backend, Bin);
+        _NotLiteral -> error
+    end;
+literal_attr_text(_Backend, ValueAST) ->
+    literal_text(ValueAST).
+
+raw_attr_text(Backend, Markup) ->
+    case erlang:function_exported(Backend, markup_text, 2) of
+        true -> {ok, attr_markup_text(Backend, Markup)};
+        false -> error
     end.
 
 %% The authored attributes are checked as written; a chooser's value then becomes
@@ -5047,9 +5083,12 @@ needs_elem_az(Children, Line, #state{nodiff = true}) ->
 %% content `?local` there is a compile error (`local_in_raw_text`), since raw-text
 %% content carries no slot markers.
 %% Nothing here rewrites that path.
-compile_element_children(Children, ElemAz, RawKind, Tag, ChildCtx, Line, State0) ->
+compile_element_children(Children, ElemAz, RawKind, RawTag, ChildCtx, Line, State0) ->
     ChildState = State0#state{
-        raw_text_kind = RawKind, raw_text_tag = Tag, content_ctx = ChildCtx
+        raw_text_kind = RawKind,
+        raw_text_tag = RawTag,
+        raw_text_before = <<>>,
+        content_ctx = ChildCtx
     },
     Fold =
         RawKind =/= none andalso ElemAz =/= none andalso
@@ -5063,7 +5102,7 @@ compile_element_children(Children, ElemAz, RawKind, Tag, ChildCtx, Line, State0)
                 module = State0#state.module,
                 backend = Backend,
                 raw_text_kind = RawKind,
-                raw_text_tag = Tag,
+                raw_text_tag = RawTag,
                 content_ctx = ChildCtx
             },
             Inner1 = compile_children(Children, none, Inner0),
@@ -5779,10 +5818,11 @@ compile_children([Child | Rest], ElemAz, State0, Slot, Index) ->
     State1 = maybe_children_sep(State0, Index),
     State2 = State1#state{raw_text_after = static_run_after(Rest, State1)},
     {State3, NextSlot} = compile_child(Child, ElemAz, State2, Slot),
-    compile_children(Rest, ElemAz, State3, NextSlot, Index + 1).
+    State4 = State3#state{raw_text_before = static_run_before(Child, State1)},
+    compile_children(Rest, ElemAz, State4, NextSlot, Index + 1).
 
 %% The bytes the static children after a raw-text slot emit, up to the next child
-%% that is not static text. Only a `raw` element's slot reads them.
+%% that is not static text. Only a raw-text element's slot reads them.
 static_run_after(Rest, #state{raw_text_kind = Kind, backend = Backend}) when
     Kind =:= raw; Kind =:= escapable
 ->
@@ -5805,16 +5845,19 @@ static_run([Child | Rest], Backend) ->
 static_run([], _Backend) ->
     [].
 
-%% The static bytes already buffered right before a slot (newest segment first),
-%% back to the previous dynamic or a framework marker.
-static_run_before(Buf) ->
-    Before = iolist_to_binary(lists:reverse(static_segments(Buf))),
-    binary_part(Before, byte_size(Before), -min(?RAW_TEXT_NEIGHBOUR_BYTES, byte_size(Before))).
-
-static_segments([Bin | Rest]) when is_binary(Bin) ->
-    [Bin | static_segments(Rest)];
-static_segments(_Rest) ->
-    [].
+%% The bytes the static children before the next one emit, read through the slots between
+%% them as if each were empty: any may be, whatever the others hold, and a slot's value is
+%% kept while a neighbour changes, so it must be safe beside an empty one from the start.
+%% A slot that is not empty and carries a sequence on is judged on its own value.
+static_run_before(Child, #state{
+    raw_text_kind = Kind, raw_text_before = Before0, backend = Backend
+}) when
+    Kind =:= raw; Kind =:= escapable
+->
+    Before = iolist_to_binary([Before0 | static_run([Child], Backend)]),
+    binary_part(Before, byte_size(Before), -min(?RAW_TEXT_NEIGHBOUR_BYTES, byte_size(Before)));
+static_run_before(_Child, _State) ->
+    <<>>.
 
 %% Emit a separator before every child after the first. HTML uses an empty
 %% separator (no-op); JSON emits a comma between JSON array elements.
@@ -6028,8 +6071,8 @@ emit_child_dynamic(
     #state{
         raw_text_kind = raw,
         raw_text_tag = Tag,
+        raw_text_before = Before,
         raw_text_after = After,
-        buf = Buf,
         module = Module,
         backend = Backend
     } = State0,
@@ -6042,7 +6085,7 @@ emit_child_dynamic(
     %% Diffing is impossible by construction (no marker to patch), so the slot
     %% renders once -- the diff engine skips its `undefined` az.
     ok = assert_raw_text_opt_out(Child, Backend),
-    Neighbours = {static_run_before(Buf), After},
+    Neighbours = {Before, After},
     DynAST = make_raw_text_dynamic_ast(
         Child, Tag, Neighbours, Module, line(Child), Backend, State0#state.content_ctx
     ),
@@ -6075,8 +6118,8 @@ emit_escapable_raw_text(
     Child,
     #state{
         raw_text_tag = Tag,
+        raw_text_before = Before,
         raw_text_after = After,
-        buf = Buf,
         module = Module,
         backend = Backend,
         nodiff = Nodiff
@@ -6101,7 +6144,7 @@ emit_escapable_raw_text(
     DynAST = make_raw_text_dynamic_ast(
         Value,
         Tag,
-        {static_run_before(Buf), After},
+        {Before, After},
         Module,
         line(Child),
         Backend,

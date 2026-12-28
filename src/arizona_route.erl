@@ -327,11 +327,16 @@ as the server registry picks it). Every adapter builds them here, so the
 listener option set lives in one place and the reloader's features are decided
 per listener: a listener without a reload route gets none of them, whatever else
 the node runs.
+
+An adapter calls it once per listener start, so it logs one warning naming the
+development features the listener has on, if any: the dev MCP (`arizona_dev_mcp`),
+a reload route, or core's crash report as the `error_template`.
 """.
 -spec build_opts(Routes, ListenerOpts) -> build_opts() when
     Routes :: [route()],
     ListenerOpts :: map().
 build_opts(Routes, ListenerOpts) ->
+    ok = warn_dev_features(dev_features(Routes, ListenerOpts)),
     Base = maps:merge(
         #{compress => maps:get(compress, ListenerOpts, true)},
         maps:with([error_template], ListenerOpts)
@@ -341,21 +346,47 @@ build_opts(Routes, ListenerOpts) ->
         Paths -> Base#{reload_url => lists:last(Paths)}
     end.
 
+warn_dev_features([]) ->
+    ok;
+warn_dev_features(Features) ->
+    logger:warning(
+        "Starting a listener with development features on, not for production: ~ts",
+        [lists:join("; ", Features)]
+    ).
+
+%% Only core's own crash report is told apart: any other `error_template` may be an
+%% app's production page.
+dev_features(Routes, ListenerOpts) ->
+    [
+        io_lib:format("the dev MCP at ~ts, which runs code in this node", [Path])
+     || {mcp, Path, arizona_dev_mcp, _Opts} <- Routes, is_binary(Path)
+    ] ++
+        [
+            io_lib:format("the reload route at ~ts", [Path])
+         || {reload, Path, _Opts} <- Routes, is_binary(Path)
+        ] ++
+        [
+            io_lib:format("~ts as error_template, which shows every visitor a crash", [Module])
+         || #{error_template := {Module, _Function}} <- [ListenerOpts],
+            lists:member(Module, [arizona_error_template, arizona_error_page])
+        ].
+
 -doc """
 What a `controller` route runs: the `arizona_controller:route()` that
 `arizona_controller:dispatch/3` takes. The `mcp` and `reload` kinds are
 controllers too, behind no pipeline: `arizona_mcp_handler` gates its own
 requests (origin, peer, auth hook) and answers its own `405`, with the route's
-handler module folded into its state; `arizona_reload_controller` is a dev
+handler module and declared path folded into its state, which so names the route
+its sessions belong to; `arizona_reload_controller` is a dev
 endpoint the page it serves opens itself.
 """.
 -spec controller(Route) -> arizona_controller:route() when
     Route :: route().
-controller({mcp, _Path, Handler, Opts}) ->
+controller({mcp, Path, Handler, Opts}) ->
     #{
         handler => arizona_mcp_handler,
         action => handle,
-        state => Opts#{handler => Handler},
+        state => Opts#{handler => Handler, path => Path},
         middlewares => []
     };
 controller({reload, _Path, _Opts}) ->
@@ -421,6 +452,15 @@ format_error({invalid_cors_opt, config, Value}, _ST) ->
             "other keys `arizona_middleware:cors/1` documents.",
             [Value]
         )
+    };
+format_error({invalid_cors_opt, credentials, true}, _ST) ->
+    #{
+        general =>
+            "the cors transform's `credentials` is true while its `origins` is `any`. Every "
+            "site could then read this route's responses, and send it requests, as the "
+            "signed-in user, which is why browsers refuse the `*` origin with credentials. "
+            "List the origins to trust (`origins => [~\"https://app.example\"]`) or decide "
+            "each one with a 1-arity fun, or drop `credentials`."
     };
 format_error({invalid_cors_opt, Key, Value}, _ST) ->
     #{
@@ -653,11 +693,19 @@ check_cors(#{origins := Origins} = Config) ->
     ok = check_cors_opt(headers, maps:get(headers, Config, []), fun cors_headers/1),
     ok = check_cors_opt(expose, maps:get(expose, Config, []), fun is_binaries/1),
     ok = check_cors_opt(credentials, maps:get(credentials, Config, false), fun is_boolean/1),
-    check_cors_opt(max_age, maps:get(max_age, Config, 0), fun is_max_age/1);
+    ok = check_cors_opt(max_age, maps:get(max_age, Config, 0), fun is_max_age/1),
+    check_cors_credentials(Config);
 check_cors(Config) when is_map(Config) ->
     invalid_cors_opt(origins, undefined);
 check_cors(Config) ->
     invalid_cors_opt(config, Config).
+
+%% An adapter could only honour this pair by echoing every `Origin` back, which grants
+%% any site what the browser's rule against `*` with credentials withholds.
+check_cors_credentials(#{origins := any, credentials := true}) ->
+    invalid_cors_opt(credentials, true);
+check_cors_credentials(_Config) ->
+    ok.
 
 check_cors_opt(Key, Value, Valid) ->
     case Valid(Value) of

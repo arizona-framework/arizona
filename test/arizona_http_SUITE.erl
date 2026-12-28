@@ -28,6 +28,7 @@
 -export([listener_template_answers_in_its_own_target/1]).
 -export([template_answer_is_checked/1]).
 -export([crashing_template_answers_plain_text/1]).
+-export([crash_log_holds_no_binding/1]).
 -export([report_hands_a_backend_the_crash/1]).
 -export([backend_without_the_callback_answers_plain_text/1]).
 -export([middleware_crash_answers_the_500/1]).
@@ -89,6 +90,7 @@ groups() ->
         {node_wide, [], [
             template_answer_is_checked,
             crashing_template_answers_plain_text,
+            crash_log_holds_no_binding,
             crash_log_carries_the_request_id,
             reply_redirect_leaves_session_and_flash,
             render_crash_commits_the_middleware_session,
@@ -505,12 +507,25 @@ template_answer_is_checked(Config) when is_list(Config) ->
                 {<<>>, ~"b"},
                 {binary:copy(~"a", 257), ~"b"},
                 {~"text/plain", not_iodata},
-                not_a_template
+                not_a_template,
+                {oops, ~"template-secret"}
             ]
         ]
     end),
-    ?assertEqual(lists:duplicate(7, Plain), Results),
-    ?assertEqual(7, length([L || L <- Logs, binary:match(L, ~"error template") =/= nomatch])).
+    ?assertEqual(lists:duplicate(8, Plain), Results),
+    ?assertEqual(8, length([L || L <- Logs, binary:match(L, ~"error template") =/= nomatch])),
+    ?assertEqual(nomatch, binary:match(iolist_to_binary(Logs), ~"template-secret")).
+
+%% A page crash is logged without the bindings it had.
+crash_log_holds_no_binding(Config) when is_list(Config) ->
+    {Logs, _} = with_logs(fun() ->
+        render_crash(arizona_live_secrets, (crash_opts())#{
+            bindings => #{bad_mount => true, session => ~"session-secret"}
+        })
+    end),
+    Text = iolist_to_binary(Logs),
+    ?assertMatch({_, _}, binary:match(Text, ~"badmatch")),
+    ?assertEqual(nomatch, binary:match(Text, ~"session-secret")).
 
 %% A crashing template is logged and answered with plain text naming the ID,
 %% never the crash, on a reload listener too.

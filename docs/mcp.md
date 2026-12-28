@@ -159,14 +159,53 @@ interface the listener bound. That peer check -- the route protecting itself rat
 being gated per tool -- is the primary guard, alongside the `Origin` check and
 keeping this a dev-only dependency; set `allow_remote_access => true` only on a network you trust.
 
-**The peer check is void behind a proxy or tunnel.** It trusts the immediate TCP peer, so a same-host
-reverse proxy or a dev tunnel (ngrok/cloudflared/port-forward) makes every remote client look like
-loopback -- and binding the listener to loopback does *not* help (the tunnel connects to loopback
-anyway). Whenever the port is reachable through anything but a direct local socket, gate `eval` with
-an `auth` hook (a shared secret) instead; `proto_opts => #{ip => {127,0,0,1}}` only hardens a *direct*
-remote connection, and `proxy_protocol => true` lets a client spoof the peer. Running it in session
-mode means a slow eval runs in the session's worker, so it is cancellable and bounded by
-`request_timeout_ms` rather than wedging the session.
+**The peer check cannot see past a proxy or tunnel.** It trusts the immediate TCP peer, so a
+same-host reverse proxy or a dev tunnel (ngrok/cloudflared/port-forward) makes every remote client
+look like loopback -- and binding the listener to loopback does *not* help (the tunnel connects to
+loopback anyway). A route with no `auth` therefore also refuses, with a `403` naming the remedy, a
+request carrying a header such a hop adds: `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`,
+`X-Forwarded-Proto` or `Via`. A proxy or tunnel that adds none of them still passes (nginx's plain
+`proxy_pass`, an `ssh -R` forward), and the `Host` is not judged, so this narrows the gap without
+closing it. Whenever the port is reachable through anything but a direct local socket, gate `eval`
+with an `auth` hook (a shared secret) instead; `proto_opts => #{ip => {127,0,0,1}}` only hardens a
+*direct* remote connection, and `proxy_protocol => true` lets a client spoof the peer. Running it in
+session mode means a slow eval runs in the session's worker, so it is cancellable rather than
+wedging the session, and its client is freed after `request_timeout_ms` unless the call streams (see
+[Limits](#limits)).
+
+A listener serving `arizona_dev_mcp` logs a warning as it starts, naming it and any other
+development feature it has on.
+
+## Sessions belong to their route
+
+A session is found only through the route that opened it: on any other `mcp` route its id is unknown
+(`404`), so a session opened behind one route's `auth` cannot be used through a route with a weaker
+one. When the path captures values (`{mcp, ~"/t/:tenant/mcp", ...}`), it is also found only under
+the values it was opened with, so an `auth` hook that decides by the path keeps one tenant's session
+out of another's URL. This covers every verb and `notifications/cancelled`.
+
+The route is the one you declared, not the URL's spelling: `/mcp/` and `//mcp` reach the same
+sessions as `/mcp`, and all of them, whatever a `:param` captured, count toward one `max_sessions`.
+Two listeners given the very same route (path, handler and options) share its sessions and its
+count; different options make them different routes.
+
+`auth` runs on every request, but a session is not tied to the credential that opened it: another
+client that passes the same route's `auth` and knows the session id can use the session. Ids are
+random, so treat one as a secret.
+
+## Limits
+
+A **buffered** request (one JSON reply) waits its turn in the session and is bounded by
+`request_timeout_ms`. A **streaming** one (a `tools/call` with a `progressToken`, from a client that
+accepts `text/event-stream`) has no timeout: it runs until the tool returns, the client cancels it
+or disconnects, or the session ends. `session_max_pending` caps each kind on its own, the buffered
+requests waiting and the streaming calls running; one past the cap is answered `-32603` ("Session
+overloaded"). Without `sessions` there is no session to count in, so only the server's own
+limits bound the calls running at once.
+
+A request whose id is that of one still in flight in the session is answered `-32600`: the first
+keeps running, and stays cancellable by that id. A buffered request that timed out is still in
+flight while its tool runs.
 
 ## Route options
 
@@ -177,11 +216,11 @@ All optional, with safe defaults; a route that sets none behaves as a plain stat
 | `sessions` | `false` | Opt into stateful sessions (`initialize` mints an `Mcp-Session-Id`). |
 | `origins` | `[]` | `Origin` allowlist (no-`Origin` requests are always allowed). |
 | `auth` | none | A per-route auth hook run after the `Origin` check: `fun((arizona_req:request()) -> ok \| {reject, Status})` or `{Module, Function}`. |
-| `allow_remote_access` | `false` | Localhost-only unless `true`: refuse a non-loopback peer (void behind a same-host proxy/tunnel -- use `auth`). |
-| `max_sessions` | unbounded | Cap on live sessions for this route; `initialize` past it gets a `503`. |
+| `allow_remote_access` | `false` | Localhost-only unless `true`: refuse a non-loopback peer and, with no `auth`, a request marked as forwarded (a proxy that adds no header still passes -- use `auth`). |
+| `max_sessions` | unbounded | Cap on live sessions for this declared route, all its `:param` values together; `initialize` past it gets a `503`. |
 | `session_ttl_ms` | `300000` | Idle timeout before an abandoned session is reaped. |
-| `request_timeout_ms` | `60000` | How long a buffered request waits before the client gets a timeout. |
-| `session_max_pending` | `100` | Cap on queued buffered requests per session. |
+| `request_timeout_ms` | `60000` | How long a buffered request waits before the client gets a timeout. Streaming calls have none. |
+| `session_max_pending` | `100` | Cap per session on queued buffered requests, and separately on running streaming calls. |
 | `session_keepalive_ms` | `30000` | SSE keep-alive comment interval (`infinity` disables). |
 | `page_size` | `50` | Page size for `*/list` pagination. |
 

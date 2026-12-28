@@ -1,3 +1,4 @@
+import { pageText } from './arizona-attrs.js';
 import { _eventDocs, _passiveBound, bindDocumentEvents } from './arizona-events.js';
 import { destroyHooks } from './arizona-hooks.js';
 import { host } from './arizona-host.js';
@@ -48,6 +49,24 @@ export function closeAllPip() {
  */
 function viewsIn(doc) {
     return Array.from(doc.body.children).filter((e) => e.hasAttribute('az-view'));
+}
+
+/**
+ * The root of the view `id` in `root`: the element under that id marked `az-view`,
+ * since an id can come from user input and any earlier element of the app carrying
+ * it would win. An unmarked one stands only when no view has the id, as a view whose
+ * root is written in a helper carries no mark. `id` is as the page holds it
+ * (`pageText`). A single `getElementById` unless the first match is unmarked, and no
+ * selector built from the id, so no `CSS.escape` is needed.
+ * @param {Document|DocumentFragment} root
+ * @param {string} id
+ * @returns {Element|null}
+ */
+export function viewIn(root, id) {
+    const el = root.getElementById(id);
+    if (!el || el.hasAttribute('az-view')) return el;
+    for (const v of root.querySelectorAll('[az-view]')) if (v.getAttribute('id') === id) return v;
+    return el;
 }
 
 /**
@@ -105,7 +124,7 @@ export function isStale(entry) {
 function renderedAgain(id, own) {
     for (const doc of allDocs()) {
         if (doc === own) continue;
-        const el = doc.getElementById(id);
+        const el = viewIn(doc, id);
         if (!el?.hasAttribute('az-view')) continue;
         const pip = windowOf(doc);
         if (!pip || !isStale(pip)) return el;
@@ -151,7 +170,7 @@ export function reconcilePipWindows(navigated) {
     for (const entry of [..._pipWindows.values()]) {
         const doc = entry.win.document;
         if (!isStale(entry)) {
-            if (doc.getElementById(entry.id)) continue;
+            if (viewIn(doc, entry.id)?.hasAttribute('az-view')) continue;
             const id = viewsIn(doc)[0]?.getAttribute('id');
             if (!id) continue;
             _viewDocs.delete(entry.id);
@@ -222,22 +241,25 @@ export function allDocs() {
  * subtree. Containment finds it there with no per-child bookkeeping (and the
  * same for children inserted after pop-out). The PiP scan is skipped entirely
  * when no window is open, so the common (main-document) path stays a single
- * allocation-free `getElementById` -- this runs per diff op. Returns null when
- * no hosting document holds the element.
+ * allocation-free `getElementById` -- this runs per diff op. An unmarked element
+ * (see `viewIn`) in the page gives way to a view a window holds. The id may be the
+ * server's raw one: the page holds a NUL as U+FFFD. Returns null when no hosting
+ * document holds the element.
  * @param {string} viewId
  * @returns {Element|null}
  */
 export function findViewRoot(viewId) {
-    const el = document.getElementById(viewId);
-    if (el || _viewDocs.size === 0) return el;
+    const id = pageText(viewId);
+    const el = viewIn(document, id);
+    if (_viewDocs.size === 0 || el?.hasAttribute('az-view')) return el;
     // Between a re-render that takes a popped-out view's placeholder and the
     // batch's end (`reconcilePipWindows`), its window still holds the stale copy,
     // with every view inside it, while the fresh one sits in another window: a
     // stale window is searched last.
-    let found = null;
+    let found = el;
     for (const doc of _viewDocs.values()) {
-        const e = doc.getElementById(viewId);
-        if (!e) continue;
+        const e = viewIn(doc, id);
+        if (!e || (el && !e.hasAttribute('az-view'))) continue;
         const pip = windowOf(doc);
         if (!pip || !isStale(pip)) return e;
         found = e;
@@ -284,8 +306,9 @@ function copyStyles(src, dst) {
 export async function requestPip(viewId, opts = {}) {
     const pipApi = /** @type {any} */ (window).documentPictureInPicture;
     if (!pipApi) return null;
+    viewId = pageText(viewId);
     if (_viewDocs.has(viewId)) return null;
-    const view = document.getElementById(viewId);
+    const view = viewIn(document, viewId);
     if (!view) return null;
 
     // Open the floating window FIRST. requestWindow rejects without a user
@@ -353,6 +376,6 @@ export async function requestPip(viewId, opts = {}) {
  * @param {string} viewId
  */
 export function exitPip(viewId) {
-    const doc = _viewDocs.get(viewId);
+    const doc = _viewDocs.get(pageText(viewId));
     doc?.defaultView?.close();
 }

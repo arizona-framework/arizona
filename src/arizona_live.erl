@@ -115,6 +115,14 @@ fingerprint has been sent to the client, the live process strips the
 statics from subsequent payloads sharing the same `f`, sending only
 the dynamics. `seed_fps/2` is used by SSR to pre-populate the set with
 fingerprints already shipped in the initial HTML.
+
+## Crash reports
+
+A crash is re-raised with what may be logged (`arizona_error:loggable/2`), so the reports
+OTP writes for this process and its exit reason name the event, the binding keys and the
+view, and hold no value of theirs; so do the state, the last message and the reason in
+`sys:get_status/1`. With the dev reloader on they are whole. The process dictionary in
+`sys:get_status/1`, and `sys:get_state/1`, always are.
 """.
 -behaviour(gen_server).
 
@@ -149,6 +157,7 @@ fingerprints already shipped in the initial HTML.
 -export([format_error/2]).
 -export([swap_out_view/3]).
 -export([note_mounted_view/3]).
+-export([page_id/1]).
 -export([view_state/1]).
 
 %% --------------------------------------------------------------------
@@ -161,6 +170,7 @@ fingerprints already shipped in the initial HTML.
 -export([handle_continue/2]).
 -export([handle_info/2]).
 -export([terminate/2]).
+-export([format_status/1]).
 
 %% --------------------------------------------------------------------
 %% Ignore xref warnings
@@ -263,6 +273,10 @@ fingerprints already shipped in the initial HTML.
 %% templates -- well under this cap. Overflowing merely disables static dedup for
 %% the extra fingerprints (their statics re-ship), never a crash.
 -define(MAX_SENT_FPS, 10000).
+%% The longest fingerprint kept from a client, in bytes. The parse transform's are
+%% at most 7 (a 32-bit hash in base 36). Under 64 bytes a binary decoded from the
+%% frame is a copy of its own, so a kept one never holds the frame in memory.
+-define(MAX_FP_SIZE, 32).
 %% A view arming up to this many timers never prunes: below it every prune
 %% would walk live refs and drop nothing. The price is at most this many dead
 %% refs kept for a re-armed debounce (see add_timer_ref/2).
@@ -404,11 +418,12 @@ send_after(ViewId, Time, Msg) ->
 -doc """
 Starts a live process for a route-level view `Handler`.
 
-The transport pid receives `{arizona_push, RootViewId, Ops, Effects, Observed}`
+The transport pid receives `{arizona_push, RootViewId, Ops, Effects, Observed, SentAt}`
 messages when the live process diffs and emits updates; `RootViewId` is
 the emitting page's root view id, which the transport scopes the ops with
 (a push the old page queued before a navigate is shipped ahead of the
-replace, see `arizona_socket`). `OnMount` is the route's hook
+replace, see `arizona_socket`), and `SentAt` is `erlang:monotonic_time(millisecond)` as it
+was sent, which tells how long it waited in the transport's mailbox. `OnMount` is the route's hook
 chain. Any request data the view needs is supplied as bindings by the
 transport layer (e.g. via `arizona_middleware:extract/1` middlewares); the live
 process is transport-agnostic and never sees a request.
@@ -656,12 +671,26 @@ patch(Pid, Params, OnEvent) ->
 Seeds the live process's `sent_fps` set with fingerprints already
 shipped to the client (typically by SSR). Subsequent diffs will strip
 statics for matching fingerprints.
+
+`FpList` is the client's word, so only what can be a fingerprint is sent on: the
+first 10000 entries, less any that is no binary or is over 32 bytes.
 """.
 -spec seed_fps(Pid, FpList) -> ok when
     Pid :: pid(),
-    FpList :: [binary()].
+    FpList :: [term()].
 seed_fps(Pid, FpList) ->
-    gen_server:cast(Pid, {seed_fps, FpList}).
+    gen_server:cast(
+        Pid,
+        {
+            seed_fps,
+            [
+                Fp
+             || Fp <- lists:sublist(FpList, ?MAX_SENT_FPS),
+                is_binary(Fp),
+                byte_size(Fp) =< ?MAX_FP_SIZE
+            ]
+        }
+    ).
 
 -doc """
 The state of the views this process holds: the root's handler and bindings, and
@@ -766,247 +795,60 @@ inherit_logger_metadata(undefined) ->
 inherit_logger_metadata(Metadata) when is_map(Metadata) ->
     logger:set_process_metadata(Metadata).
 
-handle_call(
-    mount,
-    _From,
-    #state{handler = H, bindings = B0, views = V0, on_mount = OM} = State
-) ->
-    %% The connect frame ships no document, only the dynamic command attributes
-    %% it declares, which evaluating the snapshot observes (arizona_eval).
-    {ViewId, {Snap, V1}, B2} = do_mount(H, B0, V0, OM),
-    %% A full render already reflects every child, so nothing is pending on it.
-    {reply, {ok, ViewId, arizona_event_attrs:drain()}, State#state{
-        bindings = B2, snapshot = Snap, views = V1, pending_refresh = #{}
-    }};
-handle_call(
-    mount_and_render,
-    _From,
-    #state{
-        handler = H,
-        bindings = B0,
-        views = V0,
-        on_mount = OM,
-        sent_fps = Fps0
-    } = State
-) ->
-    {ViewId, {Snap, V1}, B2} = do_mount(H, B0, V0, OM),
-    {PageContent1, Fps1, _Changed} = dedup_fp_val(page_content(Snap), Fps0),
-    {reply, {ok, ViewId, PageContent1, arizona_event_attrs:drain()}, State#state{
-        bindings = B2, snapshot = Snap, views = V1, sent_fps = Fps1, pending_refresh = #{}
-    }};
-handle_call(render_current, _From, #state{snapshot = Snap0, views = V} = State) ->
-    %% A repaint reads the live tree; it must not run it. Rendering the template
-    %% again would evaluate every child descriptor -- handle_update/3, or mount/1
-    %% on a swapped handler -- and then discard that state. The root snapshot
-    %% already holds the last render; refresh every child's copy from `views`
-    %% (a child's own event updates only its entry there, and a foreign caller's
-    %% event is not even marked pending) and print it.
-    Snap = apply_pending_refresh(#{Id => true || Id := _ <- V}, V, Snap0),
-    HTML = arizona_render:snapshot_html(Snap),
-    {reply, {ok, iolist_to_binary(HTML), arizona_event_attrs:drain()}, State};
-handle_call(
-    {event, ViewId, Event, Payload},
-    From,
-    #state{handler = RootH, views = V0, bindings = B0} = State
-) ->
-    ok = push_barrier(From, State),
-    case V0 of
-        #{ViewId := #{handler := H, bindings := B}} ->
-            case run_on_event(ViewId, H, Event, Payload, B, State) of
-                {cont, Effects} -> handle_child_event(ViewId, Event, Payload, Effects, From, State);
-                {halt, Effects} -> halt_event(Effects, State)
-            end;
-        #{} ->
-            case maps:get(id, B0) of
-                ViewId ->
-                    case run_on_event(ViewId, RootH, Event, Payload, B0, State) of
-                        {cont, Effects} -> handle_root_event(Event, Payload, Effects, State);
-                        {halt, Effects} -> halt_event(Effects, State)
-                    end;
-                RootId ->
-                    %% Unknown view id -- neither the root nor a known child. Drop
-                    %% it (no ops, no effects) instead of dispatching to the root,
-                    %% so a crafted frame can't route an arbitrary event to the
-                    %% root via a bogus id. `arizona_socket:event_target/2` already
-                    %% maps a null/non-binary target to the root's real id, so a
-                    %% legitimate push_event with no enclosing element still matches
-                    %% the root here.
-                    %%
-                    %% Warn, because dropping is invisible from both ends: the
-                    %% client gets no frame back and the view never runs. Without
-                    %% this the only symptom is an event that silently does
-                    %% nothing, forever.
-                    logger:warning(
-                        "event ~ts dropped: target view ~ts is neither the root "
-                        "view (~ts) nor a child view. Usually an in-flight frame "
-                        "for a view a diff has just removed, which is harmless; "
-                        "otherwise an az-target naming a view that does not "
-                        "exist, or a ?stateful rendered outside the live tree so "
-                        "its az-view marker names a view that was never "
-                        "registered",
-                        [Event, ViewId, RootId]
-                    ),
-                    {reply, {ok, [], [], {[], []}}, State}
-            end
-    end;
-handle_call({navigate, NewHandler, NewIB, NewOnMount, NewOnEvent}, From, State) ->
-    ok = push_barrier(From, State),
-    do_navigate_call(NewHandler, NewIB, NewOnMount, NewOnEvent, From, State);
-handle_call({patch, Params, NewOnEvent}, From, #state{handler = H, bindings = B0} = State) ->
-    ok = push_barrier(From, State),
-    %% In-place navigation: the root view stays mounted. Deliver Params to its
-    %% handle_update/3 (navigation as the root's prop source), then re-render
-    %% and diff against the live snapshot -- no unmount, no remount, no timer
-    %% cancel, no OP_REPLACE. The handler, view id, and child views all survive.
-    %% Mirrors handle_root_event, but the reaction is handle_update, and the
-    %% effect accumulator seeds empty (the patch is the originating action).
-    {B1, Resets, Effects} = arizona_stateful:call_handle_update(H, Params, B0, []),
-    {Ops1, Snap1, V1, B3, Fps1, NewState, Effects1} = process_root_change(
-        patch_callback(H), H, B1, Resets, Effects, State
-    ),
-    {reply, {ok, Ops1, Effects1, arizona_event_attrs:drain()}, NewState#state{
-        bindings = B3,
-        snapshot = Snap1,
-        views = V1,
-        sent_fps = Fps1,
-        on_event = event_gate(NewOnEvent, Params)
-    }};
-handle_call(view_state, _From, #state{handler = H, bindings = B, views = V} = State) ->
-    Views =
-        #{
-            ViewId => #{handler => ChildH, bindings => ChildB}
-         || ViewId := #{handler := ChildH, bindings := ChildB} <- V
-        },
-    {reply, #{handler => H, bindings => B, views => Views}, State}.
-
-handle_continue({navigate_mount, From, NewHandler, Merged, NewOnMount, NewGate}, State) ->
-    #state{transport_pid = TPid, sent_fps = Fps0, push_barrier = Barrier} = State,
-    {NewViewId, {Snap, V1}, B2} = do_mount(NewHandler, Merged, #{}, NewOnMount),
-    {PageContent1, Fps1, _Changed} = dedup_fp_val(page_content(Snap), Fps0),
-    ok = gen_server:reply(From, {ok, NewViewId, PageContent1, arizona_event_attrs:drain()}),
-    {noreply, #state{
-        handler = NewHandler,
-        bindings = B2,
-        snapshot = Snap,
-        views = V1,
-        on_mount = NewOnMount,
-        on_event = NewGate,
-        transport_pid = TPid,
-        sent_fps = Fps1,
-        push_barrier = Barrier
-    }}.
+%% A crash in any of these is logged by gen_server, by proc_lib and by the socket
+%% (from the exit signal), so it is re-raised here, once, with what may be logged
+%% (`arizona_error:loggable/2`). A `throw` is a gen_server return value and passes.
+handle_call(Request, From, State) ->
+    try
+        do_handle_call(Request, From, State)
+    catch
+        error:Reason:Stacktrace -> arizona_error:reraise_loggable(error, Reason, Stacktrace);
+        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace)
+    end.
 
 handle_cast({seed_fps, FpList}, #state{sent_fps = Fps0} = State) ->
     {noreply, State#state{sent_fps = merge_seed_fps(Fps0, FpList)}};
 handle_cast(_Msg, State) ->
     {noreply, State}.
 
-handle_info(
-    {'DOWN', _MonRef, process, TPid, _Reason},
-    #state{transport_pid = TPid} = State
-) ->
-    %% The transport (WebSocket session) went away -- typically a clean client
-    %% disconnect, which exits `normal` and so is not propagated by the link.
-    %% Stop normally so terminate/2 runs the handler's unmount. Matching on the
-    %% state's transport_pid means a DOWN for any other monitor the view set up
-    %% falls through to the handler's handle_info below.
-    {stop, normal, State};
-handle_info({arizona_drain, Deadline}, #state{snapshot = Snap} = State) when
-    Snap =/= undefined
-->
-    handle_drain_info(Deadline, State);
-handle_info({arizona_drain, _Deadline}, State) ->
-    %% Drain arriving before the view mounted -- the deferred reconnect resync
-    %% window, exactly when a deploy-drain reconnect storm makes it likely.
-    %% Falling through to the pre-mount drop below swallowed it: the transport
-    %% had already acknowledged the drain, so the listener counted it handled
-    %% and hard-killed the connection at the deadline, with no `{shutdown,
-    %% drain}` exit and therefore no 1001 close to run the client's
-    %% form-state-preserving reconnect.
-    %%
-    %% Stop with the drain reason rather than force a mount to run the
-    %% callback: `handle_drain/2` takes the handler's own bindings, and
-    %% pre-mount those are still the raw route bindings (route config plus
-    %% middleware enrichments) the handler never produced -- a callback head
-    %% that destructures its mount keys would raise `unhandled_drain` and close
-    %% 4500 instead of 1001. Mounting first to avoid that would run the
-    %% handler's mount side effects for a view that renders nothing and is
-    %% unmounted microseconds later (and a mount crash would close 4500 too).
-    %% There is also nothing for the callback to coordinate: nothing has been
-    %% rendered for this connection, and the client is mid-reconnect already.
-    %% So take the framework's documented default for a drain -- the same
-    %% `{stop, Bindings, []}` `call_handle_drain/3` returns for a handler that
-    %% does not export the callback.
-    {stop, {shutdown, drain}, State};
-handle_info(
-    {arizona_live_disconnect, Effects}, #state{transport_pid = TPid, bindings = B} = State
-) ->
-    %% Pushed before the exit, so the transport forwards the effects ahead of the
-    %% close, and before unmount/1, which may raise. Not mounted yet (a deferred
-    %% reconnect resync), there may be no `id`: a push with no ops needs none.
-    push(TPid, maps:get(id, B, undefined), [], Effects),
-    {stop, {shutdown, disconnect}, State};
-handle_info(_Info, #state{snapshot = undefined} = State) ->
-    {noreply, State};
-handle_info({arizona_view, ViewId, Msg}, #state{bindings = B0, views = V0} = State) ->
-    ok = prune_fired_timers(ViewId),
-    case maps:get(id, B0) of
-        ViewId ->
-            handle_root_info(Msg, State);
-        _ ->
-            case V0 of
-                #{ViewId := _} ->
-                    handle_child_info(ViewId, Msg, State);
-                #{} ->
-                    erlang:error(
-                        {unknown_view, ViewId, Msg},
-                        [{arizona_view, ViewId, Msg}, B0, V0],
-                        [{error_info, #{module => ?MODULE}}]
-                    )
-            end
-    end;
-handle_info(Info, State) ->
-    handle_root_info(Info, State).
+handle_continue(Continue, State) ->
+    try
+        do_handle_continue(Continue, State)
+    catch
+        error:Reason:Stacktrace -> arizona_error:reraise_loggable(error, Reason, Stacktrace);
+        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace)
+    end.
 
-terminate(_Reason, #state{snapshot = Snap, handler = H, bindings = B, views = V}) when
-    Snap =/= undefined
-->
-    %% Unmount every child view, then the root -- the same children-first
-    %% removal semantics as navigate, for any exit reason terminate sees.
-    %% A pass that raised may have unmounted some of them already (a swapped-out
-    %% instance, the removals before a raising unmount/1, or the root itself on
-    %% navigate), though the state still lists them, and mounted others it does
-    %% not list yet. One raising unmount/1 neither stops the rest nor the root's:
-    %% each runs, and the first error is raised after the last.
-    Unmounted = take_unmounted(),
-    Children = unmount_each(still_mounted_views(V, Unmounted)),
-    Mounted = unmount_failed_pass_mounts(),
-    Root =
-        case Unmounted of
-            #{root := {H, B}} -> [];
-            #{} -> [attempt(fun() -> arizona_stateful:call_unmount(H, B) end)]
-        end,
-    raise_first(Children ++ Mounted ++ Root);
-terminate(_Reason, _State) ->
-    %% Never mounted: `mount/1` has not run, so `bindings` are still the raw
-    %% route bindings the handler never produced (route static config plus
-    %% middleware enrichments -- session data included) and there is nothing
-    %% mounted to tear down. Unmounting here would hand `unmount/1` a foreign
-    %% map -- a handler head that destructures its own mount keys raises, and
-    %% the `{unhandled_unmount, ...}` term embeds those bindings in the crash
-    %% report -- while the cleanup the handler meant to do (paired with a mount
-    %% that never ran) is a no-op anyway. The window is the deferred reconnect
-    %% resync (`fps_follow`), where the view stays unmounted until the client's
-    %% `cached_fps` frame or the socket's backstop timer, so a transport that
-    %% goes away in it (a deploy-drain reconnect storm) lands right here.
-    %%
-    %% A navigate whose new mount raises lands here too: it has already
-    %% unmounted the old page and cleared the snapshot, so that page's unmount
-    %% callbacks run once, not again on the way out.
-    %%
-    %% Children are another matter: a mount that raised partway through its
-    %% render may already have mounted some, and those did run `mount/1`.
-    raise_first(unmount_failed_pass_mounts()).
+handle_info(Info, State) ->
+    try
+        do_handle_info(Info, State)
+    catch
+        error:Reason:Stacktrace -> arizona_error:reraise_loggable(error, Reason, Stacktrace);
+        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace)
+    end.
+
+terminate(_Reason, State) ->
+    try
+        do_terminate(State)
+    catch
+        error:Raised:Stacktrace -> arizona_error:reraise_loggable(error, Raised, Stacktrace);
+        exit:Raised:Stacktrace -> arizona_error:reraise_loggable(exit, Raised, Stacktrace)
+    after
+        ok = arizona_error:hide_values()
+    end.
+
+-doc """
+The last message, the state and the reason as `sys:get_status/1` and gen_server's
+termination report show them: names without values (`arizona_error:shape/1`), or
+everything with the dev reloader on.
+""".
+-spec format_status(Status) -> Status when
+    Status :: gen_server:format_status().
+format_status(Status) ->
+    case arizona_error:shows_values() of
+        true -> Status;
+        false -> maps:map(fun loggable_status/2, Status)
+    end.
 
 -doc """
 Formats `arizona_live` runtime errors raised with an `error_info`
@@ -1088,6 +930,17 @@ note_mounted_view(ViewId, Handler, Bindings) ->
             ok
     end.
 
+%% Internal: a view id as the page holds it, a NUL as U+FFFD. Also what `arizona_eval`
+%% compares ids by.
+-doc false.
+-spec page_id(ViewId) -> ViewId when
+    ViewId :: term().
+page_id(ViewId) when is_binary(ViewId) ->
+    arizona_template:attr_input(ViewId);
+%% No id a view should have, but nothing checks it before a frame names a view.
+page_id(ViewId) ->
+    ViewId.
+
 %% Unmounted ids are binaries, so the old root's entry (navigate) takes the atom
 %% `root` without colliding with any of them.
 note_unmounted(Key, Handler, Bindings) ->
@@ -1135,6 +988,277 @@ unmount_failed_pass_mounts() ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+%% The view an event's target names. A browser reads the id from the page, which holds
+%% a NUL as U+FFFD (no HTML can hold one), so an id with a NUL comes back spelled so.
+%% No two views read the same there (`arizona_eval:claim_view_ids/1`), so it names one.
+event_view(Target, #{id := Target}, _Views) ->
+    Target;
+event_view(Target, _Bindings, Views) when is_map_key(Target, Views) ->
+    Target;
+event_view(Target, #{id := RootId}, Views) ->
+    maybe
+        true ?= is_binary(Target) andalso binary:match(Target, ~"\x{FFFD}") =/= nomatch,
+        [ViewId] ?= [Id || Id <- [RootId | maps:keys(Views)], page_id(Id) =:= Target],
+        ViewId
+    else
+        _ -> Target
+    end.
+
+warn_unknown_view(Event, ViewId, RootId) ->
+    logger:warning(
+        "event ~0tp dropped: target view ~0tp is neither the root "
+        "view (~0tp) nor a child view. Usually an in-flight frame "
+        "for a view a diff has just removed, which is harmless; "
+        "otherwise an az-target naming a view that does not "
+        "exist, or a ?stateful rendered outside the live tree so "
+        "its az-view marker names a view that was never "
+        "registered",
+        [arizona_error:clip(Event), arizona_error:clip(ViewId), RootId]
+    ).
+
+loggable_status(state, #state{handler = H, bindings = B, views = V}) ->
+    #{handler => H, bindings => arizona_error:shape(B), views => maps:keys(V)};
+loggable_status(message, {event, ViewId, Event, Payload}) ->
+    {event, arizona_error:clip(ViewId), arizona_error:clip(Event), arizona_error:shape(Payload)};
+loggable_status(message, Message) ->
+    arizona_error:shape(Message);
+loggable_status(reason, Reason0) ->
+    {Reason, []} = arizona_error:loggable(Reason0, []),
+    Reason;
+loggable_status(log, _Events) ->
+    [];
+loggable_status(_Key, Value) ->
+    Value.
+
+do_handle_call(
+    mount,
+    _From,
+    #state{handler = H, bindings = B0, views = V0, on_mount = OM} = State
+) ->
+    %% The connect frame ships no document, only the dynamic command attributes
+    %% it declares, which evaluating the snapshot observes (arizona_eval).
+    {ViewId, {Snap, V1}, B2} = do_mount(H, B0, V0, OM),
+    %% A full render already reflects every child, so nothing is pending on it.
+    {reply, {ok, ViewId, arizona_event_attrs:drain()}, State#state{
+        bindings = B2, snapshot = Snap, views = V1, pending_refresh = #{}
+    }};
+do_handle_call(
+    mount_and_render,
+    _From,
+    #state{
+        handler = H,
+        bindings = B0,
+        views = V0,
+        on_mount = OM,
+        sent_fps = Fps0
+    } = State
+) ->
+    {ViewId, {Snap, V1}, B2} = do_mount(H, B0, V0, OM),
+    {PageContent1, Fps1, _Changed} = dedup_fp_val(page_content(Snap), Fps0),
+    {reply, {ok, ViewId, PageContent1, arizona_event_attrs:drain()}, State#state{
+        bindings = B2, snapshot = Snap, views = V1, sent_fps = Fps1, pending_refresh = #{}
+    }};
+do_handle_call(render_current, _From, #state{snapshot = Snap0, views = V} = State) ->
+    %% A repaint reads the live tree; it must not run it. Rendering the template
+    %% again would evaluate every child descriptor -- handle_update/3, or mount/1
+    %% on a swapped handler -- and then discard that state. The root snapshot
+    %% already holds the last render; refresh every child's copy from `views`
+    %% (a child's own event updates only its entry there, and a foreign caller's
+    %% event is not even marked pending) and print it.
+    Snap = apply_pending_refresh(#{Id => true || Id := _ <- V}, V, Snap0),
+    HTML = arizona_render:snapshot_html(Snap),
+    {reply, {ok, iolist_to_binary(HTML), arizona_event_attrs:drain()}, State};
+do_handle_call(
+    {event, Target, Event, Payload},
+    From,
+    #state{handler = RootH, views = V0, bindings = B0} = State
+) ->
+    ok = push_barrier(From, State),
+    ViewId = event_view(Target, B0, V0),
+    case V0 of
+        #{ViewId := #{handler := H, bindings := B}} ->
+            case run_on_event(ViewId, H, Event, Payload, B, State) of
+                {cont, Effects} -> handle_child_event(ViewId, Event, Payload, Effects, From, State);
+                {halt, Effects} -> halt_event(Effects, State)
+            end;
+        #{} ->
+            case maps:get(id, B0) of
+                ViewId ->
+                    case run_on_event(ViewId, RootH, Event, Payload, B0, State) of
+                        {cont, Effects} -> handle_root_event(Event, Payload, Effects, State);
+                        {halt, Effects} -> halt_event(Effects, State)
+                    end;
+                RootId ->
+                    %% Unknown view id -- neither the root nor a known child. Drop
+                    %% it (no ops, no effects) instead of dispatching to the root,
+                    %% so a crafted frame can't route an arbitrary event to the
+                    %% root via a bogus id. `arizona_socket:event_target/2` already
+                    %% maps a null/non-binary target to the root's real id, so a
+                    %% legitimate push_event with no enclosing element still matches
+                    %% the root here.
+                    %%
+                    %% Warn, because dropping is invisible from both ends: the
+                    %% client gets no frame back and the view never runs. Without
+                    %% this the only symptom is an event that silently does
+                    %% nothing, forever.
+                    ok = warn_unknown_view(Event, ViewId, RootId),
+                    {reply, {ok, [], [], {[], []}}, State}
+            end
+    end;
+do_handle_call({navigate, NewHandler, NewIB, NewOnMount, NewOnEvent}, From, State) ->
+    ok = push_barrier(From, State),
+    do_navigate_call(NewHandler, NewIB, NewOnMount, NewOnEvent, From, State);
+do_handle_call({patch, Params, NewOnEvent}, From, #state{handler = H, bindings = B0} = State) ->
+    ok = push_barrier(From, State),
+    %% In-place navigation: the root view stays mounted. Deliver Params to its
+    %% handle_update/3 (navigation as the root's prop source), then re-render
+    %% and diff against the live snapshot -- no unmount, no remount, no timer
+    %% cancel, no OP_REPLACE. The handler, view id, and child views all survive.
+    %% Mirrors handle_root_event, but the reaction is handle_update, and the
+    %% effect accumulator seeds empty (the patch is the originating action).
+    {B1, Resets, Effects} = arizona_stateful:call_handle_update(H, Params, B0, []),
+    {Ops1, Snap1, V1, B3, Fps1, NewState, Effects1} = process_root_change(
+        patch_callback(H), H, B1, Resets, Effects, State
+    ),
+    {reply, {ok, Ops1, Effects1, arizona_event_attrs:drain()}, NewState#state{
+        bindings = B3,
+        snapshot = Snap1,
+        views = V1,
+        sent_fps = Fps1,
+        on_event = event_gate(NewOnEvent, Params)
+    }};
+do_handle_call(view_state, _From, #state{handler = H, bindings = B, views = V} = State) ->
+    Views =
+        #{
+            ViewId => #{handler => ChildH, bindings => ChildB}
+         || ViewId := #{handler := ChildH, bindings := ChildB} <- V
+        },
+    {reply, #{handler => H, bindings => B, views => Views}, State}.
+
+do_handle_continue({navigate_mount, From, NewHandler, Merged, NewOnMount, NewGate}, State) ->
+    #state{transport_pid = TPid, sent_fps = Fps0, push_barrier = Barrier} = State,
+    {NewViewId, {Snap, V1}, B2} = do_mount(NewHandler, Merged, #{}, NewOnMount),
+    {PageContent1, Fps1, _Changed} = dedup_fp_val(page_content(Snap), Fps0),
+    ok = gen_server:reply(From, {ok, NewViewId, PageContent1, arizona_event_attrs:drain()}),
+    {noreply, #state{
+        handler = NewHandler,
+        bindings = B2,
+        snapshot = Snap,
+        views = V1,
+        on_mount = NewOnMount,
+        on_event = NewGate,
+        transport_pid = TPid,
+        sent_fps = Fps1,
+        push_barrier = Barrier
+    }}.
+
+do_handle_info(
+    {'DOWN', _MonRef, process, TPid, _Reason},
+    #state{transport_pid = TPid} = State
+) ->
+    %% The transport (WebSocket session) went away -- typically a clean client
+    %% disconnect, which exits `normal` and so is not propagated by the link.
+    %% Stop normally so terminate/2 runs the handler's unmount. Matching on the
+    %% state's transport_pid means a DOWN for any other monitor the view set up
+    %% falls through to the handler's handle_info below.
+    {stop, normal, State};
+do_handle_info({arizona_drain, Deadline}, #state{snapshot = Snap} = State) when
+    Snap =/= undefined
+->
+    handle_drain_info(Deadline, State);
+do_handle_info({arizona_drain, _Deadline}, State) ->
+    %% Drain arriving before the view mounted -- the deferred reconnect resync
+    %% window, exactly when a deploy-drain reconnect storm makes it likely.
+    %% Falling through to the pre-mount drop below swallowed it: the transport
+    %% had already acknowledged the drain, so the listener counted it handled
+    %% and hard-killed the connection at the deadline, with no `{shutdown,
+    %% drain}` exit and therefore no 1001 close to run the client's
+    %% form-state-preserving reconnect.
+    %%
+    %% Stop with the drain reason rather than force a mount to run the
+    %% callback: `handle_drain/2` takes the handler's own bindings, and
+    %% pre-mount those are still the raw route bindings (route config plus
+    %% middleware enrichments) the handler never produced -- a callback head
+    %% that destructures its mount keys would raise `unhandled_drain` and close
+    %% 4500 instead of 1001. Mounting first to avoid that would run the
+    %% handler's mount side effects for a view that renders nothing and is
+    %% unmounted microseconds later (and a mount crash would close 4500 too).
+    %% There is also nothing for the callback to coordinate: nothing has been
+    %% rendered for this connection, and the client is mid-reconnect already.
+    %% So take the framework's documented default for a drain -- the same
+    %% `{stop, Bindings, []}` `call_handle_drain/3` returns for a handler that
+    %% does not export the callback.
+    {stop, {shutdown, drain}, State};
+do_handle_info(
+    {arizona_live_disconnect, Effects}, #state{transport_pid = TPid, bindings = B} = State
+) ->
+    %% Pushed before the exit, so the transport forwards the effects ahead of the
+    %% close, and before unmount/1, which may raise. Not mounted yet (a deferred
+    %% reconnect resync), there may be no `id`: a push with no ops needs none.
+    push(TPid, maps:get(id, B, undefined), [], Effects),
+    {stop, {shutdown, disconnect}, State};
+do_handle_info(_Info, #state{snapshot = undefined} = State) ->
+    {noreply, State};
+do_handle_info({arizona_view, ViewId, Msg}, #state{bindings = B0, views = V0} = State) ->
+    ok = prune_fired_timers(ViewId),
+    case maps:get(id, B0) of
+        ViewId ->
+            handle_root_info(Msg, State);
+        _ ->
+            case V0 of
+                #{ViewId := _} ->
+                    handle_child_info(ViewId, Msg, State);
+                #{} ->
+                    erlang:error(
+                        {unknown_view, ViewId, Msg},
+                        [{arizona_view, ViewId, Msg}, B0, V0],
+                        [{error_info, #{module => ?MODULE}}]
+                    )
+            end
+    end;
+do_handle_info(Info, State) ->
+    handle_root_info(Info, State).
+
+do_terminate(#state{snapshot = Snap, handler = H, bindings = B, views = V}) when
+    Snap =/= undefined
+->
+    %% Unmount every child view, then the root -- the same children-first
+    %% removal semantics as navigate, for any exit reason terminate sees.
+    %% A pass that raised may have unmounted some of them already (a swapped-out
+    %% instance, the removals before a raising unmount/1, or the root itself on
+    %% navigate), though the state still lists them, and mounted others it does
+    %% not list yet. One raising unmount/1 neither stops the rest nor the root's:
+    %% each runs, and the first error is raised after the last.
+    Unmounted = take_unmounted(),
+    Children = unmount_each(still_mounted_views(V, Unmounted)),
+    Mounted = unmount_failed_pass_mounts(),
+    Root =
+        case Unmounted of
+            #{root := {H, B}} -> [];
+            #{} -> [attempt(fun() -> arizona_stateful:call_unmount(H, B) end)]
+        end,
+    raise_first(Children ++ Mounted ++ Root);
+do_terminate(_State) ->
+    %% Never mounted: `mount/1` has not run, so `bindings` are still the raw
+    %% route bindings the handler never produced (route static config plus
+    %% middleware enrichments -- session data included) and there is nothing
+    %% mounted to tear down. Unmounting here would hand `unmount/1` a foreign
+    %% map -- a handler head that destructures its own mount keys raises, and
+    %% the `{unhandled_unmount, ...}` term embeds those bindings in the crash
+    %% report -- while the cleanup the handler meant to do (paired with a mount
+    %% that never ran) is a no-op anyway. The window is the deferred reconnect
+    %% resync (`fps_follow`), where the view stays unmounted until the client's
+    %% `cached_fps` frame or the socket's backstop timer, so a transport that
+    %% goes away in it (a deploy-drain reconnect storm) lands right here.
+    %%
+    %% A navigate whose new mount raises lands here too: it has already
+    %% unmounted the old page and cleared the snapshot, so that page's unmount
+    %% callbacks run once, not again on the way out.
+    %%
+    %% Children are another matter: a mount that raised partway through its
+    %% render may already have mounted some, and those did run `mount/1`.
+    raise_first(unmount_failed_pass_mounts()).
 
 %% The fingerprint payload replaces the document wherever the root has a
 %% fingerprint, so the document is built only for a root without one.
@@ -1200,7 +1324,7 @@ do_mount(H, B0, V0, OnMount) ->
     Tmpl = arizona_stateful:call_render(H, B2),
     ok = begin_pass(),
     %% Duplicate view-id check (`arizona_eval:claim_view_ids/1`), armed for the pass.
-    _Previous = erlang:put('$arizona_view_ids', {B2, H, none, #{}}),
+    _Previous = erlang:put('$arizona_view_ids', {B2, H, none, #{}, undefined}),
     Rendered = arizona_render:render_snapshot(Tmpl, V0),
     _Claims = erlang:erase('$arizona_view_ids'),
     ok = end_pass(),
@@ -1342,7 +1466,7 @@ process_root_change(
     Changed = compute_changed(B0, B1),
     ok = arizona_eval:set_update_effects(Effects0),
     ok = begin_pass(),
-    _Previous = erlang:put('$arizona_view_ids', {B1, H, none, #{}}),
+    _Previous = erlang:put('$arizona_view_ids', {B1, H, none, #{}, undefined}),
     {Ops, Snap1, V1} = arizona_diff:diff(Tmpl, Snap, V0, Changed),
     _Claims = erlang:erase('$arizona_view_ids'),
     Effects1 = arizona_eval:drain_update_effects(),
@@ -1384,7 +1508,7 @@ process_child_change(
     ok = begin_pass(),
     %% The diff renders this child's subtree only, so every other view on the
     %% page -- and the root -- keeps its id against what the subtree renders.
-    _Previous = erlang:put('$arizona_view_ids', {RootB, RootH, {V0, Snap0}, #{}}),
+    _Previous = erlang:put('$arizona_view_ids', {RootB, RootH, {V0, Snap0}, #{}, undefined}),
     {Ops, Snap1, NewViews} = arizona_diff:diff(Tmpl, Snap0, V0, Changed),
     _Claims = erlang:erase('$arizona_view_ids'),
     Effects1 = arizona_eval:drain_update_effects(),
@@ -1796,7 +1920,8 @@ push(undefined, _ViewId, _Ops, _Effects) ->
 push(_Pid, _ViewId, [], []) ->
     ok;
 push(Pid, ViewId, Ops, Effects) ->
-    Pid ! {arizona_push, ViewId, Ops, Effects, arizona_event_attrs:drain()},
+    SentAt = erlang:monotonic_time(millisecond),
+    Pid ! {arizona_push, ViewId, Ops, Effects, arizona_event_attrs:drain(), SentAt},
     ok.
 
 %% Marks, in the transport's mailbox, the boundary between the pushes emitted
@@ -1848,25 +1973,20 @@ patch_callback(H) ->
 -doc false.
 -spec merge_seed_fps(Fps, FpList) -> Fps1 when
     Fps :: #{binary() => true},
-    FpList :: [term()],
+    FpList :: [binary()],
     Fps1 :: #{binary() => true}.
 merge_seed_fps(Fps, FpList) ->
     %% Threads a growing accumulator whose cap check depends on its current size,
     %% so a fold (not a comprehension) is required.
     lists:foldl(fun seed_one_fp/2, Fps, FpList).
 
-%% A fingerprint is a base-36 phash2 binary. Drop any non-binary entry (a crafted
-%% `cached_fps` frame can carry arbitrary JSON, and `maps:from_keys/2` would
-%% accept any term), and stop growing the set past ?MAX_SENT_FPS so repeated
-%% frames of distinct keys cannot exhaust per-connection memory.
-seed_one_fp(Fp, Acc) when is_binary(Fp) ->
+%% Stop growing the set past ?MAX_SENT_FPS: it may already hold what the process sent.
+seed_one_fp(Fp, Acc) ->
     case Acc of
         #{Fp := _} -> Acc;
         #{} when map_size(Acc) < ?MAX_SENT_FPS -> Acc#{Fp => true};
         #{} -> Acc
-    end;
-seed_one_fp(_Fp, Acc) ->
-    Acc.
+    end.
 
 %% Walk ops only when the diff actually built a fingerprint payload
 %% (`arizona_render:drain_fp_note/0`): the dominant all-scalar frame has

@@ -1243,8 +1243,8 @@ describe('SVG namespace on diff-created nodes', () => {
     });
 
     it("OP.REPLACE creates in the namespace of the replaced node's parent", () => {
-        setupView('v', '<svg><g az="0"><circle az="1"></circle></g></svg>');
-        applyOps([[OP.REPLACE, 'v:1', '<rect x="1"></rect>']]);
+        setupView('v', '<svg><g az="0"><circle id="c" az-view></circle></g></svg>');
+        applyOps([[OP.REPLACE, 'c', '<rect x="1"></rect>']]);
         expect(resolveEl('v:0').querySelector('rect').namespaceURI).toBe(SVG_NS);
     });
 
@@ -2255,6 +2255,143 @@ describe('resolveEl -- edge cases', () => {
     });
 });
 
+describe('view ids an app chooses', () => {
+    const views = (...ids) => {
+        document.body.innerHTML = ids
+            .map(
+                () =>
+                    '<div az-view><p az="F1-0"><!--az:F1-0-->a<!--/az--><!--az:F1-0:1-->b<!--/az--></p></div>',
+            )
+            .join('');
+        const els = Array.from(document.querySelectorAll('[az-view]'));
+        for (const [i, id] of ids.entries()) els[i].setAttribute('id', id);
+        return els;
+    };
+    const IDS = ['user:42', ':', 'a::', 'v:F1-0', 'v:F1-0:1', 'v:1', 'v:F1-0-2-G2-1:7', '1', '"]'];
+
+    it.each(IDS)('patches only the view %j, whatever its id looks like', (id) => {
+        const [v, own] = views('v', id);
+        const before = v.outerHTML;
+        applyOps([
+            [OP.TEXT, `${id}:F1-0`, 'A'],
+            [OP.TEXT, `${id}:F1-0:1`, 'B'],
+            [OP.SET_ATTR, `${id}:F1-0`, 'class', 'c'],
+        ]);
+        expect(own.textContent).toBe('AB');
+        expect(own.querySelector('p').className).toBe('c');
+        expect(v.outerHTML).toBe(before);
+        applyOps([[OP.REPLACE, id, '<b>gone</b>']]);
+        expect(own.isConnected).toBe(false);
+        expect(v.outerHTML).toBe(before);
+    });
+
+    it('tells a REPLACE of a view from an op on the slot its id spells', () => {
+        const [v, own] = views('v', 'v:F1-0');
+        applyOps([
+            [OP.SET_ATTR, 'v:F1-0', 'class', 'slot'],
+            [OP.REPLACE, 'v:F1-0', '<b id="new">new</b>'],
+        ]);
+        expect(v.querySelector('p').className).toBe('slot');
+        expect(v.isConnected).toBe(true);
+        expect(own.isConnected).toBe(false);
+    });
+
+    it('lets no text but an az reach a selector', () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const [v] = views('v');
+        const before = v.outerHTML;
+        applyOps([[OP.SET_ATTR, 'v:x"],[az="F1-0', 'class', 'c']]);
+        expect(v.outerHTML).toBe(before);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(error).not.toHaveBeenCalled();
+        warn.mockRestore();
+        error.mockRestore();
+    });
+
+    it('finds the view when an earlier element of the app shares its id', () => {
+        const local = `<i az="F1-1" az-local='{"c":{"0":"k"}}'><!--az:F1-1-->i<!--/az--></i>`;
+        document.body.innerHTML =
+            '<p id="v">app</p>' +
+            '<section id="r" az-view><p id="r">app</p><ul az="R1-0"><li az-key="1">' +
+            `<div id="v" az-view><b az="F1-0"><!--az:F1-0-->a<!--/az--></b>${local}</div>` +
+            '</li></ul></section>';
+        const view = document.querySelector('div');
+        applyOps([[OP.TEXT, 'v:F1-0', 'top']]);
+        expect(view.querySelector('b').textContent).toBe('top');
+        applyOps([[OP.ITEM_PATCH, 'r:R1-0', '1', [['v', [[OP.TEXT, 'F1-0', 'nested']]]]]]);
+        expect(view.querySelector('b').textContent).toBe('nested');
+        set('v', 'k', 'set');
+        expect(get('v', 'k')).toBe('set');
+        expect(document.querySelector('p').textContent).toBe('app');
+    });
+
+    it('still finds a view whose root is unmarked', () => {
+        document.body.innerHTML = '<div id="v"><b az="F1-0">a</b></div><i id="w" az-view></i>';
+        applyOps([[OP.TEXT, 'v:F1-0', 'b']]);
+        expect(document.querySelector('b').textContent).toBe('b');
+    });
+
+    it('finds a view whose id holds a NUL, which the page holds as U+FFFD', () => {
+        const [v] = views('n\uFFFDv');
+        v.insertAdjacentHTML(
+            'beforeend',
+            `<i az="F1-1" az-local='{"c":{"0":"k"}}'><!--az:F1-1-->i<!--/az--></i>`,
+        );
+        applyOps([[OP.TEXT, 'n\0v:F1-0', 'A']]);
+        expect(v.querySelector('p').textContent).toBe('Ab');
+        set('n\0v', 'k', 'set');
+        expect(get('n\0v', 'k')).toBe('set');
+    });
+
+    it('takes a view id that is no string as its text, a null one as none', () => {
+        const local = `<i az="F1-1" az-local='{"c":{"0":"k"}}'><!--az:F1-1-->i<!--/az--></i>`;
+        const [v, own] = views('v', '7');
+        for (const el of [v, own]) el.insertAdjacentHTML('beforeend', local);
+        set(7, 'k', 'seven');
+        expect(get(7, 'k')).toBe('seven');
+        expect(get('v', 'k')).toBe('i');
+        for (const none of [null, undefined, 8, {}]) set(none, 'k', 'x');
+        expect(get('v', 'k')).toBe('i');
+        expect(get('7', 'k')).toBe('seven');
+        expect(get(8, 'k')).toBeUndefined();
+        // Document-wide: the first view's.
+        expect(get(null, 'k')).toBe('i');
+    });
+
+    it('finds an item whose key holds a NUL, a CR kept as it is', () => {
+        const mounted = vi.fn();
+        hooks.Probe = { mounted };
+        const li = (key, text) => {
+            const el = document.createElement('li');
+            el.setAttribute('az-key', key);
+            el.innerHTML = `<b az="I1-0">${text}</b>`;
+            return el;
+        };
+        setupView('v', '<ul az="F1-0"></ul>');
+        const ul = document.querySelector('ul');
+        ul.append(li('a', 'a'), li('n\uFFFD', 'n'), li('c\r\n', 'c'));
+        const texts = () => Array.from(ul.children, (e) => e.textContent);
+        applyOps([
+            [OP.ITEM_PATCH, 'v:F1-0', 'n\0', [[OP.TEXT, 'I1-0', 'N']]],
+            [OP.ITEM_PATCH, 'v:F1-0', 'c\r\n', [[OP.TEXT, 'I1-0', 'C']]],
+        ]);
+        expect(texts()).toEqual(['a', 'N', 'C']);
+        applyOps([[OP.MOVE, 'v:F1-0', 'n\0', null]]);
+        expect(texts()).toEqual(['N', 'a', 'C']);
+        applyOps([[OP.MOVE, 'v:F1-0', 'c\r\n', 'n\0']]);
+        expect(texts()).toEqual(['N', 'C', 'a']);
+        applyOps([[OP.REMOVE, 'v:F1-0', 'n\0']]);
+        expect(texts()).toEqual(['C', 'a']);
+        applyOps([
+            [OP.INSERT, 'v:F1-0', 'n\0', -1, '<li az-key="n\uFFFD" az-hook="Probe">back</li>'],
+            [OP.REMOVE, 'v:F1-0', 'a'],
+        ]);
+        expect(texts()).toEqual(['C', 'back']);
+        expect(mounted).toHaveBeenCalledOnce();
+    });
+});
+
 // ---------------------------------------------------------------------------
 // applyOps -- OP.LIST_PATCH (single-root plain-list ?each, positional patch)
 //
@@ -2477,9 +2614,9 @@ describe('applyOps -- OP.TEXT markerless edge cases', () => {
 
 describe('applyOps -- OP.REPLACE', () => {
     it('replaces outerHTML of the target element', () => {
-        setupView('v', '<div az="0">old</div>');
-        const parent = resolveEl('v:0').parentElement;
-        applyOps([[OP.REPLACE, 'v:0', '<div az="0">new</div>']]);
+        setupView('v', '<div id="c" az-view az="0">old</div>');
+        const parent = resolveEl('v');
+        applyOps([[OP.REPLACE, 'c', '<div id="c" az-view az="0">new</div>']]);
         const newEl = parent.querySelector('[az="0"]');
         expect(newEl).not.toBeNull();
         expect(newEl.textContent).toBe('new');
@@ -4676,17 +4813,12 @@ describe('?local -- reset / isolation on server ops', () => {
         expect(get('v', 'k')).toBe('init');
     });
 
-    it('OP_REPLACE of the slot element resets the ?local to its SSR initial', () => {
-        setupView('v', `<span az="0" az-local='{"c":{"0":"k"}}'><!--az:0-->init<!--/az--></span>`);
+    it('OP_REPLACE of the view resets the ?local to its SSR initial', () => {
+        const slot = `<span az="0" az-local='{"c":{"0":"k"}}'><!--az:0-->init<!--/az--></span>`;
+        setupView('v', slot);
         set('v', 'k', 'edited');
         expect(document.querySelector('[az-local]').textContent).toBe('edited');
-        applyOps([
-            [
-                OP.REPLACE,
-                'v:0',
-                `<span az="0" az-local='{"c":{"0":"k"}}'><!--az:0-->init<!--/az--></span>`,
-            ],
-        ]);
+        applyOps([[OP.REPLACE, 'v', `<div id="v" az-view>${slot}</div>`]]);
         expect(document.querySelector('[az-local]').textContent).toBe('init');
     });
 
@@ -5934,7 +6066,7 @@ describe('crash and mount-failure recovery', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(''),
             }),
         );
@@ -7746,7 +7878,7 @@ describe('navigation scroll', () => {
                 ok: true,
                 status: 200,
                 url,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(body),
             });
         });
@@ -9853,7 +9985,7 @@ describe('fetch in flight', () => {
         return {
             ok: status >= 200 && status < 300,
             status,
-            headers: new Headers(),
+            headers: new Headers({ 'content-type': 'application/json' }),
             text: () => Promise.resolve(body),
         };
     }
@@ -10659,7 +10791,7 @@ describe('fetch in flight', () => {
                     pending[0].resolve({
                         ok: true,
                         status: 200,
-                        headers: new Headers(),
+                        headers: new Headers({ 'content-type': 'application/json' }),
                         text: () => body,
                     });
                     await flush();
@@ -10961,7 +11093,7 @@ describe('fetch in flight', () => {
                     pending[0].resolve({
                         ok: true,
                         status: 200,
-                        headers: new Headers(),
+                        headers: new Headers({ 'content-type': 'application/json' }),
                         text: () => Promise.reject(new TypeError('network error')),
                     });
                     await flush();
@@ -12080,7 +12212,7 @@ describe('executeJS -- fetch', () => {
         return {
             ok: true,
             status: 200,
-            headers: new Headers(),
+            headers: new Headers({ 'content-type': 'application/json' }),
             text: () => Promise.resolve(JSON.stringify({ e: effects })),
         };
     }
@@ -12135,6 +12267,130 @@ describe('executeJS -- fetch', () => {
         executeJS(document.querySelector('form'), null, [22, '/account', {}]);
 
         await vi.waitFor(() => expect(document.title).toBe('Saved'));
+    });
+
+    // The browser follows a redirect by itself, so where it ends is not the app's
+    // choice when the endpoint redirects to a request parameter.
+    describe('a response the app did not ask for', () => {
+        /**
+         * @param {string} target
+         * @param {{url: string, type?: string, status?: number, body?: string}} answer
+         */
+        const run = async (target, { url, type = 'application/json', status = 200, body }) => {
+            document.title = 'Old';
+            document.body.innerHTML =
+                '<form method="post" az-form-reset><input name="msg" /></form>';
+            const form = /** @type {HTMLFormElement} */ (document.querySelector('form'));
+            const input = /** @type {HTMLInputElement} */ (form.elements.namedItem('msg'));
+            input.value = 'typed';
+            const failed = vi.fn();
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            document.addEventListener('arizona:fetch-error', failed);
+            globalThis.fetch = vi.fn(() =>
+                Promise.resolve({
+                    ok: status < 300,
+                    status,
+                    url,
+                    headers: new Headers(type ? { 'content-type': type } : {}),
+                    text: () => Promise.resolve(body ?? JSON.stringify({ e: [[14, 'Ran']] })),
+                }),
+            );
+            try {
+                executeJS(form, null, [22, target, { method: 'post', on_error: [[19, 'e', 1]] }]);
+                await new Promise((r) => setTimeout(r, 0));
+                await new Promise((r) => setTimeout(r, 0));
+                return {
+                    title: document.title,
+                    failed: failed.mock.calls.length,
+                    typed: input.value,
+                    warn,
+                };
+            } finally {
+                document.removeEventListener('arizona:fetch-error', failed);
+            }
+        };
+        const here = (/** @type {string} */ path) => new URL(path, location.href).href;
+
+        it('runs nothing a redirect to another origin answered', async () => {
+            const { title, failed, typed, warn } = await run('/save', {
+                url: 'https://evil.example/x',
+            });
+            expect([title, failed, typed]).toEqual(['Old', 1, 'typed']);
+            expect(warn.mock.calls[0][0]).toContain('another origin (https://evil.example)');
+        });
+
+        it('takes an empty 2xx from another origin as a failure too', async () => {
+            const { failed, typed } = await run('/save', {
+                url: 'https://evil.example/x',
+                body: '',
+            });
+            expect([failed, typed]).toEqual([1, 'typed']);
+        });
+
+        it('runs what a redirect on the same origin answered', async () => {
+            const { title, failed, typed } = await run('/save', { url: here('/other') });
+            expect([title, failed, typed]).toEqual(['Ran', 0, '']);
+        });
+
+        it('runs what a cross-origin endpoint the app aims at answered', async () => {
+            const { title, failed } = await run('https://api.example/save', {
+                url: 'https://api.example/save',
+            });
+            expect([title, failed]).toEqual(['Ran', 0]);
+        });
+
+        it('runs what the https upgrade of the same host answered', async () => {
+            const { title, failed } = await run('http://api.example/save', {
+                url: 'https://api.example/save',
+            });
+            expect([title, failed]).toEqual(['Ran', 0]);
+        });
+
+        it('keeps the fields when a JSON body does not parse', async () => {
+            const { failed, typed } = await run('/save', { url: here('/save'), body: '<p>' });
+            expect([failed, typed]).toEqual([1, 'typed']);
+        });
+
+        it('reports a URL that does not parse through on_error', async () => {
+            document.body.innerHTML = '<form method="post"></form><p id="e"></p>';
+            const failed = vi.fn();
+            document.addEventListener('arizona:fetch-error', failed);
+            globalThis.fetch = vi.fn(() => Promise.reject(new TypeError('Invalid URL')));
+            try {
+                executeJS(document.querySelector('form'), null, [
+                    22,
+                    'http://[',
+                    { method: 'post', on_error: [[14, 'Failed']] },
+                ]);
+                await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+                expect(document.title).toBe('Failed');
+            } finally {
+                document.removeEventListener('arizona:fetch-error', failed);
+            }
+        });
+
+        it('runs nothing a cross-origin endpoint redirected to a third origin', async () => {
+            const { title, failed } = await run('https://api.example/save', {
+                url: 'https://evil.example/x',
+            });
+            expect([title, failed]).toEqual(['Old', 1]);
+        });
+
+        it.each(['text/plain', 'image/png', 'text/html', 'application/json5', ''])(
+            'runs no body of content-type "%s"',
+            async (type) => {
+                const { title, failed, typed } = await run('/save', { url: here('/save'), type });
+                expect([title, failed, typed]).toEqual(['Old', 1, 'typed']);
+            },
+        );
+
+        it.each(['application/json; charset=utf-8', 'Application/JSON'])(
+            'runs a body of content-type "%s"',
+            async (type) => {
+                const { title, failed } = await run('/save', { url: here('/save'), type });
+                expect([title, failed]).toEqual(['Ran', 0]);
+            },
+        );
     });
 
     it("names the failed response's request ID in arizona:fetch-error", async () => {
@@ -12207,7 +12463,7 @@ describe('executeJS -- fetch', () => {
             Promise.resolve({
                 ok: true,
                 status: 204,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(''),
             }),
         );
@@ -12265,7 +12521,7 @@ describe('executeJS -- fetch', () => {
             Promise.resolve({
                 ok: false,
                 status: 422,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[14, 'Invalid']] })),
             }),
         );
@@ -12287,7 +12543,7 @@ describe('executeJS -- fetch', () => {
             Promise.resolve({
                 ok: false,
                 status: 500,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(''),
             }),
         );
@@ -12835,7 +13091,7 @@ describe('executeJS -- fetch', () => {
             Promise.resolve({
                 ok: false,
                 status: 422,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[14, 'Err']] })),
             }),
         );
@@ -12925,7 +13181,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
                         res({
                             ok: true,
                             status: 200,
-                            headers: new Headers(),
+                            headers: new Headers({ 'content-type': 'application/json' }),
                             text: () => Promise.resolve(''),
                         });
                 }),
@@ -12978,7 +13234,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
                         res({
                             ok: true,
                             status: 200,
-                            headers: new Headers(),
+                            headers: new Headers({ 'content-type': 'application/json' }),
                             text: () => Promise.resolve(''),
                         });
                 }),
@@ -13028,7 +13284,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
                         res({
                             ok: true,
                             status: 200,
-                            headers: new Headers(),
+                            headers: new Headers({ 'content-type': 'application/json' }),
                             text: () => Promise.resolve(''),
                         });
                 }),
@@ -13063,7 +13319,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved']] })),
             }),
         );
@@ -13097,7 +13353,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -13126,7 +13382,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -13156,7 +13412,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -13185,7 +13441,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -13215,7 +13471,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', { ok: 1 }]] })),
             }),
         );
@@ -13250,7 +13506,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
         resolveFetch({
             ok: true,
             status: 200,
-            headers: new Headers(),
+            headers: new Headers({ 'content-type': 'application/json' }),
             text: () => Promise.resolve(JSON.stringify({ e: [[0, 'saved', {}]] })),
         });
 
@@ -13277,7 +13533,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () =>
                     Promise.resolve(
                         url === '/first' ? JSON.stringify({ e: [[22, '/second', {}]] }) : '',
@@ -13309,7 +13565,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: true,
                 status: 200,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(JSON.stringify({ e: [[17, 'msg', 'new']] })),
             }),
         );
@@ -13351,7 +13607,7 @@ describe('fetch + az-form-reset via the submit listener', () => {
             Promise.resolve({
                 ok: false,
                 status: 422,
-                headers: new Headers(),
+                headers: new Headers({ 'content-type': 'application/json' }),
                 text: () => Promise.resolve(''),
             }),
         );

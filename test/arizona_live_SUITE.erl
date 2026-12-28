@@ -3,6 +3,7 @@
 -include_lib("stdlib/include/assert.hrl").
 -include("arizona_wire.hrl").
 
+-export([init_per_suite/1, end_per_suite/1]).
 -export([all/0, groups/0]).
 -export([
     dedup_child_view_ops/1,
@@ -81,7 +82,16 @@
     seed_fps_skips_statics/1,
     seed_fps_unknown_fp_still_sends/1,
     seed_fps_caps_growth/1,
+    seed_fps_sends_on_only_what_can_be_a_fingerprint/1,
     live_unknown_view_id_noop/1,
+    view_id_with_nul_takes_the_page_spelling/1,
+    child_with_another_id_replaces_the_old_one/1,
+    page_id_of_no_binary_id_is_itself/1,
+    child_with_another_id_drops_the_old_timers/1,
+    grandchild_with_another_id_on_child_event/1,
+    children_swapping_ids_keep_their_state/1,
+    view_ids_the_page_reads_as_one_raise/1,
+    view_id_respelled_for_the_page_is_another_view/1,
     duplicate_view_id_raises_at_mount/1,
     duplicate_view_id_raises_on_diff/1,
     duplicate_view_id_with_root_raises/1,
@@ -99,6 +109,13 @@
     child_callbacks_reject_restricted_id/1,
     child_command_reobserved_on_root_diff/1,
     live_unknown_view_id_warns/1,
+    live_unknown_view_id_warning_is_escaped_and_short/1,
+    crash_logs_no_values/1,
+    crash_report_holds_no_queued_message/1,
+    crash_under_a_bad_reloader_env_is_still_logged/1,
+    crash_under_a_format_depth_holds_no_queued_message/1,
+    crash_in_dev_mode_logs_values/1,
+    get_status_shows_no_values/1,
     child_stream_survives_next_root_diff/1,
     child_event_leaves_root_snapshot_untouched/1,
     stateful_child_independent_state/1,
@@ -182,6 +199,15 @@
     on_mount_pipeline/1
 ]).
 
+%% Loaded, so that a crash log tells Arizona's modules from the fixtures (see
+%% `arizona_error:loggable/2`) whichever suites ran before.
+init_per_suite(Config) ->
+    _ = application:load(arizona),
+    Config.
+
+end_per_suite(Config) when is_list(Config) ->
+    ok.
+
 all() ->
     [
         {group, gen_server},
@@ -204,6 +230,13 @@ groups() ->
         %% logging a warning would race into this one's mailbox.
         {diagnostics, [], [
             live_unknown_view_id_warns,
+            live_unknown_view_id_warning_is_escaped_and_short,
+            crash_logs_no_values,
+            crash_report_holds_no_queued_message,
+            crash_under_a_bad_reloader_env_is_still_logged,
+            crash_under_a_format_depth_holds_no_queued_message,
+            crash_in_dev_mode_logs_values,
+            get_status_shows_no_values,
             concurrent_timer_arms_amortized
         ]},
         {gen_server, [parallel], [
@@ -233,6 +266,14 @@ groups() ->
             live_counter2_child_event,
             live_inc_then_dec,
             live_unknown_view_id_noop,
+            view_id_with_nul_takes_the_page_spelling,
+            child_with_another_id_replaces_the_old_one,
+            page_id_of_no_binary_id_is_itself,
+            child_with_another_id_drops_the_old_timers,
+            grandchild_with_another_id_on_child_event,
+            children_swapping_ids_keep_their_state,
+            view_ids_the_page_reads_as_one_raise,
+            view_id_respelled_for_the_page_is_another_view,
             duplicate_view_id_raises_at_mount,
             duplicate_view_id_raises_on_diff,
             duplicate_view_id_with_root_raises,
@@ -399,7 +440,8 @@ groups() ->
             seed_fps_unknown_fp_still_sends,
             seed_fps_merges_with_existing,
             seed_fps_idempotent,
-            seed_fps_caps_growth
+            seed_fps_caps_growth,
+            seed_fps_sends_on_only_what_can_be_a_fingerprint
         ]}
     ].
 
@@ -686,6 +728,164 @@ live_unknown_view_id_warns(Config) when is_list(Config) ->
         ok = logger:remove_handler(HandlerId)
     end.
 
+%% The event name is the client's: raw, a newline in it forges a log line, and one
+%% frame writes megabytes.
+live_unknown_view_id_warning_is_escaped_and_short(Config) when is_list(Config) ->
+    Event = <<"a\n=ERROR REPORT==== forged", (binary:copy(~"x", 100_000))/binary>>,
+    Text = logged(fun() ->
+        {ok, Pid} = arizona_live:start_link(arizona_root_counter, #{}, undefined, []),
+        {ok, _, _} = arizona_live:mount(Pid),
+        {ok, [], [], _} = arizona_live:handle_event(Pid, ~"nope", Event, #{})
+    end),
+    ?assertMatch({_, _}, binary:match(Text, ~"a\\n=ERROR REPORT")),
+    ?assertEqual(nomatch, binary:match(Text, ~"\n=ERROR REPORT==== forged")),
+    ?assert(byte_size(Text) < 2_000).
+
+%% Every report of a crash (gen_server's, proc_lib's, the exit reason the socket logs)
+%% names what crashed, and none holds a value, whichever callback it was.
+crash_logs_no_values(Config) when is_list(Config) ->
+    Event = fun(Name) ->
+        fun(Pid) ->
+            arizona_live:handle_event(Pid, ~"counter", Name, #{~"password" => ~"typed-secret"})
+        end
+    end,
+    Crashes = [
+        {unhandled_event, Event(~"no_such_event"), [
+            ~"unhandled_event", ~"no_such_event", ~"password"
+        ]},
+        {event_wrong_shape, Event(~"wrong_shape"), [~"badmatch", ~"token"]},
+        {event_bad_value, Event(~"bad_value"), [~"bad_template_value"]},
+        {unhandled_info, fun(Pid) -> Pid ! {told, ~"typed-secret"} end, [
+            ~"unhandled_info", ~"told"
+        ]},
+        {call_failed, Event(~"call_fails"), [~"noproc", ~"gen_server"]},
+        {info_wrong_shape, fun(Pid) -> Pid ! {wrong_shape, ~"typed-secret"} end, [~"token"]},
+        {unmount,
+            fun(Pid) ->
+                {ok, _, _, _} = (Event(~"arm_unmount"))(Pid),
+                gen_server:stop(Pid)
+            end,
+            [~"unhandled_unmount", ~"token"]},
+        {navigate_mount,
+            fun(Pid) ->
+                arizona_live:navigate(Pid, arizona_live_secrets, #{bad_mount => true})
+            end,
+            [~"badmatch", ~"token"]}
+    ],
+    [
+        begin
+            Text = logged(fun() -> crash_with_secrets(Crash) end),
+            [
+                ?assertEqual({Case, Secret, nomatch}, {Case, Secret, binary:match(Text, Secret)})
+             || Secret <- [
+                    ~"typed-secret", ~"session-secret", ~"queued-secret", ~"dictionary-secret"
+                ]
+            ],
+            [
+                ?assertMatch({Case, Name, {_, _}}, {Case, Name, binary:match(Text, Name)})
+             || Name <- Names
+            ]
+        end
+     || {Case, Crash, Names} <:- Crashes
+    ].
+
+crash_in_dev_mode_logs_values(Config) when is_list(Config) ->
+    ok = application:set_env(arizona, reloader, #{enabled => true, rules => []}),
+    try
+        Text = logged(fun() ->
+            crash_with_secrets(fun(Pid) ->
+                arizona_live:handle_event(Pid, ~"counter", ~"no_such_event", #{
+                    ~"password" => ~"typed-secret"
+                })
+            end)
+        end),
+        ?assertMatch({_, _}, binary:match(Text, ~"typed-secret")),
+        ?assertMatch({_, _}, binary:match(Text, ~"session-secret"))
+    after
+        ok = application:unset_env(arizona, reloader)
+    end.
+
+get_status_shows_no_values(Config) when is_list(Config) ->
+    {ok, Pid} = arizona_live:start_link(arizona_live_secrets, #{}, undefined, []),
+    {ok, _, _} = arizona_live:mount(Pid),
+    Text = iolist_to_binary(io_lib:format("~tp", [sys:get_status(Pid)])),
+    ?assertEqual(nomatch, binary:match(Text, ~"session-secret")),
+    ?assertMatch({_, _}, binary:match(Text, ~"token")).
+
+%% The exit reason is part of the text: it is what the socket logs.
+crash_with_secrets(Crash) ->
+    Trapped = process_flag(trap_exit, true),
+    try
+        {ok, Pid} = arizona_live:start_link(arizona_live_secrets, #{}, undefined, []),
+        {ok, _, _} = arizona_live:mount(Pid),
+        Caller = spawn(fun() -> Crash(Pid) end),
+        receive
+            {'EXIT', Pid, Reason} ->
+                exit(Caller, kill),
+                Reason
+        after 5000 -> ct:fail(no_exit)
+        end
+    after
+        process_flag(trap_exit, Trapped)
+    end.
+
+%% A message still in the mailbox when the process dies is in proc_lib's report.
+crash_report_holds_no_queued_message(Config) when is_list(Config) ->
+    Text = logged(fun() ->
+        crash_with_secrets(fun(Pid) ->
+            ok = sys:suspend(Pid),
+            Pid ! {told, ~"first"},
+            Pid ! {told, ~"queued-secret"},
+            sys:resume(Pid)
+        end)
+    end),
+    ?assertMatch({_, _}, binary:match(Text, ~"unhandled_info")),
+    ?assertEqual(nomatch, binary:match(Text, ~"queued-secret")).
+
+%% Under a format depth proc_lib receives the queued messages to print them.
+crash_under_a_format_depth_holds_no_queued_message(Config) ->
+    ok = application:set_env(kernel, error_logger_format_depth, 50),
+    try
+        crash_report_holds_no_queued_message(Config)
+    after
+        ok = application:unset_env(kernel, error_logger_format_depth)
+    end.
+
+%% Dev mode is asked while the crash is handled, and its setting may not resolve.
+crash_under_a_bad_reloader_env_is_still_logged(Config) when is_list(Config) ->
+    ok = application:set_env(arizona, reloader, {env, "ARIZONA_LIVE_SUITE_UNSET"}),
+    try
+        Tell = fun(Pid) -> Pid ! {told, ~"typed-secret"} end,
+        Text = logged(fun() -> crash_with_secrets(Tell) end),
+        ?assertMatch({_, _}, binary:match(Text, ~"unhandled_info")),
+        ?assertEqual(nomatch, binary:match(Text, ~"typed-secret"))
+    after
+        ok = application:unset_env(arizona, reloader)
+    end.
+
+%% What `Fun` logs, as the default formatter prints it, with the value it returns.
+logged(Fun) ->
+    HandlerId = arizona_live_logged,
+    ok = logger:add_handler(HandlerId, arizona_test_log_handler, #{
+        level => warning, config => #{pid => self()}
+    }),
+    try
+        Value = Fun(),
+        iolist_to_binary([
+            [logger_formatter:format(E, #{single_line => false}) || E <- log_events()],
+            io_lib:format("~tp", [Value])
+        ])
+    after
+        ok = logger:remove_handler(HandlerId)
+    end.
+
+%% The crashed process logs before it exits, so its events are here already.
+log_events() ->
+    receive
+        {arizona_test_log_handler, Event} -> [Event | log_events()]
+    after 0 -> []
+    end.
+
 live_unknown_view_id_noop(Config) when is_list(Config) ->
     %% An event addressed to a view id that is neither the root nor a known child
     %% must be a no-op -- not routed to the root handler. A crafted frame could
@@ -700,6 +900,224 @@ live_unknown_view_id_noop(Config) when is_list(Config) ->
     %% Root state is untouched: the next real inc yields count 1, not 2.
     {ok, Ops, [], _} = arizona_live:handle_event(Pid, <<"counter">>, <<"inc">>, #{}),
     ?assertMatch([[?OP_TEXT, _, <<"1">>]], Ops).
+
+view_id_with_nul_takes_the_page_spelling(Config) when is_list(Config) ->
+    %% The page holds a NUL as U+FFFD, so a browser names the view by that spelling.
+    {ok, Pid} = arizona_live:start_link(arizona_view_ids, #{}, undefined, []),
+    {ok, _, _} = arizona_live:mount(Pid),
+    {ok, Ops, [], _} = arizona_live:handle_event(
+        Pid, ~"nul\x{FFFD}view", ~"inc", #{}
+    ),
+    ?assertMatch([[?OP_TEXT, _, ~"1"]], Ops),
+    #{views := Views} = arizona_live:view_state(Pid),
+    ?assertMatch(#{~"nul\0view" := #{bindings := #{count := 1}}}, Views).
+
+%% Nothing checks an id's type at mount, so a frame naming a U+FFFD target must not take
+%% the page down over one that is no binary.
+page_id_of_no_binary_id_is_itself(Config) when is_list(Config) ->
+    [?assertEqual(Id, arizona_live:page_id(Id)) || Id <- [1, page, undefined]],
+    ?assertEqual(~"a\x{FFFD}b", arizona_live:page_id(~"a\0b")).
+
+%% Two views with different ids are two views: the page holds only the old one, so the
+%% slot is rendered whole wherever the child sits, and later updates find the new one.
+child_with_another_id_replaces_the_old_one(Config) when is_list(Config) ->
+    [
+        begin
+            Old = atom_to_binary(Place),
+            New = <<"other-", Old/binary>>,
+            Pid = start_child_ids(),
+            {ok, _, [], _} = arizona_live:handle_event(Pid, Old, ~"inc", #{}),
+            Ops1 = put_kid(Pid, Place, {New, ~"1"}),
+            ?assertEqual({Place, []}, {Place, view_ops(New, Ops1)}),
+            ?assertMatch({Place, [_]}, {Place, text_ops_holding(New, Ops1)}),
+            ?assertEqual(
+                {Place, [{mounted, New}, {unmounted, Old}]}, {Place, lists:sort(lifecycle())}
+            ),
+            #{views := Views} = arizona_live:view_state(Pid),
+            ?assertNot(is_map_key(Old, Views)),
+            ?assertMatch(#{New := #{bindings := #{count := 0}}}, Views),
+            %% The same id from here on: its own slots are patched, nothing is mounted.
+            Ops2 = put_kid(Pid, Place, {New, ~"two"}),
+            case Place of
+                %% A list holding child views is always rendered whole.
+                list -> ?assertMatch([_], text_ops_holding(~"two", Ops2));
+                _ -> ?assertMatch({Place, [[[?OP_TEXT, _, ~"two"]]]}, {Place, view_ops(New, Ops2)})
+            end,
+            ?assertEqual({Place, []}, {Place, lifecycle()}),
+            ?assertMatch(
+                {ok, [[?OP_TEXT, _, ~"1"]], [], _},
+                arizona_live:handle_event(Pid, New, ~"inc", #{})
+            ),
+            ok = arizona_live:stop(Pid),
+            _Unmounts = lifecycle(),
+            ok
+        end
+     || Place <- [direct, branch, nested, stateless, grandchild, list, stream, inner_stream]
+    ],
+    %% An az-nodiff root is rendered once per view: another id is another element.
+    Pid = start_child_ids(),
+    ?assertEqual([], put_kid(Pid, nodiff, {~"nodiff", ~"2"})),
+    Ops = put_kid(Pid, nodiff, {~"other-nodiff", ~"2"}),
+    ?assertMatch([[?OP_TEXT, _, _]], Ops),
+    ?assertMatch([_], text_ops_holding(~"other-nodiff", Ops)),
+    ?assertEqual([{mounted, ~"other-nodiff"}, {unmounted, ~"nodiff"}], lists:sort(lifecycle())),
+    ok = arizona_live:stop(Pid).
+
+child_with_another_id_drops_the_old_timers(Config) when is_list(Config) ->
+    Pid = start_child_ids(),
+    {ok, _, [], _} = arizona_live:handle_event(Pid, ~"direct", ~"arm", #{}),
+    ?assertMatch(#{~"direct" := _}, timers(Pid)),
+    _ = put_kid(Pid, direct, {~"other", ~"1"}),
+    ?assertNot(is_map_key(~"direct", timers(Pid))),
+    ok = arizona_live:stop(Pid).
+
+%% The child's own event diffs its subtree alone.
+grandchild_with_another_id_on_child_event(Config) when is_list(Config) ->
+    Pid = start_child_ids(),
+    Put = fun(Kid) ->
+        {ok, Ops, [], _} = arizona_live:handle_event(Pid, ~"holder", ~"inner", #{kid => Kid}),
+        Ops
+    end,
+    Ops = Put({~"other", ~"1"}),
+    ?assertEqual([], view_ops(~"other", Ops)),
+    ?assertMatch([_], text_ops_holding(~"other", Ops)),
+    ?assertEqual([{mounted, ~"other"}, {unmounted, ~"grandchild"}], lists:sort(lifecycle())),
+    ?assertMatch([[[?OP_TEXT, _, ~"two"]]], view_ops(~"other", Put({~"other", ~"two"}))),
+    ?assertEqual([], lifecycle()),
+    ok = arizona_live:stop(Pid).
+
+%% Views that trade places are the same views: each keeps its state, in the other slot.
+children_swapping_ids_keep_their_state(Config) when is_list(Config) ->
+    {ok, Pid} = arizona_live:start_link(arizona_view_ids, #{}, undefined, []),
+    {ok, _, _} = arizona_live:mount(Pid),
+    Rename = fun(Ids) -> arizona_live:handle_event(Pid, ~"page", ~"rename", Ids) end,
+    {ok, _, [], _} = Rename(#{~"first" => ~"x", ~"second" => ~"y"}),
+    {ok, _, [], _} = arizona_live:handle_event(Pid, ~"x", ~"inc", #{}),
+    {ok, Ops, [], _} = Rename(#{~"first" => ~"y", ~"second" => ~"x"}),
+    ?assertMatch([[?OP_TEXT, _, _], [?OP_TEXT, _, _] | _], Ops),
+    #{views := Views} = arizona_live:view_state(Pid),
+    ?assertMatch(
+        #{~"x" := #{bindings := #{count := 1}}, ~"y" := #{bindings := #{count := 0}}}, Views
+    ),
+    ok = arizona_live:stop(Pid).
+
+%% The page holds a NUL as U+FFFD, so ids that differ only there are one DOM id.
+view_ids_the_page_reads_as_one_raise(Config) when is_list(Config) ->
+    Nul = ~"nul\0view",
+    Page = ~"nul\x{FFFD}view",
+    Start = fun(Extra) ->
+        {ok, Pid} = arizona_live:start_link(
+            arizona_view_ids, #{params => [{~"extra", Extra}]}, undefined, []
+        ),
+        unlink(Pid),
+        Pid
+    end,
+    Dup = fun(Id) -> {duplicate_view_id, Id, arizona_view_ids_kid, arizona_view_ids_kid} end,
+    Rename = fun(Pid, Ids) -> arizona_live:handle_event(Pid, ~"page", ~"rename", Ids) end,
+    Mounted = fun() ->
+        Pid = Start(~"extra"),
+        {ok, _, _} = arizona_live:mount(Pid),
+        Pid
+    end,
+    %% Both mounted by one pass, the fixture's `nul\0view` first.
+    ?assertEqual(Dup(Page), dup_reason(fun() -> arizona_live:mount(Start(Page)) end)),
+    %% One mounted beside a view the pass keeps, which claims before it...
+    Pid1 = Mounted(),
+    ?assertEqual(Dup(Nul), dup_reason(fun() -> Rename(Pid1, #{~"extra" => Page}) end)),
+    %% ...or after it.
+    Pid2 = Mounted(),
+    ?assertEqual(Dup(Nul), dup_reason(fun() -> Rename(Pid2, #{~"first" => Page}) end)),
+    %% The spelling the page holds is the mounted one.
+    Pid3 = Mounted(),
+    {ok, _, [], _} = Rename(Pid3, #{~"first" => ~"b\x{FFFD}"}),
+    ?assertEqual(
+        Dup(~"b\x{FFFD}"), dup_reason(fun() -> Rename(Pid3, #{~"extra" => ~"b\0"}) end)
+    ),
+    %% So do the views outside a child's own render...
+    Pid4 = start_child_ids(),
+    unlink(Pid4),
+    _ = put_kid(Pid4, direct, {~"a\0", ~"1"}),
+    ?assertEqual(
+        {duplicate_view_id, ~"a\0", arizona_child_ids_kid, arizona_child_ids_kid},
+        dup_reason(fun() ->
+            arizona_live:handle_event(
+                Pid4, ~"holder", ~"inner", #{kid => {~"a\x{FFFD}", ~"1"}}
+            )
+        end)
+    ),
+    %% ...and the root.
+    {ok, Pid5} = arizona_live:start_link(
+        arizona_child_ids, #{id => ~"root\0", notify => self()}, undefined, []
+    ),
+    unlink(Pid5),
+    {ok, _, _} = arizona_live:mount(Pid5),
+    ?assertEqual(
+        {duplicate_view_id, ~"root\0", arizona_child_ids, arizona_child_ids_kid},
+        dup_reason(fun() ->
+            arizona_live:handle_event(Pid5, ~"root\0", ~"put", #{
+                place => direct, kid => {~"root\x{FFFD}", ~"1"}
+            })
+        end)
+    ),
+    %% Ids that hold one and read apart are two ids.
+    Pid6 = Mounted(),
+    {ok, _, [], _} = Rename(Pid6, #{~"first" => ~"nul\x{FFFD}", ~"second" => ~"nul\0\0view"}),
+    ok = arizona_live:stop(Pid6).
+
+%% The old view leaves as the one that reads like it arrives, so the page never holds
+%% both.
+view_id_respelled_for_the_page_is_another_view(Config) when is_list(Config) ->
+    Pid = start_child_ids(),
+    _ = put_kid(Pid, direct, {~"a\0", ~"1"}),
+    _ = put_kid(Pid, direct, {~"a\x{FFFD}", ~"1"}),
+    _ = put_kid(Pid, direct, {~"a\0", ~"1"}),
+    ?assertEqual(
+        [
+            {mounted, ~"a\0"},
+            {unmounted, ~"direct"},
+            {mounted, ~"a\x{FFFD}"},
+            {unmounted, ~"a\0"},
+            {mounted, ~"a\0"},
+            {unmounted, ~"a\x{FFFD}"}
+        ],
+        lifecycle()
+    ),
+    ok = arizona_live:stop(Pid).
+
+start_child_ids() ->
+    {ok, Pid} = arizona_live:start_link(arizona_child_ids, #{notify => self()}, undefined, []),
+    {ok, _, _} = arizona_live:mount(Pid),
+    _ = lifecycle(),
+    Pid.
+
+put_kid(Pid, Place, Kid) ->
+    {ok, Ops, [], _} = arizona_live:handle_event(
+        Pid, ~"page", ~"put", #{place => Place, kid => Kid}
+    ),
+    Ops.
+
+lifecycle() ->
+    receive
+        {Event, Id} when Event =:= mounted; Event =:= unmounted -> [{Event, Id} | lifecycle()]
+    after 0 -> []
+    end.
+
+timers(Pid) ->
+    {dictionary, Dict} = process_info(Pid, dictionary),
+    proplists:get_value('$arizona_timers', Dict, #{}).
+
+%% The ops addressed to the view `Id`, one list per `[Id, Ops]` wrapper at any depth.
+view_ops(Id, [Id, Ops]) when is_list(Ops) -> [Ops];
+view_ops(Id, [H | T]) -> view_ops(Id, H) ++ view_ops(Id, T);
+view_ops(_Id, _Term) -> [].
+
+%% The `?OP_TEXT`s at any depth whose payload holds `Text`.
+text_ops_holding(Text, [?OP_TEXT, Az, Payload] = Op) when is_binary(Az) ->
+    [Op || binary:match(term_to_binary(Payload), Text) =/= nomatch];
+text_ops_holding(Text, [H | T]) ->
+    text_ops_holding(Text, H) ++ text_ops_holding(Text, T);
+text_ops_holding(_Text, _Term) ->
+    [].
 
 %% A first connect ships no document, so its mount renders the snapshot only and
 %% does not check a value's renderability: SSR rendered the same template moments
@@ -1127,10 +1545,14 @@ live_connected_event(Config) when is_list(Config) ->
     {ok, Pid} = arizona_live:start_link(
         arizona_page, #{}, self(), []
     ),
+    Before = erlang:monotonic_time(millisecond),
     {ok, _, _} = arizona_live:mount(Pid),
     %% mount sends self() ! arizona_connected, handle_info pushes to transport
     receive
-        {arizona_push, _, Ops, Effects, _} ->
+        {arizona_push, _, Ops, Effects, _, SentAt} ->
+            %% The socket subtracts it from its own reading of the same clock.
+            ?assert(SentAt >= Before),
+            ?assert(SentAt =< erlang:monotonic_time(millisecond)),
             ?assertMatch([[?OP_TEXT, _, <<"Connected">>]], Ops),
             ?assertEqual([{arizona_effect, [14, <<"Welcome">>]}], Effects)
     after 1000 ->
@@ -1577,7 +1999,7 @@ effect_grandchild_update_reaches_child_push(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     Pid ! {arizona_view, <<"uep">>, bump},
     receive
-        {arizona_push, _, _Ops, Effects, _} ->
+        {arizona_push, _, _Ops, Effects, _, _} ->
             ?assertEqual([{arizona_effect, [0, <<"child_updated">>]}], Effects)
     after 1000 ->
         error(timeout)
@@ -1702,7 +2124,7 @@ live_navigate_then_event(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     %% Drain the arizona_connected push from page mount
     receive
-        {arizona_push, _, _, _, _} -> ok
+        {arizona_push, _, _, _, _, _} -> ok
     after 1000 -> ct:fail(timeout)
     end,
     %% Navigate to about
@@ -1711,7 +2133,7 @@ live_navigate_then_event(Config) when is_list(Config) ->
     ),
     %% About's mount sends arizona_connected via handle_info
     receive
-        {arizona_push, _, Ops, Effects, _} ->
+        {arizona_push, _, Ops, Effects, _, _} ->
             %% About's connected doesn't change bindings, so no ops
             ?assertEqual([], Ops),
             %% But produces set_title effect
@@ -1817,7 +2239,7 @@ live_handle_info(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     Pid ! {set_message, <<"hello">>},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[?OP_TEXT, _, <<"hello">>]], Ops)
     after 1000 ->
         error(timeout)
@@ -1830,7 +2252,7 @@ live_handle_info_with_effects(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     Pid ! {set_message_with_effect, <<"hi">>},
     receive
-        {arizona_push, _, Ops, Effects, _} ->
+        {arizona_push, _, Ops, Effects, _, _} ->
             ?assertMatch([[?OP_TEXT, _, <<"hi">>]], Ops),
             ?assertEqual(
                 [
@@ -1850,7 +2272,7 @@ live_handle_info_no_callback(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     Pid ! some_message,
     receive
-        {arizona_push, _, _, _, _} -> error(unexpected_push)
+        {arizona_push, _, _, _, _, _} -> error(unexpected_push)
     after 100 ->
         ok
     end.
@@ -1862,7 +2284,7 @@ live_handle_info_before_mount(Config) when is_list(Config) ->
     ),
     Pid ! {set_message, <<"hello">>},
     receive
-        {arizona_push, _, _, _, _} -> error(unexpected_push)
+        {arizona_push, _, _, _, _, _} -> error(unexpected_push)
     after 100 ->
         ok
     end.
@@ -1876,7 +2298,7 @@ live_handle_info_no_change(Config) when is_list(Config) ->
     %% Re-set message to the same default value
     Pid ! {set_message, <<"none">>},
     receive
-        {arizona_push, _, _, _, _} -> error(unexpected_push)
+        {arizona_push, _, _, _, _, _} -> error(unexpected_push)
     after 100 ->
         ok
     end.
@@ -1894,7 +2316,7 @@ live_handle_info_after_navigate(Config) when is_list(Config) ->
     %% Send message after navigate -- should still push
     Pid ! {set_message, <<"after_nav">>},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[?OP_TEXT, _, <<"after_nav">>]], Ops)
     after 1000 ->
         error(timeout)
@@ -1909,7 +2331,7 @@ live_handle_info_undefined_transport(Config) when is_list(Config) ->
     Pid ! {set_message, <<"hello">>},
     %% No crash, no push
     receive
-        {arizona_push, _, _, _, _} -> error(unexpected_push)
+        {arizona_push, _, _, _, _, _} -> error(unexpected_push)
     after 100 ->
         ok
     end.
@@ -1923,7 +2345,7 @@ live_send_to_root(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     Pid ! {arizona_view, <<"timer">>, {set_message, <<"via send">>}},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[?OP_TEXT, _, <<"via send">>]], Ops)
     after 1000 ->
         error(timeout)
@@ -1936,7 +2358,7 @@ live_send_to_child(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     %% Drain arizona_connected push from page mount
     receive
-        {arizona_push, _, _, _, _} -> ok
+        {arizona_push, _, _, _, _, _} -> ok
     after 1000 -> error(timeout)
     end,
     %% Send to child counter view. The push names the ROOT view (the transport's
@@ -1944,7 +2366,7 @@ live_send_to_child(Config) when is_list(Config) ->
     %% the transport scopes them to the emitting view rather than the root.
     Pid ! {arizona_view, <<"counter">>, {set_count, 99}},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[<<"counter">>, [[?OP_TEXT, _, <<"99">>]]]], Ops)
     after 1000 ->
         error(timeout)
@@ -1985,7 +2407,7 @@ live_send_after_to_root(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     Pid ! {arizona_view, <<"timer">>, {set_message, <<"delayed">>}},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[?OP_TEXT, _, <<"delayed">>]], Ops)
     after 1000 ->
         error(timeout)
@@ -2004,7 +2426,7 @@ unmount_on_navigate(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     %% Drain arizona_connected push
     receive
-        {arizona_push, _, _, _, _} -> ok
+        {arizona_push, _, _, _, _, _} -> ok
     after 1000 -> error(timeout)
     end,
     %% Navigate to page -- should not crash
@@ -2019,19 +2441,19 @@ unmount_timer_cancelled_on_navigate(Config) when is_list(Config) ->
     {ok, _, _} = arizona_live:mount(Pid),
     %% Drain arizona_connected push (which also starts the tick timer)
     receive
-        {arizona_push, _, _, _, _} -> ok
+        {arizona_push, _, _, _, _, _} -> ok
     after 1000 -> error(timeout)
     end,
     %% Navigate to page -- cancels pending timers
     {ok, _, _, _} = arizona_live:navigate(Pid, arizona_page, #{}),
     %% Drain page's arizona_connected push
     receive
-        {arizona_push, _, _, _, _} -> ok
+        {arizona_push, _, _, _, _, _} -> ok
     after 1000 -> error(timeout)
     end,
     %% Wait -- no tick should arrive (timer was cancelled)
     receive
-        {arizona_push, _, _, _, _} -> error(unexpected_tick_push)
+        {arizona_push, _, _, _, _, _} -> error(unexpected_tick_push)
     after 1500 ->
         ok
     end.
@@ -2320,7 +2742,7 @@ fired_timer_ref_pruned(Config) when is_list(Config) ->
         %% Each fire increments `closes`, so the push confirms the delivery
         %% (and thus the prune) happened.
         receive
-            {arizona_push, _, _, _, _} -> ok
+            {arizona_push, _, _, _, _, _} -> ok
         after 1000 -> error(timeout_waiting_for_close_push)
         end
     end,
@@ -2428,7 +2850,7 @@ child_in_stream_survives_dep_skip(Config) when is_list(Config) ->
     %% Now send to the child inside the stream -- should NOT crash with unknown_view.
     Pid ! {arizona_view, <<"counter-1">>, {set_count, 42}},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[<<"counter-1">>, [[?OP_TEXT, _, <<"42">>]]]], Ops)
     after 1000 ->
         error(timeout)
@@ -2509,14 +2931,14 @@ multiple_children_in_stream_survive_dep_skip(Config) when is_list(Config) ->
     %% Both children should still be routable
     Pid ! {arizona_view, <<"counter-1">>, {set_count, 10}},
     receive
-        {arizona_push, _, Ops1, [], _} ->
+        {arizona_push, _, Ops1, [], _, _} ->
             ?assertMatch([[<<"counter-1">>, [[?OP_TEXT, _, <<"10">>]]]], Ops1)
     after 1000 ->
         error(timeout)
     end,
     Pid ! {arizona_view, <<"counter-2">>, {set_count, 20}},
     receive
-        {arizona_push, _, Ops2, [], _} ->
+        {arizona_push, _, Ops2, [], _, _} ->
             ?assertMatch([[<<"counter-2">>, [[?OP_TEXT, _, <<"20">>]]]], Ops2)
     after 1000 ->
         error(timeout)
@@ -2531,7 +2953,7 @@ child_in_stream_survives_item_update(Config) when is_list(Config) ->
     %% Set counter-1 to 5
     Pid ! {arizona_view, <<"counter-1">>, {set_count, 5}},
     receive
-        {arizona_push, _, _, _, _} -> ok
+        {arizona_push, _, _, _, _, _} -> ok
     after 1000 -> error(timeout)
     end,
     %% Update item 1's label -- child should survive with count=5
@@ -2541,7 +2963,7 @@ child_in_stream_survives_item_update(Config) when is_list(Config) ->
     %% Verify counter-1 still has count=5 (handle_update merges, keeps count)
     Pid ! {arizona_view, <<"counter-1">>, {set_count, 7}},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[<<"counter-1">>, [[?OP_TEXT, _, <<"7">>]]]], Ops)
     after 1000 ->
         error(timeout)
@@ -2561,7 +2983,7 @@ two_children_per_item_survive_dep_skip(Config) when is_list(Config) ->
     %% counter-1 should be routable
     Pid ! {arizona_view, <<"counter-1">>, {set_count, 10}},
     receive
-        {arizona_push, _, Ops1, [], _} ->
+        {arizona_push, _, Ops1, [], _, _} ->
             ?assertMatch([[<<"counter-1">>, [[?OP_TEXT, _, <<"10">>]]]], Ops1)
     after 1000 ->
         error(timeout)
@@ -2569,7 +2991,7 @@ two_children_per_item_survive_dep_skip(Config) when is_list(Config) ->
     %% extra-1 should also be routable
     Pid ! {arizona_view, <<"extra-1">>, {set_count, 20}},
     receive
-        {arizona_push, _, Ops2, [], _} ->
+        {arizona_push, _, Ops2, [], _, _} ->
             ?assertMatch([[<<"extra-1">>, [[?OP_TEXT, _, <<"20">>]]]], Ops2)
     after 1000 ->
         error(timeout)
@@ -3019,7 +3441,7 @@ on_mount_transforms_bindings(Config) when is_list(Config) ->
     %% For a stronger test, send set_message and verify the process is alive.
     Pid ! {arizona_view, <<"timer">>, {set_message, <<"hello">>}},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[?OP_TEXT, _, <<"hello">>]], Ops)
     after 1000 ->
         error(timeout)
@@ -3039,7 +3461,7 @@ on_mount_works_on_navigate(Config) when is_list(Config) ->
     %% Verify process is alive and functional
     Pid ! {arizona_view, <<"timer">>, {set_message, <<"after_nav">>}},
     receive
-        {arizona_push, _, Ops, [], _} ->
+        {arizona_push, _, Ops, [], _, _} ->
             ?assertMatch([[?OP_TEXT, _, <<"after_nav">>]], Ops)
     after 1000 ->
         error(timeout)
@@ -3064,7 +3486,7 @@ on_mount_pipeline(Config) when is_list(Config) ->
     %% Both hooks ran -- step should be 2
     Pid ! {arizona_view, <<"timer">>, {set_message, <<"ok">>}},
     receive
-        {arizona_push, _, _, _, _} -> ok
+        {arizona_push, _, _, _, _, _} -> ok
     after 1000 ->
         error(timeout)
     end.
@@ -3547,19 +3969,37 @@ seed_fps_idempotent(Config) when is_list(Config) ->
 
 seed_fps_caps_growth(Config) when is_list(Config) ->
     %% A crafted client can spam `cached_fps` frames with distinct arbitrary keys.
-    %% The merge must bound the set size (per-connection memory) and drop
-    %% non-binary entries (a fingerprint is always a binary).
+    %% The merge must bound the set size (per-connection memory).
     %% Cap: 20000 distinct binaries collapse to the 10000-entry ceiling.
     Big = [integer_to_binary(N) || N <- lists:seq(1, 20000)],
     Capped = arizona_live:merge_seed_fps(#{}, Big),
     ?assertEqual(10000, map_size(Capped)),
-    %% Non-binary entries (arbitrary JSON from a crafted frame) are dropped; only
-    %% the binary fingerprints survive. Before the fix `maps:from_keys/2` accepted
-    %% every term verbatim.
-    Mixed = arizona_live:merge_seed_fps(#{}, [~"a", 1, [x], #{y => z}, ~"b", true]),
-    ?assertEqual(#{~"a" => true, ~"b" => true}, Mixed),
     %% Already-known binaries below the cap merge idempotently.
     ?assertEqual(#{~"a" => true}, arizona_live:merge_seed_fps(#{~"a" => true}, [~"a"])).
+
+seed_fps_sends_on_only_what_can_be_a_fingerprint(Config) when is_list(Config) ->
+    %% The entries come decoded off a client's frame, so they may be any JSON and
+    %% any size. What cannot be a fingerprint never reaches the live process, and
+    %% what does holds no part of the frame.
+    {ok, Pid} = arizona_live:start_link(arizona_todo, #{}, undefined, []),
+    ok = sys:suspend(Pid),
+    Longest = binary:copy(~"b", 32),
+    Fps = decoded([~"a", 1, [~"x"], #{~"y" => 2}, Longest, true, binary:copy(~"c", 33)]),
+    ok = arizona_live:seed_fps(Pid, [binary:copy(~"d", 65536) | Fps]),
+    ok = arizona_live:seed_fps(Pid, decoded([integer_to_binary(N) || N <- lists:seq(1, 20000)])),
+    {messages, [{'$gen_cast', {seed_fps, Kept}}, {'$gen_cast', {seed_fps, Capped}}]} =
+        process_info(Pid, messages),
+    ?assertEqual([~"a", Longest], Kept),
+    ?assertEqual(10000, length(Capped)),
+    ok = sys:resume(Pid),
+    #{} = arizona_live:view_state(Pid),
+    ?assert(erlang:garbage_collect(Pid)),
+    {binary, Held} = process_info(Pid, binary),
+    ?assertEqual([], [Size || {_, Size, _} <:- Held, Size >= 65536]).
+
+%% As a client's frame hands them over, the frame padded past any copy threshold.
+decoded(Terms) ->
+    json:decode(iolist_to_binary([json:encode(Terms), binary:copy(~" ", 65536)])).
 
 %% =============================================================================
 %% disconnect/2 tests
@@ -3571,7 +4011,7 @@ disconnect_pushes_effects_then_stops(Config) when is_list(Config) ->
     ?assertEqual(ok, arizona_live:disconnect(Pid, Effects)),
     ?assertMatch(
         [
-            {arizona_push, ~"disconnectable", [], Effects, _},
+            {arizona_push, ~"disconnectable", [], Effects, _, _},
             {unmounted, ~"disconnectable"},
             {'EXIT', Pid, {shutdown, disconnect}}
         ],
@@ -3602,7 +4042,7 @@ disconnect_runs_nothing_queued_behind_it(Config) when is_list(Config) ->
      || Call <- Behind
     ],
     ?assertMatch(
-        [{arizona_push, _, _, _, _}, {unmounted, _}, {'EXIT', Pid, _}], until_exit(Pid)
+        [{arizona_push, _, _, _, _, _}, {unmounted, _}, {'EXIT', Pid, _}], until_exit(Pid)
     ).
 
 disconnect_before_mount_ships_the_effects(Config) when is_list(Config) ->
@@ -3617,7 +4057,7 @@ disconnect_before_mount_ships_the_effects(Config) when is_list(Config) ->
     ?assertExit(_, arizona_live:mount(Pid)),
     Effects = bye_effects(),
     ?assertMatch(
-        [{arizona_push, _, [], Effects, _}, {'EXIT', Pid, {shutdown, disconnect}}],
+        [{arizona_push, _, [], Effects, _, _}, {'EXIT', Pid, {shutdown, disconnect}}],
         until_exit(Pid)
     ).
 
@@ -3646,7 +4086,7 @@ disconnect_with_raising_unmount_keeps_the_effects(Config) when is_list(Config) -
     ok = arizona_live:disconnect(Pid, bye_effects()),
     Messages = until_exit(Pid),
     Effects = bye_effects(),
-    ?assertMatch([{arizona_push, _, [], Effects, _} | _], Messages),
+    ?assertMatch([{arizona_push, _, [], Effects, _, _} | _], Messages),
     ?assertMatch({'EXIT', Pid, {unmount_boom, _}}, lists:last(Messages)).
 
 disconnect_refuses_a_flash(Config) when is_list(Config) ->
@@ -3727,7 +4167,7 @@ until_exit(Pid) ->
     receive
         {'EXIT', Pid, _} = Exit -> [Exit];
         {unmounted, _} = Msg -> [Msg | until_exit(Pid)];
-        {arizona_push, _, _, _, _} = Msg -> [Msg | until_exit(Pid)]
+        {arizona_push, _, _, _, _, _} = Msg -> [Msg | until_exit(Pid)]
     after 2000 -> error({still_alive, Pid})
     end.
 

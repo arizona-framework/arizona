@@ -52,6 +52,7 @@ sends `DELETE`) does not leak; every served request resets it.
 -export([handle_cast/2]).
 -export([handle_info/2]).
 -export([terminate/2]).
+-export([format_status/1]).
 
 %% --------------------------------------------------------------------
 %% Types definitions
@@ -76,14 +77,14 @@ sends `DELETE`) does not leak; every served request resets it.
     buffer_max :: pos_integer(),
     %% In-flight streaming `tools/call` workers, by their request id, so a
     %% `notifications/cancelled` (or a client disconnect) can kill one.
-    streams :: #{arizona_jsonrpc:id() => {pid(), reference(), pid()}},
+    streams :: #{arizona_jsonrpc:id() => stream()},
     %% Buffered (non-streaming) dispatch runs in a worker so the session process
     %% never blocks on app code. One worker at a time keeps the state threading
     %% serialized; the rest wait their turn in `dispatch_q`.
     dispatch_active :: active_dispatch() | undefined,
     dispatch_q :: queue:queue(pending_dispatch()),
-    %% Cap on queued (not-yet-running) buffered requests; a dispatch arriving
-    %% with the queue already full is rejected rather than enqueued.
+    %% Cap on queued (not-yet-running) buffered requests, and, counted apart, on
+    %% `streams`; a request arriving at the cap is rejected.
     max_pending :: pos_integer(),
     %% Periodic SSE keep-alive comment over an attached channel, so idle proxies
     %% don't close the stream. `infinity` disables it.
@@ -97,8 +98,14 @@ sends `DELETE`) does not leak; every served request resets it.
     buffer_max := pos_integer(),
     max_pending := pos_integer(),
     keepalive_ms := pos_integer() | infinity,
-    %% The request path the session was opened on, for the per-route session cap.
-    route_key := binary()
+    %% The route the session belongs to: it is found through no other one, and
+    %% counts toward that route's session cap.
+    route_key := arizona_mcp_handler:route_key()
+}.
+%% A running streaming call: its worker and the POST loop it feeds, each with its
+%% monitor.
+-type stream() :: {
+    Worker :: pid(), WorkerMon :: reference(), Conn :: pid(), ConnMon :: reference()
 }.
 %% A queued buffered request awaiting its turn: the caller to reply to, its
 %% request id, and the method/params to run.
@@ -129,7 +136,8 @@ Run one non-initialize MCP method against the session, returning the
 JSON-RPC outcome (`{reply, Object}` | `{error, Object}`). The method runs
 in a worker (replied to asynchronously), so a slow tool never blocks the
 session process; requests are still served one at a time, so they never
-race on the session's state. Resets the idle timer.
+race on the session's state. Resets the idle timer. A request whose `Id` is
+that of one still in flight is refused with a -32600.
 """.
 -spec dispatch(Pid, Method, Params, Id) -> {reply, map()} | {error, map()} when
     Pid :: pid(),
@@ -172,8 +180,11 @@ result and any `notifications/progress` to `ConnPid` (the POST's loop process).
 The worker reads a snapshot of the session state and does **not** thread state
 back -- only the serialized buffered queue mutates session state, so nothing
 races on it. It frees the session to handle a `cancel/2` for the same `Id`.
+
+Starts nothing and returns the JSON-RPC error to answer with when `Id` is that of
+a request still in flight (-32600) or `max_pending` streams already run (-32603).
 """.
--spec start_streaming_tool(Pid, Name, Args, Id, Token, ConnPid) -> ok when
+-spec start_streaming_tool(Pid, Name, Args, Id, Token, ConnPid) -> ok | {error, map()} when
     Pid :: pid(),
     Name :: binary(),
     Args :: map(),
@@ -181,7 +192,14 @@ races on it. It frees the session to handle a `cancel/2` for the same `Id`.
     Token :: binary() | integer(),
     ConnPid :: pid().
 start_streaming_tool(Pid, Name, Args, Id, Token, ConnPid) ->
-    gen_server:cast(Pid, {start_streaming_tool, Name, Args, Id, Token, ConnPid}).
+    %% No timeout: the session process never blocks on a tool, and a caller that
+    %% gave up could not tell whether its worker started. A session that ends
+    %% mid-wait frees the caller as in `dispatch/5`.
+    try
+        gen_server:call(Pid, {start_streaming_tool, Name, Args, Id, Token, ConnPid}, infinity)
+    catch
+        exit:_ -> {error, arizona_jsonrpc:error(Id, -32603, ~"Session ended")}
+    end.
 
 -doc """
 Cancel an in-flight request by its `Id` (a `notifications/cancelled`, or a
@@ -251,11 +269,69 @@ stop(Pid) ->
 %% gen_server Callbacks
 %% --------------------------------------------------------------------
 
+%% OTP reports a crash of any of these, and `stop/1` hands it to its caller.
 -spec init({SessionId, Session, SessionOpts}) -> {ok, state()} when
     SessionId :: binary(),
     Session :: arizona_mcp_handler:session(),
     SessionOpts :: session_opts().
-init({SessionId, Session, SessionOpts}) ->
+init(Args) ->
+    try
+        loggable(fun() -> do_init(Args) end)
+    catch
+        Class:Reason:Stacktrace ->
+            ok = arizona_error:hide_values(),
+            erlang:raise(Class, Reason, Stacktrace)
+    end.
+
+-spec handle_call(Request, gen_server:from(), state()) -> Return when
+    Request ::
+        {dispatch, binary(), map(), arizona_jsonrpc:id()}
+        | {start_streaming_tool, binary(), map(), arizona_jsonrpc:id(), Token, pid()}
+        | {attach_channel, pid(), binary() | undefined},
+    Token :: binary() | integer(),
+    Return :: {noreply, state()} | {reply, Reply, state()},
+    Reply :: {reply, map()} | {error, map()} | ok | {error, already_attached}.
+handle_call(Request, From, State) ->
+    loggable(fun() -> do_handle_call(Request, From, State) end).
+
+-spec handle_cast(term(), state()) -> {noreply, state()}.
+handle_cast(Msg, State) ->
+    loggable(fun() -> do_handle_cast(Msg, State) end).
+
+-spec handle_info(term(), state()) -> {noreply, state()} | {stop, normal, state()}.
+handle_info(Info, State) ->
+    loggable(fun() -> do_handle_info(Info, State) end).
+
+-spec terminate(term(), state()) -> ok.
+terminate(Reason, State) ->
+    try
+        loggable(fun() -> do_terminate(Reason, State) end)
+    after
+        ok = arizona_error:hide_values()
+    end.
+
+%% The state holds the session id, which is a credential, and what the tools keep; the
+%% last message a client's arguments.
+-spec format_status(gen_server:format_status()) -> gen_server:format_status().
+format_status(Status) ->
+    case arizona_error:shows_values() of
+        true -> Status;
+        false -> maps:map(fun loggable_status/2, Status)
+    end.
+
+%% --------------------------------------------------------------------
+%% Internal functions
+%% --------------------------------------------------------------------
+
+loggable(Fun) ->
+    try
+        Fun()
+    catch
+        error:Reason:Stacktrace -> arizona_error:reraise_loggable(error, Reason, Stacktrace);
+        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace)
+    end.
+
+do_init({SessionId, Session, SessionOpts}) ->
     #{
         ttl_ms := TtlMs,
         buffer_max := BufferMax,
@@ -268,9 +344,11 @@ init({SessionId, Session, SessionOpts}) ->
     %% registry row) instead of killing the session outright and orphaning its
     %% workers for the life of the node.
     false = process_flag(trap_exit, true),
-    proc_lib:set_label({arizona_mcp_session, SessionId}),
-    ok = arizona_mcp_session_registry:add(SessionId, self(), RouteKey),
+    %% Not the id: a crash report prints the label.
+    proc_lib:set_label({arizona_mcp_session, map_get(mod, Session)}),
+    %% Before the row is added, which a crash of the app's callback would leave behind.
     Channels = subscribe_channels(Session),
+    ok = arizona_mcp_session_registry:add(SessionId, self(), RouteKey),
     State = #state{
         id = SessionId,
         session = Session,
@@ -289,15 +367,11 @@ init({SessionId, Session, SessionOpts}) ->
     },
     {ok, refresh_ttl(State)}.
 
--spec handle_call(Request, gen_server:from(), state()) -> Return when
-    Request ::
-        {dispatch, binary(), map(), arizona_jsonrpc:id()}
-        | {attach_channel, pid(), binary() | undefined},
-    Return :: {noreply, state()} | {reply, Reply, state()},
-    Reply :: {reply, map()} | {error, map()} | ok | {error, already_attached}.
-handle_call({dispatch, Method, Params, Id}, From, State) ->
-    case session_coupled(Method) of
-        true ->
+do_handle_call({dispatch, Method, Params, Id}, From, State) ->
+    case {in_flight(Id, State), session_coupled(Method)} of
+        {true, _} ->
+            {reply, {error, id_in_flight(Id)}, State};
+        {false, true} ->
             %% `resources/subscribe`/`unsubscribe` own a pubsub subscription
             %% keyed to THIS process, so they must run in the session process,
             %% not a worker. They run no app code (a pg join/leave), so running
@@ -305,7 +379,7 @@ handle_call({dispatch, Method, Params, Id}, From, State) ->
             #state{session = Session} = State,
             {Outcome, Session1} = safe_handle_method(Method, Params, Id, Session),
             {reply, Outcome, refresh_ttl(State#state{session = Session1})};
-        false ->
+        {false, false} ->
             %% Everything else runs in a worker, replied to asynchronously, so a
             %% slow tool never blocks the session process (it stays responsive to
             %% cancels, idle-reap, and channel pushes). One worker at a time keeps
@@ -314,14 +388,27 @@ handle_call({dispatch, Method, Params, Id}, From, State) ->
             #state{dispatch_q = Q, max_pending = MaxPending} = State,
             case queue:len(Q) >= MaxPending of
                 true ->
-                    Error = arizona_jsonrpc:error(Id, -32603, ~"Session overloaded"),
-                    {reply, {error, Error}, State};
+                    {reply, {error, overloaded(Id)}, State};
                 false ->
                     Q1 = queue:in({From, Id, Method, Params}, Q),
                     {noreply, refresh_ttl(start_next_dispatch(State#state{dispatch_q = Q1}))}
             end
     end;
-handle_call({attach_channel, ChannelPid, LastEventId}, _From, State) ->
+do_handle_call(
+    {start_streaming_tool, Name, Args, Id, Token, ConnPid},
+    _From,
+    #state{streams = Streams, max_pending = MaxPending} = State
+) ->
+    case in_flight(Id, State) of
+        true ->
+            {reply, {error, id_in_flight(Id)}, State};
+        false when map_size(Streams) >= MaxPending ->
+            {reply, {error, overloaded(Id)}, State};
+        false ->
+            Stream = start_stream(Name, Args, Id, Token, ConnPid, State),
+            {reply, ok, refresh_ttl(State#state{streams = Streams#{Id => Stream}})}
+    end;
+do_handle_call({attach_channel, ChannelPid, LastEventId}, _From, State) ->
     case channel_alive(State) of
         true ->
             {reply, {error, already_attached}, State};
@@ -336,12 +423,11 @@ handle_call({attach_channel, ChannelPid, LastEventId}, _From, State) ->
             {reply, ok, arm_keepalive(refresh_ttl(Replayed))}
     end.
 
--spec handle_cast(term(), state()) -> {noreply, state()}.
-handle_cast({detach_channel, ChannelPid}, #state{channel = ChannelPid} = State) ->
+do_handle_cast({detach_channel, ChannelPid}, #state{channel = ChannelPid} = State) ->
     {noreply, do_detach(State)};
-handle_cast({notify, Method, Params}, State) ->
+do_handle_cast({notify, Method, Params}, State) ->
     {noreply, emit(Method, Params, State)};
-handle_cast({log, Severity, Level, Data}, #state{session = Session} = State) ->
+do_handle_cast({log, Severity, Level, Data}, #state{session = Session} = State) ->
     %% Deliver only when at or above the level the client set via setLevel.
     case Severity >= maps:get(log_min_severity, Session) of
         true ->
@@ -350,28 +436,9 @@ handle_cast({log, Severity, Level, Data}, #state{session = Session} = State) ->
         false ->
             {noreply, State}
     end;
-handle_cast(
-    {start_streaming_tool, Name, Args, Id, Token, ConnPid},
-    #state{session = Session, streams = Streams} = State
-) ->
-    %% Run the tool in a monitored worker so the session stays free to handle a
-    %% cancel. The worker reads a snapshot of `Session`, relays progress + result
-    %% to `ConnPid`, and threads no state back (only the buffered queue mutates
-    %% session state). It signals completion so we can drop the tracking. Linked
-    %% (exits are trapped) so it dies with the session even on an untrappable
-    %% kill, which skips terminate/2's explicit worker reaping.
-    SessionPid = self(),
-    Ctx = #{token => Token, to => ConnPid},
-    WorkerPid = spawn_link(fun() ->
-        ok = arizona_mcp_handler:run_streaming_tool(Session, Name, Args, Id, Ctx, ConnPid),
-        SessionPid ! {streaming_done, Id}
-    end),
-    MonRef = erlang:monitor(process, WorkerPid),
-    Streams1 = Streams#{Id => {WorkerPid, MonRef, ConnPid}},
-    {noreply, refresh_ttl(State#state{streams = Streams1})};
-handle_cast({cancel, Id}, State) ->
+do_handle_cast({cancel, Id}, State) ->
     {noreply, cancel_request(Id, State)};
-handle_cast({abandon, Id}, #state{dispatch_q = Q} = State) ->
+do_handle_cast({abandon, Id}, #state{dispatch_q = Q} = State) ->
     %% The caller timed out and is already freed, so there is nobody to reply to
     %% -- just release the queue slot. A request that has meanwhile become the
     %% active one is left alone (it keeps running, as the timeout documents).
@@ -379,13 +446,12 @@ handle_cast({abandon, Id}, #state{dispatch_q = Q} = State) ->
         {_From, Q1} -> {noreply, refresh_ttl(State#state{dispatch_q = Q1})};
         error -> {noreply, State}
     end;
-handle_cast(_Msg, State) ->
+do_handle_cast(_Msg, State) ->
     {noreply, State}.
 
--spec handle_info(term(), state()) -> {noreply, state()} | {stop, normal, state()}.
-handle_info({arizona_mcp_notification, Method, Params}, State) ->
+do_handle_info({arizona_mcp_notification, Method, Params}, State) ->
     {noreply, emit(Method, Params, State)};
-handle_info(
+do_handle_info(
     {dispatch_done, WorkerPid, Outcome, Session1}, #state{dispatch_active = Active} = State
 ) ->
     %% The active buffered worker finished: reply to its caller, store the
@@ -400,57 +466,61 @@ handle_info(
         _ ->
             {noreply, State}
     end;
-handle_info(
+do_handle_info(
     {'DOWN', Mon, process, ChannelPid, _Reason},
     #state{channel_mon = Mon, channel = ChannelPid} = State
 ) ->
     %% The channel's connection died without a clean detach.
     {noreply, do_detach(State)};
-handle_info(
+do_handle_info(
     {'DOWN', Mon, process, _Pid, _Reason}, #state{dispatch_active = {_W, Mon, From, Id}} = State
 ) ->
     %% The active buffered worker died without reporting done (an untrappable
     %% kill -- safe_handle_method catches everything else). Free its caller.
     gen_server:reply(From, {error, arizona_jsonrpc:error(Id, -32603, ~"Internal error")}),
     {noreply, refresh_ttl(start_next_dispatch(State#state{dispatch_active = undefined}))};
-handle_info({streaming_done, Id}, #state{streams = Streams} = State) ->
-    %% The streaming worker finished (it already sent the result to the POST
-    %% loop). Drop the tracking; its state snapshot is discarded. Ignored if the
-    %% request was cancelled just before completion.
+do_handle_info({streaming_done, WorkerPid, Id}, #state{streams = Streams} = State) ->
+    %% The streaming worker finished and is sending the result to the POST loop.
+    %% Drop the tracking; its state snapshot is discarded. Ignored if the request
+    %% was cancelled just before completion, even when its id is in use again.
     case Streams of
-        #{Id := {_WorkerPid, MonRef, _ConnPid}} ->
-            true = erlang:demonitor(MonRef, [flush]),
-            {noreply, refresh_ttl(State#state{streams = maps:remove(Id, Streams)})};
+        #{Id := {WorkerPid, _WorkerMon, _ConnPid, _ConnMon}} ->
+            {noreply, drop_stream(Id, State)};
         _ ->
             {noreply, State}
     end;
-handle_info({'DOWN', MonRef, process, _WorkerPid, _Reason}, #state{streams = Streams} = State) ->
-    %% A streaming worker died without reporting done -- a crash. Answer the POST
-    %% loop with -32603 and drop the tracking.
+do_handle_info({'DOWN', MonRef, process, _Pid, _Reason}, #state{streams = Streams} = State) ->
     case stream_by_mon(MonRef, Streams) of
-        {Id, ConnPid} ->
+        {conn, Id} ->
+            %% The POST loop's process died with no disconnect to report (a kill,
+            %% a listener shutdown). Nobody is left to answer or to cancel the
+            %% call, which would hold its id and its place under the cap for good.
+            {noreply, cancel_request(Id, State)};
+        {worker, Id, ConnPid} ->
+            %% A streaming worker died without reporting done -- a crash. Answer
+            %% the POST loop with -32603 and drop the tracking.
             Error = arizona_jsonrpc:error(Id, -32603, ~"Internal error"),
             ConnPid ! {mcp_result, arizona_mcp_handler:message_frame(Error)},
-            {noreply, refresh_ttl(State#state{streams = maps:remove(Id, Streams)})};
+            {noreply, drop_stream(Id, State)};
         error ->
             {noreply, State}
     end;
-handle_info(mcp_keepalive, #state{channel = undefined} = State) ->
+do_handle_info(mcp_keepalive, #state{channel = undefined} = State) ->
     %% The channel detached before this tick; nothing to keep alive.
     {noreply, State};
-handle_info(mcp_keepalive, #state{channel = ChannelPid} = State) ->
+do_handle_info(mcp_keepalive, #state{channel = ChannelPid} = State) ->
     %% A comment line keeps idle proxies from closing the SSE stream. It carries
     %% no event id, so it is never buffered for resumption.
     ChannelPid ! {mcp_event, arizona_sse:comment(~"keepalive")},
     {noreply, arm_keepalive(State)};
-handle_info({timeout, Ref, session_ttl_expired}, #state{ttl_timer = Ref} = State) ->
+do_handle_info({timeout, Ref, session_ttl_expired}, #state{ttl_timer = Ref} = State) ->
     {stop, normal, State};
-handle_info({timeout, _StaleRef, session_ttl_expired}, State) ->
+do_handle_info({timeout, _StaleRef, session_ttl_expired}, State) ->
     %% A timer that fired before refresh_ttl/1 cancelled it: its message was
     %% already queued (cancelling does not flush it), behind the very request
     %% that refreshed the session. Only the current timer's expiry is idleness.
     {noreply, State};
-handle_info({'EXIT', _Pid, _Reason}, State) ->
+do_handle_info({'EXIT', _Pid, _Reason}, State) ->
     %% A linked worker's exit signal (exits are trapped). Worker outcomes are
     %% fully handled through their monitors (`'DOWN'` / `dispatch_done` /
     %% `streaming_done`); the link exists only so workers die with the session
@@ -458,11 +528,10 @@ handle_info({'EXIT', _Pid, _Reason}, State) ->
     %% (An exit from the supervisor never lands here: gen_server intercepts the
     %% parent's exit and runs terminate/2.)
     {noreply, State};
-handle_info(_Info, State) ->
+do_handle_info(_Info, State) ->
     {noreply, State}.
 
--spec terminate(term(), state()) -> ok.
-terminate(
+do_terminate(
     Reason,
     #state{
         id = SessionId,
@@ -479,7 +548,7 @@ terminate(
     %% the session), as is the attached GET channel. The loops also monitor the
     %% session, so a teardown that skips terminate/2 releases them too.
     maps:foreach(
-        fun(_Id, {WorkerPid, _MonRef, ConnPid}) ->
+        fun(_Id, {WorkerPid, _WorkerMon, ConnPid, _ConnMon}) ->
             true = exit(WorkerPid, kill),
             ConnPid ! mcp_cancelled
         end,
@@ -487,15 +556,25 @@ terminate(
     ),
     kill_active_dispatch(Active),
     notify_channel_closed(Channel),
-    %% Run the app's optional cleanup hook, then drop the registry row. (pg
-    %% auto-removes the session from its subscribed channels on exit.)
-    erlang:function_exported(Mod, terminate, 2) andalso Mod:terminate(Reason, HandlerState),
+    %% Drop the registry row, then run the app's optional cleanup hook, which may
+    %% crash. (pg auto-removes the session from its subscribed channels on exit.)
     ok = arizona_mcp_session_registry:remove(SessionId),
+    erlang:function_exported(Mod, terminate, 2) andalso Mod:terminate(Reason, HandlerState),
     ok.
 
-%% --------------------------------------------------------------------
-%% Internal functions
-%% --------------------------------------------------------------------
+loggable_status(state, #state{session = #{mod := Mod}}) ->
+    #{mod => Mod};
+loggable_status(message, {dispatch, Method, Params, Id}) ->
+    {dispatch, arizona_error:clip(Method), arizona_error:shape(Params), arizona_error:clip(Id)};
+loggable_status(message, Message) ->
+    arizona_error:shape(Message);
+loggable_status(reason, Reason0) ->
+    {Reason, []} = arizona_error:loggable(Reason0, []),
+    Reason;
+loggable_status(log, _Events) ->
+    [];
+loggable_status(_Key, Value) ->
+    Value.
 
 %% Guard a method against a crashing tool/resource/prompt: the session must
 %% survive a bad request, answering with a JSON-RPC `-32603` rather than
@@ -506,14 +585,62 @@ safe_handle_method(Method, Params, Id, Session) ->
         arizona_mcp_handler:handle_method(Method, Params, Id, Session)
     catch
         Class:Reason:Stacktrace ->
-            logger:error("MCP session dispatch crashed: ~ts:~tp~n~tp", [Class, Reason, Stacktrace]),
+            ok = arizona_mcp_handler:log_crash(
+                "MCP session dispatch crashed", Class, Reason, Stacktrace
+            ),
             {{error, arizona_jsonrpc:error(Id, -32603, ~"Internal error")}, Session}
     end.
 
-%% Find the streaming request (its id and POST loop) whose worker monitor died.
+%% Whether a request with this id is still being served: streaming, or buffered
+%% and active or queued. A second one under the same id could be neither tracked
+%% nor cancelled, and MCP forbids a client to reuse an id within a session.
+in_flight(Id, #state{streams = Streams}) when is_map_key(Id, Streams) -> true;
+in_flight(Id, #state{dispatch_active = {_WorkerPid, _MonRef, _From, Id}}) -> true;
+in_flight(Id, #state{dispatch_q = Q}) -> queue:any(fun({_From, QId, _M, _P}) -> QId =:= Id end, Q).
+
+id_in_flight(Id) ->
+    arizona_jsonrpc:error(Id, -32600, ~"Request id already in flight").
+
+overloaded(Id) ->
+    arizona_jsonrpc:error(Id, -32603, ~"Session overloaded").
+
+%% Run the tool in a monitored worker so the session stays free to handle a
+%% cancel. The worker reads a snapshot of the session, relays progress + result
+%% to `ConnPid`, and threads no state back (only the buffered queue mutates
+%% session state). It signals completion so we can drop the tracking, before it
+%% sends the result: the client may answer that with its next request, which must
+%% not find this one still counted. Linked (exits are trapped) so it dies with the
+%% session even on an untrappable kill, which skips terminate/2's explicit worker
+%% reaping.
+start_stream(Name, Args, Id, Token, ConnPid, #state{session = Session}) ->
+    SessionPid = self(),
+    Ctx = #{token => Token, to => ConnPid},
+    WorkerPid = spawn_link(fun() ->
+        Frame = arizona_mcp_handler:run_streaming_tool(Session, Name, Args, Id, Ctx),
+        SessionPid ! {streaming_done, self(), Id},
+        ConnPid ! {mcp_result, Frame}
+    end),
+    {WorkerPid, erlang:monitor(process, WorkerPid), ConnPid, erlang:monitor(process, ConnPid)}.
+
+%% Stop tracking a stream; dropping the last one re-arms the idle timer.
+drop_stream(Id, #state{streams = Streams} = State) ->
+    {{_WorkerPid, WorkerMon, _ConnPid, ConnMon}, Streams1} = maps:take(Id, Streams),
+    true = erlang:demonitor(WorkerMon, [flush]),
+    true = erlang:demonitor(ConnMon, [flush]),
+    refresh_ttl(State#state{streams = Streams1}).
+
+%% Find the streaming request a monitor belongs to, and which of its two processes
+%% it watched.
 stream_by_mon(MonRef, Streams) ->
-    case [{Id, Conn} || {Id, {_W, Mon, Conn}} <:- maps:to_list(Streams), Mon =:= MonRef] of
-        [{Id, Conn} | _] -> {Id, Conn};
+    case
+        [
+            Stream
+         || {_Id, {_Worker, WorkerMon, _Conn, ConnMon}} = Stream <:- maps:to_list(Streams),
+            WorkerMon =:= MonRef orelse ConnMon =:= MonRef
+        ]
+    of
+        [{Id, {_Worker, MonRef, Conn, _ConnMon}}] -> {worker, Id, Conn};
+        [{Id, _Stream}] -> {conn, Id};
         [] -> error
     end.
 
@@ -551,13 +678,12 @@ start_next_dispatch(#state{dispatch_q = Q, session = Session} = State) ->
 %% if none does.
 cancel_request(Id, #state{streams = Streams} = State) ->
     case Streams of
-        #{Id := {WorkerPid, MonRef, ConnPid}} ->
-            true = erlang:demonitor(MonRef, [flush]),
+        #{Id := {WorkerPid, _WorkerMon, ConnPid, _ConnMon}} ->
             true = exit(WorkerPid, kill),
             %% Tell the POST loop to stop -- the spec says a cancelled request
-            %% gets no response. Dropping the last stream re-arms the idle timer.
+            %% gets no response.
             ConnPid ! mcp_cancelled,
-            refresh_ttl(State#state{streams = maps:remove(Id, Streams)});
+            drop_stream(Id, State);
         _ ->
             cancel_buffered(Id, State)
     end.
@@ -639,9 +765,11 @@ emit(Method, Params, #state{next_event_id = EventId} = State) ->
             buffer_event(EventId, Frame, State#state{next_event_id = EventId + 1})
     catch
         Class:Reason:Stacktrace ->
-            logger:error(
-                "MCP notification dropped, ~ts params are not encodable: ~ts:~tp~n~tp",
-                [Method, Class, Reason, Stacktrace]
+            ok = arizona_mcp_handler:log_crash(
+                ["MCP notification dropped, ", Method, " params are not encodable"],
+                Class,
+                Reason,
+                Stacktrace
             ),
             State
     end.
