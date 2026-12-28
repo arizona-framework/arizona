@@ -44,6 +44,7 @@ internal state.
 -export([path_with_a_malformed_escape_keeps_its_segment_raw/1]).
 -export([query_params_keep_a_malformed_escape_raw/1]).
 -export([wildcard_captures_are_percent_decoded/1]).
+-export([header_value_that_would_split_the_response_is_refused/1]).
 -export([test_request_answers_as_the_servers_does/1]).
 -export([test_request_session_and_flash_read_as_the_servers/1]).
 -export([empty_segments_and_trailing_slash_are_ignored/1]).
@@ -225,6 +226,7 @@ groups() ->
                 path_with_a_malformed_escape_keeps_its_segment_raw,
                 query_params_keep_a_malformed_escape_raw,
                 wildcard_captures_are_percent_decoded,
+                header_value_that_would_split_the_response_is_refused,
                 test_request_answers_as_the_servers_does,
                 test_request_session_and_flash_read_as_the_servers,
                 empty_segments_and_trailing_slash_are_ignored,
@@ -497,6 +499,7 @@ main_routes(AssetDir) ->
         {get, ~"/wc/*rest", arizona_state_echo_controller, Echo(~"WILDCARD")},
         {get, ~"/wcb/*rest", arizona_bindings_echo_controller, #{}},
         {post, ~"/described/:id/*rest", arizona_request_echo_controller, #{}},
+        {get, ~"/odd_header/:value", arizona_request_echo_controller, #{action => header}},
         %% Assets
         {get, ~"/files/members+/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
         {get, ~"/files/my%20docs/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
@@ -869,6 +872,20 @@ query_params_keep_a_malformed_escape_raw(Config) ->
 wildcard_captures_are_percent_decoded(Config) ->
     {200, _, Body} = req(Config, ~"GET", ~"/wcb/%FF/a%2Fb/%41", []),
     ?assertEqual(#{~"rest" => [<<255>>, ~"a/b", ~"A"]}, binary_to_term(Body)).
+
+%% An app that echoes input into a header must not let its client write headers, or a
+%% response, of its own.
+header_value_that_would_split_the_response_is_refused(Config) ->
+    [
+        begin
+            Path = <<"/odd_header/", Odd/binary>>,
+            {Status, Headers, _} = req(Config, ~"GET", Path, []),
+            ?assertEqual({Odd, 500, undefined}, {Odd, Status, header(~"x-injected", Headers)})
+        end
+     || Odd <- [~"a%0D%0Ax-injected:%201", ~"a%0Ax-injected:%201", ~"a%0Db", ~"a%00b"]
+    ],
+    {200, Headers, _} = req(Config, ~"GET", ~"/odd_header/plain", []),
+    ?assertEqual(~"plain", header(~"x-odd", Headers)).
 
 %% `arizona_test:request/1` stands for a request from here in an app's tests: given what
 %% a client sent, it must answer every reader as the server's request does. The server
@@ -1343,6 +1360,12 @@ same_origin_post_is_allowed(Config) ->
 %% field, which the Origin check reads. The authority names a port only when it is not
 %% the scheme's default.
 http2_origin_is_compared_with_the_authority(Config) ->
+    case http2(Config) of
+        [http2] -> http2_origins(Config);
+        [] -> {skip, {unsupported_protocol, http2}}
+    end.
+
+http2_origins(Config) ->
     {ok, _} = application:ensure_all_started(gun),
     {ok, Conn} = gun:open("localhost", ?config(port, Config), #{protocols => [http2]}),
     {ok, http2} = gun:await_up(Conn, 5000),
@@ -1945,6 +1968,10 @@ loop_reply_pushes_until_it_stops(Config) ->
     end).
 
 %% Runs `Case` when the adapter can send this reply kind, else skips it.
+%% `[http2]`, or `[]` when the driver's port does not take it.
+http2(Config) ->
+    [http2 || arizona_conformance_driver:supports_protocol(?config(driver, Config), http2)].
+
 when_supported(Kind, Config, Case) ->
     case arizona_conformance_driver:supports_reply(?config(driver, Config), Kind) of
         true -> Case();
@@ -1977,34 +2004,45 @@ loop_hears_the_client_go_away(Config) ->
 %% stacktrace).
 loop_keeps_a_linked_process_exit_meaning(Config) ->
     when_supported(loop, Config, fun() ->
-        true = register(?LOOP_WATCHER, self()),
-        try
-            {ok, Sock} = gen_tcp:connect("localhost", ?config(port, Config), [
-                binary, {active, false}
-            ]),
-            ok = gen_tcp:send(Sock, ~"GET /reply/loop_linked HTTP/1.1\r\nhost: localhost\r\n\r\n"),
-            [Normal, Crash, Loop] =
-                receive
-                    {arizona_loop_controller, {linked, LoopPid, [A, B]}} -> [A, B, LoopPid]
-                after 3000 -> ct:fail(no_loop)
-                end,
-            Mon = erlang:monitor(process, Loop),
-            Normal ! {exit, normal},
-            receive
-                {'DOWN', Mon, process, Loop, Early} -> ct:fail({loop_died, Early});
-                {arizona_loop_controller, {'EXIT', _, _} = Exit} -> ct:fail({handed, Exit})
-            after 300 -> ok
-            end,
-            Crash ! {exit, linked_crash},
-            receive
-                {'DOWN', Mon, process, Loop, Reason} -> ok = linked_crash(Reason)
-            after 3000 -> ct:fail(loop_alive)
-            end,
-            gen_tcp:close(Sock)
-        after
-            true = unregister(?LOOP_WATCHER)
-        end
+        {ok, _} = application:ensure_all_started(gun),
+        [linked_exits(Protocol, Config) || Protocol <- [http | http2(Config)]]
     end).
+
+%% The server is told by the loop's exit, the client by the end of its response: an
+%% adapter that leaves it waiting has kept half of the meaning.
+linked_exits(Protocol, Config) ->
+    true = register(?LOOP_WATCHER, self()),
+    {ok, Conn} = gun:open("localhost", ?config(port, Config), #{
+        protocols => [Protocol], retry => 0
+    }),
+    try
+        {ok, Protocol} = gun:await_up(Conn, 5000),
+        Stream = gun:get(Conn, ~"/reply/loop_linked"),
+        [Normal, Crash, Loop] =
+            receive
+                {arizona_loop_controller, {linked, LoopPid, [A, B]}} -> [A, B, LoopPid]
+            after 3000 -> ct:fail({Protocol, no_loop})
+            end,
+        ?assertMatch({response, nofin, 200, _}, gun:await(Conn, Stream, 3000)),
+        Mon = erlang:monitor(process, Loop),
+        Normal ! {exit, normal},
+        receive
+            {'DOWN', Mon, process, Loop, Early} -> ct:fail({Protocol, loop_died, Early});
+            {arizona_loop_controller, {'EXIT', _, _} = Exit} -> ct:fail({Protocol, handed, Exit})
+        after 300 -> ok
+        end,
+        Crash ! {exit, linked_crash},
+        receive
+            {'DOWN', Mon, process, Loop, Reason} -> ok = linked_crash(Reason)
+        after 3000 -> ct:fail({Protocol, loop_alive})
+        end,
+        ?assertMatch({Protocol, Ended} when Ended =/= {error, timeout}, {
+            Protocol, gun:await_body(Conn, Stream, 3000)
+        })
+    after
+        ok = gun:close(Conn),
+        true = unregister(?LOOP_WATCHER)
+    end.
 
 linked_crash(linked_crash) -> ok;
 linked_crash({linked_crash, Stacktrace}) when is_list(Stacktrace) -> ok.

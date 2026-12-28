@@ -3,7 +3,7 @@
 **TEST SUPPORT.** The one server-specific seam of `arizona_server_conformance_SUITE`.
 
 A driver boots a listener serving Arizona `Routes` on some server and reports the
-port; the suite then speaks only raw HTTP/1.1 and WebSocket to it. An adapter for
+port; the suite then speaks HTTP/1.1, WebSocket and cleartext HTTP/2 to it. An adapter for
 another server implements these callbacks and runs the suite with
 `ARIZONA_CONFORMANCE_DRIVER=<its module>`, e.g.
 
@@ -28,6 +28,7 @@ listener down: live views run `handle_drain/2` and their sockets close `1001`.
 -export([notify_drain/3]).
 -export([supports_reply/2]).
 -export([supports_route/2]).
+-export([supports_protocol/2]).
 
 -callback start(Name :: atom(), Routes :: list(), Opts :: map()) ->
     {ok, Port :: inet:port_number()} | {error, term()}.
@@ -45,7 +46,11 @@ listener down: live views run `handle_drain/2` and their sockets close `1001`.
 %% kind is expected to be served.
 -callback supports_route(Kind :: mcp | reload) -> boolean().
 
--optional_callbacks([supports_reply/1, supports_route/1]).
+%% Whether the port `start/3` answers also takes cleartext HTTP/2 with prior knowledge.
+%% The suite then leaves the HTTP/2 half of a case out; omitted, it is expected.
+-callback supports_protocol(http2) -> boolean().
+
+-optional_callbacks([supports_reply/1, supports_route/1, supports_protocol/1]).
 
 -spec start(Driver, Name, Routes, Opts) -> {ok, inet:port_number()} | {error, term()} when
     Driver :: module(),
@@ -90,5 +95,14 @@ supports_reply(Driver, Kind) ->
 supports_route(Driver, Kind) ->
     case erlang:function_exported(Driver, supports_route, 1) of
         true -> Driver:supports_route(Kind);
+        false -> true
+    end.
+
+-spec supports_protocol(Driver, Protocol) -> boolean() when
+    Driver :: module(),
+    Protocol :: http2.
+supports_protocol(Driver, Protocol) ->
+    case erlang:function_exported(Driver, supports_protocol, 1) of
+        true -> Driver:supports_protocol(Protocol);
         false -> true
     end.
