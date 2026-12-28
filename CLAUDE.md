@@ -256,6 +256,18 @@ Config: `session_max_age` (seconds, default 7 days); `session_secure`/`flash_sec
 
 Middlewares run at connect, navigate and patch, never on an event, so an open page outlives a ban or a logout. `arizona_live:disconnect(Pid, Effects) -> ok` ends it from the server, in turn with the process's other messages: the effects ship, the live process stops with `{shutdown, disconnect}` and the socket closes `1000` (no reconnect). Effects the wire cannot carry (or a `flash`) raise in the caller. The app subscribes its own pages from an `on_mount` hook, revokes before it ends them, and never ends a user's pages from the action that sets their cookie. The recipe and its limits, for a ban and for a logout, are in [docs/architecture.md](docs/architecture.md) "Ending live pages"; fixture `arizona_members` / `arizona_members_auth`.
 
+## Testing an app -- `arizona_test`
+
+`arizona_test:request/1` builds a request for an app's tests of a middleware or a controller
+action, from only what the test is about: `arizona_test:request(#{path => ~"/admin", session =>
+#{user_id => 42}})`. It needs no server, `secret_key` or cookie. `session` and `flash` show only
+once a step read them (`fetch_session`), as in the app, and read back as the app's store returns
+them: binary keys, and in a flash or a cookie-store session an atom value (but `true`, `false`,
+`null`) a binary.
+The conformance suite holds it against each adapter's request, so a
+new reader in `arizona_req` belongs in `arizona_request_echo_controller:describe/1` too. See
+"Testing an app" in [docs/architecture.md](docs/architecture.md).
+
 ## Server-owned controls -- `az-ctl`
 
 A control whose `value`/`checked`/`selected` (or `<textarea>` content) the diff renders is marked `az-ctl` by the parse transform, listing the parts it renders (`arizona_renderer:controlled/3`; not for `?local`, az-nodiff, `?json`/`?terminal`, or an element outside HTML content -- an SVG `textArea` is no control). The guarantee: **once the server has answered an event that carried a control's value, and the user has not changed the control since, the control shows what the server rendered** -- a refused or normalised edit reverts even when no op is sent. That holds for **any** event carrying the control, a form's `az-change` validator as much as `az-submit`: a login form whose error path does not store the typed email back reverts the field, so store what should stay. While the user edits a control and has not sent it (focused, or its event still debounced), a server write does not replace what they type; when focus moves elsewhere in the page with nothing sent, a value the server wrote meanwhile wins. Only server writes are held -- a command the user's own event runs (`set_attr` to clear a field) writes through. When the browser loads a page again (a Back, a reload in Firefox) it puts back what controls showed; a marked checkbox, radio or select in no form then shows what the server rendered as the page connects, while text and form fields keep what was put back. Details in [docs/architecture.md](docs/architecture.md) and [.claude/rules/js.md](.claude/rules/js.md).

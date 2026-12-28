@@ -65,6 +65,7 @@
 | `src/arizona_dev_log.erl`                 | Bounded log ring behind the dev MCP's `get_logs` tool -- a `logger` handler keeping the last 1024 formatted events; table owned by `arizona_sup`, handler installed on first MCP session  |
 | `src/arizona_pubsub.erl`                  | PubSub -- thin `pg` wrapper for cross-view communication                                                                                                                                  |
 | `src/arizona_sup.erl`                     | Supervisor -- always starts `arizona_pubsub`; additionally starts `arizona_reloader_sup` when the reloader has rules                                                                      |
+| `src/arizona_test.erl`                    | For the tests of an app -- `request/0,1` builds the request a middleware or controller action takes; see [Testing an app](#testing-an-app----arizona_test)                                |
 | `src/az.erl`                              | User-facing facade -- shared type aliases and short-form helpers re-exported from internal modules                                                                                        |
 
 ## API -- `arizona_template.erl`
@@ -2695,6 +2696,53 @@ outside every `asset` directory: a guarded route inside one does not cover a lin
 through, and give an `mcp` route its `auth` option (see [mcp.md](mcp.md)). A page already open when
 access is taken away is a separate case: see [Ending live pages](#ending-live-pages) and [Event
 hooks](#event-hooks).
+
+## Testing an app -- `arizona_test`
+
+A login check takes a request, so a test of one needs a request.
+`arizona_test:request/1` builds it, from only what the test is about:
+
+```erlang
+visitor_is_sent_to_login(Config) when is_list(Config) ->
+    Req = arizona_test:request(#{path => ~"/admin/settings"}),
+    {halt, Halted} = arizona_middleware:apply_middlewares(admin_steps(), Req, #{}),
+    ?assertEqual({302, ~"/login"}, arizona_req:halted_redirect(Halted)).
+
+admin_gets_in(Config) when is_list(Config) ->
+    Req = arizona_test:request(#{path => ~"/admin/settings", session => #{role => admin}}),
+    ?assertMatch({cont, _, _}, arizona_middleware:apply_middlewares(admin_steps(), Req, #{})).
+
+admin_steps() ->
+    [{arizona_middleware, fetch_session}, {my_auth, require_admin}].
+```
+
+A controller action takes the same request, and its context as a map:
+
+```erlang
+Req = arizona_test:request(#{method => ~"POST", body => ~"name=Ada"}),
+{{200, _Headers, _Body}, _Req} = my_controller:handle(Req, #{state => #{}, bindings => #{}}).
+```
+
+- **Fields**: `method`, `path`, `qs`, `bindings` (the path's captures), `headers`, `cookies`,
+  `body`, `session`, `flash`, `scheme`, `peer` and `request_id`, each with a default. A name it
+  does not know, and a value no server would hand over (`path => ~"/x?a=1"`, a binding `42`), raise
+  an error that says so.
+- **`session` and `flash` need no `secret_key` and no cookie.** They read back as in the app: only
+  once a step such as `fetch_session` read them, so a test fails for a route that forgot it, and
+  under binary keys. An atom value in a flash, and in a session kept in the cookie, is a binary
+  then: `role => admin` above reaches `require_admin/2` as `~"admin"`. With a
+  `session_store` the session is really put into that store, which the test must have started, so a
+  revocation or a logout reaches it: give what the app writes at a login.
+- **What can fail**: `body => {error, too_large}` is a body that cannot be read, and with a
+  `session_store` `session => {error, Reason}` a store that cannot.
+- **The Origin check** a route runs by default is `{arizona_middleware, check_origin}`. The
+  request's `host` is `localhost`, so `http://localhost` is its own origin.
+- **It is no server.** Routes are not matched: the test gives the `bindings`, and runs the steps
+  it names. Code that hands `arizona_req:raw/1` to a function of the server (`roadrunner_req`,
+  `cowboy_req`) needs a request the adapter's own `new/1` built.
+
+The conformance suite sends a request to each server adapter and compares what `arizona_req`
+reads from it with a test request of the same fields.
 
 ## API -- `arizona_http.erl`
 

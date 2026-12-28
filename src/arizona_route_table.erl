@@ -28,6 +28,7 @@ their methods.
 -export([match/3]).
 -export([allow/2]).
 -export([format_error/2]).
+-export([decode_segment/1]).
 
 %% --------------------------------------------------------------------
 %% Ignore xref warnings
@@ -268,6 +269,8 @@ match_pattern(_Pattern, _Segments, _Bindings) ->
 %% `uri_string:percent_decode/1` is no fit: it refuses a result that is not
 %% UTF-8 by design, and on a binary it throws that error instead of returning
 %% it (erlang/otp#11654, fixed by erlang/otp#11657), so `%FF` crashed the request.
+-doc false.
+-spec decode_segment(binary()) -> binary().
 decode_segment(Segment) ->
     case binary:match(Segment, ~"%") of
         nomatch -> Segment;

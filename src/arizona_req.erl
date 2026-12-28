@@ -96,6 +96,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([flash_out/1]).
 -export([consume_flash/1]).
 -export([seed_flash/2]).
+-export([with_stored/2]).
 -export([seeded_flash_read/1]).
 -export([put_session/3]).
 -export([delete_session/2]).
@@ -174,6 +175,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export_type([resp_status/0]).
 -export_type([flash/0]).
 -export_type([session/0]).
+-export_type([stored/0]).
 -export_type([resp_cookie_opts/0]).
 -export_type([qs/0]).
 -export_type([carried_cookies/0]).
@@ -202,6 +204,8 @@ Method = arizona_req:method(Req).          %% eager, no thread
     flash_out => flash(),
     flash_in => flash(),
     flash_consumed => boolean(),
+    %% What the session and flash cookies would decode to (`with_stored/2`).
+    stored => stored(),
     %% Set by seed_flash/2; `read` once consume_flash/1 took the carried flash.
     flash_seed => unread | read,
     session_in => session(),
@@ -259,6 +263,15 @@ Method = arizona_req:method(Req).          %% eager, no thread
 %% are anything `json:encode/1` accepts. Encrypted (confidential), but a cookie store
 %% cannot be revoked before expiry -- keep sessions small (an id, light state).
 -nominal session() :: #{binary() => term()}.
+
+%% The content of a test request's session and flash cookies (`with_stored/2`). With a
+%% session store that is the session's ID, and `session_error` what reading it fails with.
+-nominal stored() :: #{
+    session => session(),
+    session_id => binary(),
+    session_error => {error, term()},
+    flash => flash()
+}.
 
 %% Response cookie options stashed by `put_resp_cookie/4` and serialized by
 %% `arizona_cookie:serialize/3` at `flush/1`.
@@ -1089,6 +1102,8 @@ consume_flash(#{flash_in := Flash, flash_seed := unread} = Req) ->
     {Flash, Req#{flash_seed => read}};
 consume_flash(#{flash_in := Flash} = Req) ->
     {Flash, Req};
+consume_flash(#{stored := #{flash := Flash}} = Req) ->
+    {Flash, Req#{flash_in => Flash, flash_consumed => true}};
 consume_flash(Req0) ->
     {Cookies, Req} = cookies(Req0),
     case lists:keyfind(arizona_flash:cookie_name(), 1, Cookies) of
@@ -1113,6 +1128,18 @@ consume_flash(Req0) ->
 seed_flash(Req, Flash) when is_map(Flash) ->
     Current = maps:get(flash_in, Req, #{}),
     Req#{flash_in => maps:merge(Current, Flash), flash_seed => unread}.
+
+%% Internal use only -- a request whose session or flash `arizona_test:request/1` was
+%% given: a session itself, or with a session store the ID it is stored under. They
+%% stand where the cookies' content would, so a request still sees them only
+%% once it reads them (`fetch_session`, `fetch_flash`): a test does not pass for a route
+%% that forgot the step.
+-doc false.
+-spec with_stored(Request, Stored) -> Request when
+    Request :: request(),
+    Stored :: stored().
+with_stored(Req, Stored) ->
+    Req#{stored => Stored}.
 
 %% Internal use only -- did a consuming read (`consume_flash/1`, i.e. a
 %% `fetch_flash` step) take the flash `seed_flash/2` carried in? Over HTTP that read
@@ -1356,6 +1383,13 @@ Run by the `fetch_session` middleware (opt-in); apps normally use `session/1`,
     Request :: request().
 read_session(#{session_in := Session} = Req) ->
     {Session, Req};
+read_session(#{stored := #{session := Session}} = Req) ->
+    {Session, Req#{session_in => Session}};
+read_session(#{stored := #{session_id := Id, session_error := Error}} = Req) ->
+    stored_session(Error, Id, Req);
+read_session(#{stored := #{session_id := Id}} = Req) ->
+    Store = session_store(),
+    stored_session(Store:get(Id), Id, Req);
 read_session(Req0) ->
     {Cookies, Req} = cookies(Req0),
     case lists:keyfind(arizona_session:cookie_name(), 1, Cookies) of
@@ -1378,32 +1412,30 @@ read_session_value(Value, Req) ->
             {Session, Req#{session_in => Session}};
         Store ->
             case arizona_session:decode_id(Value) of
-                {ok, Id} ->
-                    case Store:get(Id) of
-                        {ok, Session} ->
-                            {Session, Req#{
-                                session_in => Session, session_id => Id, session_in_id => Id
-                            }};
-                        no_session ->
-                            {#{}, Req#{session_in => #{}}};
-                        {error, _Reason} = Error ->
-                            %% The id is validly signed even though the entry
-                            %% read failed, so keep it: a logout during a
-                            %% transient read outage still revokes at flush
-                            %% (commit_session's cleared leg deletes by this
-                            %% id) instead of leaving the entry -- and any
-                            %% captured cookie -- live until TTL. The session
-                            %% DATA stays empty; a failed read grants nothing.
-                            {#{}, Req#{
-                                session_in => #{},
-                                session_id => Id,
-                                session_in_id => Id,
-                                session_error => Error
-                            }}
-                    end;
-                error ->
-                    {#{}, Req#{session_in => #{}}}
+                {ok, Id} -> stored_session(Store:get(Id), Id, Req);
+                error -> {#{}, Req#{session_in => #{}}}
             end
+    end.
+
+%% What the store answered for `Id`.
+stored_session(Result, Id, Req) ->
+    case Result of
+        {ok, Session} ->
+            {Session, Req#{session_in => Session, session_id => Id, session_in_id => Id}};
+        no_session ->
+            {#{}, Req#{session_in => #{}}};
+        {error, _Reason} = Error ->
+            %% The id is validly signed even though the entry read failed, so keep it:
+            %% a logout during a transient read outage still revokes at flush
+            %% (commit_session's cleared leg deletes by this id) instead of leaving the
+            %% entry -- and any captured cookie -- live until TTL. The session DATA
+            %% stays empty; a failed read grants nothing.
+            {#{}, Req#{
+                session_in => #{},
+                session_id => Id,
+                session_in_id => Id,
+                session_error => Error
+            }}
     end.
 
 %% The configured server-side session store module, or `undefined` for the default

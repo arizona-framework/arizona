@@ -44,6 +44,8 @@ internal state.
 -export([path_with_a_malformed_escape_keeps_its_segment_raw/1]).
 -export([query_params_keep_a_malformed_escape_raw/1]).
 -export([wildcard_captures_are_percent_decoded/1]).
+-export([test_request_answers_as_the_servers_does/1]).
+-export([test_request_session_and_flash_read_as_the_servers/1]).
 -export([empty_segments_and_trailing_slash_are_ignored/1]).
 -export([page_load_is_redirected_to_the_declared_path/1]).
 -export([only_a_page_load_is_redirected/1]).
@@ -221,6 +223,8 @@ groups() ->
                 path_with_a_malformed_escape_keeps_its_segment_raw,
                 query_params_keep_a_malformed_escape_raw,
                 wildcard_captures_are_percent_decoded,
+                test_request_answers_as_the_servers_does,
+                test_request_session_and_flash_read_as_the_servers,
                 empty_segments_and_trailing_slash_are_ignored,
                 page_load_is_redirected_to_the_declared_path,
                 only_a_page_load_is_redirected,
@@ -289,6 +293,7 @@ groups() ->
             {session_store, [], [
                 store_session_write_lands_in_the_store,
                 store_session_clear_deletes_the_entry,
+                test_request_session_and_flash_read_as_the_servers,
                 store_session_written_by_a_refusal_lands_in_the_store,
                 store_outage_is_not_a_refusal
             ]},
@@ -488,6 +493,7 @@ main_routes(AssetDir) ->
         {get, ~"/first/:id", arizona_state_echo_controller, Echo(~"FIRST_PARAM")},
         {get, ~"/wc/*rest", arizona_state_echo_controller, Echo(~"WILDCARD")},
         {get, ~"/wcb/*rest", arizona_bindings_echo_controller, #{}},
+        {post, ~"/described/:id/*rest", arizona_request_echo_controller, #{}},
         %% Assets
         {get, ~"/files/members+/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
         {get, ~"/files/my%20docs/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
@@ -859,6 +865,69 @@ query_params_keep_a_malformed_escape_raw(Config) ->
 wildcard_captures_are_percent_decoded(Config) ->
     {200, _, Body} = req(Config, ~"GET", ~"/wcb/%FF/a%2Fb/%41", []),
     ?assertEqual(#{~"rest" => [<<255>>, ~"a/b", ~"A"]}, binary_to_term(Body)).
+
+%% `arizona_test:request/1` stands for a request from here in an app's tests: given what
+%% a client sent, it must answer every reader as the server's request does. The server
+%% has headers of the connection besides (`host`, `content-length`).
+test_request_answers_as_the_servers_does(Config) ->
+    Path = ~"/described/caf%C3%A9/a%2Fb/c",
+    Qs = ~"&a=1&&flag&empty=&b=x+y%20z&a=2&%26=%3D&bad=%G1+%FF&raw=%FF&",
+    Body = ~"name=Ada",
+    Sent = [{~"X-Probe", ~"One"}, {~"user-agent", ~"Probe/1"}],
+    Real = described(
+        Config, <<Path/binary, "?", Qs/binary>>, [{~"cookie", ~"theme=dark; n=1"} | Sent], Body
+    ),
+    Test = arizona_request_echo_controller:describe(
+        arizona_test:request(#{
+            method => ~"POST",
+            path => Path,
+            qs => Qs,
+            bindings => #{~"id" => ~"café", ~"rest" => [~"a/b", ~"c"]},
+            headers => maps:from_list(Sent),
+            cookies => [{~"theme", ~"dark"}, {~"n", ~"1"}],
+            body => Body
+        })
+    ),
+    %% The server's names its port, and has headers of the connection besides.
+    #{headers := #{~"host" := _} = Headers} = Real,
+    #{headers := #{~"host" := ~"localhost"} = TestHeaders} = Test,
+    ?assertEqual(
+        [~"cookie", ~"host", ~"user-agent", ~"x-probe"], lists:sort(maps:keys(TestHeaders))
+    ),
+    Shared = maps:with(maps:keys(TestHeaders), Headers),
+    ?assertEqual(Real#{headers := Shared#{~"host" := ~"localhost"}}, Test).
+
+%% The same with the cookies the app wrote earlier: signed and encrypted for the server,
+%% given as they are to the test request. Run with the cookie store and a session store.
+test_request_session_and_flash_read_as_the_servers(Config) ->
+    Session = #{user_id => 42, role => admin, ~"open" => true},
+    Flash = #{notice => saved, ~"left" => null},
+    Write = fun(Put, Map) ->
+        maps:fold(fun(K, V, Req) -> Put(Req, K, V) end, arizona_test:request(), Map)
+    end,
+    WithSession = Write(fun arizona_req:put_session/3, Session),
+    ok = arizona_req:commit_session(WithSession),
+    Written = [WithSession, Write(fun arizona_req:put_flash/3, Flash)],
+    Cookies = [
+        [Name, $=, Value]
+     || Req <- Written, {Name, Value, _} <:- arizona_req:resp_cookies(Req)
+    ],
+    ?assertEqual(2, length(Cookies)),
+    Line = iolist_to_binary(lists:join(~"; ", Cookies)),
+    Real = described(Config, ~"/described/1", [{~"cookie", Line}], <<>>),
+    Test = arizona_request_echo_controller:describe(
+        arizona_test:request(#{session => Session, flash => Flash})
+    ),
+    Read = [session, flash, has_session_id, sets_cookies],
+    ?assertMatch(#{session := #{~"user_id" := 42}, flash := #{~"notice" := ~"saved"}}, Test),
+    ?assertMatch(#{sets_cookies := [_]}, Test),
+    ?assertEqual(maps:with(Read, Real), maps:with(Read, Test)).
+
+described(Config, Target, Headers, Body) ->
+    {200, _, Reply} = arizona_wire_client:request(
+        ?config(port, Config), ~"POST", Target, Headers, Body
+    ),
+    binary_to_term(Reply).
 
 %% Routes match without them, and only a page load then goes to the page's one URL.
 empty_segments_and_trailing_slash_are_ignored(Config) ->
