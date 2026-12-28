@@ -14,6 +14,7 @@
 -export([transforms_refuse_typos/1]).
 -export([steps_are_refused_on_a_route_that_runs_none/1]).
 -export([middlewares_must_be_a_list/1]).
+-export([asset_cache_ttl_ms_must_be_a_time/1]).
 -export([transforms_refuse_a_bad_cors_policy/1]).
 -export([live_and_controller_name_what_they_run/1]).
 -export([build_opts_derive_from_the_listener/1]).
@@ -35,6 +36,7 @@ all() ->
         transforms_refuse_typos,
         steps_are_refused_on_a_route_that_runs_none,
         middlewares_must_be_a_list,
+        asset_cache_ttl_ms_must_be_a_time,
         transforms_refuse_a_bad_cors_policy,
         live_and_controller_name_what_they_run,
         build_opts_derive_from_the_listener,
@@ -263,6 +265,17 @@ steps_are_refused_on_a_route_that_runs_none(Config) when is_list(Config) ->
     Opts = #{middlewares => [Step]},
     ?assertEqual(live, arizona_route:kind({live, ~"/x", page, Opts})),
     ?assertEqual(controller, arizona_route:kind({get, ~"/x", ctrl, Opts})).
+
+asset_cache_ttl_ms_must_be_a_time(Config) when is_list(Config) ->
+    Route = fun(Ms) -> {asset, ~"/x", {dir, "priv"}, #{cache_ttl_ms => Ms}} end,
+    [?assertEqual(asset, arizona_route:kind(Route(Ms))) || Ms <- [0, 1000, infinity]],
+    [
+        ?assertError({bad_cache_ttl_ms, ~"/x", Bad}, arizona_route:kind(Route(Bad)))
+     || Bad <- [-1, 1.5, ~"1000", undefined, {1, second}]
+    ],
+    ?assertMatch(
+        {match, _}, re:run(format(arizona_route, kind, [Route(-1)]), ~"cache_ttl_ms.*/x.*not -1")
+    ).
 
 %% One middleware written without its list is named, on any kind of route.
 middlewares_must_be_a_list(Config) when is_list(Config) ->

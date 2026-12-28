@@ -122,6 +122,14 @@ key on any other, and `live/2` a value that is no list of hooks. Only `live` and
 %% directive on them would pin a stale build past a deploy.
 -nominal asset_opts() :: #{
     cache_control => binary(),
+    %% How many milliseconds the server may go on with what it last read of a file
+    %% (`infinity`: until it restarts), so that a request need not go to the disk. Off
+    %% unless given. For files that do not change while the node runs: one that is
+    %% replaced within that time may be answered with its old content, or with a body
+    %% that does not fit its length. What a server makes of it is its adapter's:
+    %% `arizona_roadrunner` keeps small files in memory (its README names the version it
+    %% needs), `arizona_cowboy` reads each request's file from the disk and ignores it.
+    cache_ttl_ms => non_neg_integer() | infinity,
     %% HTTP response transforms only (`arizona_middleware:cors/1`, ...): an
     %% asset route runs no Arizona pipeline, so a request-to-bindings step
     %% here has nothing to run it and route compilation fails loudly.
@@ -187,7 +195,8 @@ is not `live`: nothing would run those hooks. Raises `{middlewares_not_run, Kind
 Path, Entries}` for `middlewares` entries the route would never run, for the same
 reason (an access check there would never happen): any entry on a `ws` route, and a
 step on an `asset`, `mcp` or `reload` one. Raises `{bad_middlewares, Path, Value}` for
-`middlewares` that is no list.
+`middlewares` that is no list, and `{bad_cache_ttl_ms, Path, Value}` for a
+`cache_ttl_ms` of an `asset` route that is neither a non-negative integer nor `infinity`.
 """.
 -spec kind(Route) -> kind() when
     Route :: term().
@@ -195,6 +204,7 @@ kind(Route) ->
     Kind = shape(Route),
     ok = check_on_event_kind(Kind, Route),
     ok = check_middlewares(Kind, Route),
+    ok = check_cache_ttl_ms(Kind, Route),
     Kind.
 
 shape({live, Path, _Handler, _Opts}) when is_binary(Path) ->
@@ -498,6 +508,14 @@ format_error({bad_middlewares, Path, Middlewares}, _ST) ->
             [Path, Middlewares]
         )
     };
+format_error({bad_cache_ttl_ms, Path, Value}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the `cache_ttl_ms` of the asset route ~ts must be a number of milliseconds "
+            "(a non-negative integer) or `infinity`, not ~0tp",
+            [Path, Value]
+        )
+    };
 format_error({bad_on_event, OnEvent}, _ST) ->
     #{
         general => io_lib:format(
@@ -579,6 +597,16 @@ check_middlewares(Kind, Route) ->
         _Opts ->
             ok
     end.
+
+check_cache_ttl_ms(asset, Route) ->
+    case opts(Route) of
+        #{cache_ttl_ms := infinity} -> ok;
+        #{cache_ttl_ms := Ms} when is_integer(Ms), Ms >= 0 -> ok;
+        #{cache_ttl_ms := Bad} -> raise({bad_cache_ttl_ms, element(2, Route), Bad});
+        #{} -> ok
+    end;
+check_cache_ttl_ms(_Kind, _Route) ->
+    ok.
 
 not_run(Kind, _Middlewares) when Kind =:= live; Kind =:= controller -> [];
 not_run(ws, Middlewares) -> Middlewares;

@@ -67,6 +67,7 @@ internal state.
 -export([asset_symlink_escape_is_not_served/1]).
 -export([asset_symlink_into_a_prefix_sibling_is_not_served/1]).
 -export([asset_cache_control_rides_a_200/1]).
+-export([asset_cache_ttl_ms_ends/1]).
 -export([asset_leaves_a_guarded_file_to_its_guard/1]).
 -export([asset_serves_an_escaped_name/1]).
 %% CSRF
@@ -160,6 +161,7 @@ internal state.
 -define(EVIL, ~"https://evil.example").
 -define(TRUSTED, ~"https://trusted.example").
 -define(CACHE_CONTROL, ~"public, max-age=60").
+-define(CACHE_TTL_MS, 200).
 %% A query string holding every malformed-escape shape, and the params it parses
 %% to: a component whose escapes do not all decode is kept as written (its `+`
 %% still a space), a well-formed one decodes, empty pairs are skipped.
@@ -247,6 +249,7 @@ groups() ->
                 asset_symlink_escape_is_not_served,
                 asset_symlink_into_a_prefix_sibling_is_not_served,
                 asset_cache_control_rides_a_200,
+                asset_cache_ttl_ms_ends,
                 asset_leaves_a_guarded_file_to_its_guard,
                 asset_serves_an_escaped_name
             ]},
@@ -499,6 +502,7 @@ main_routes(AssetDir) ->
         {get, ~"/files/my%20docs/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
         {get, ~"/files/at%40home/:name", arizona_state_echo_controller, Echo(~"GUARDED")},
         {asset, ~"/files", {dir, AssetDir}, #{cache_control => ?CACHE_CONTROL}},
+        {asset, ~"/cached_files", {dir, AssetDir}, #{cache_ttl_ms => ?CACHE_TTL_MS}},
         %% CSRF
         {post, ~"/csrf", arizona_users_controller, #{action => create}},
         {post, ~"/csrf_open", arizona_users_controller, #{action => create, check_origin => false}},
@@ -1305,6 +1309,18 @@ asset_leaves_a_guarded_file_to_its_guard(Config) ->
 
 asset_serves_an_escaped_name(Config) ->
     ?assertMatch({200, _, ~"asset-bytes"}, req(Config, ~"GET", ~"/files/%61pp%2Etxt", [])).
+
+%% A server may keep a file for `cache_ttl_ms`, and need not: its new content shows once
+%% the time is over. Nothing is said of a request in between.
+asset_cache_ttl_ms_ends(Config) ->
+    File = filename:join(?config(asset_dir, Config), "changing.txt"),
+    Get = fun() -> req(Config, ~"GET", ~"/cached_files/changing.txt", []) end,
+    ok = file:write_file(File, ~"old"),
+    ?assertMatch({200, _, ~"old"}, Get()),
+    ?assertMatch({200, _, ~"old"}, Get()),
+    ok = file:write_file(File, ~"changed"),
+    ok = timer:sleep(2 * ?CACHE_TTL_MS),
+    ?assertMatch({200, _, ~"changed"}, Get()).
 
 asset_cache_control_rides_a_200(Config) ->
     {200, Headers, _} = req(Config, ~"GET", ~"/files/app.txt", []),

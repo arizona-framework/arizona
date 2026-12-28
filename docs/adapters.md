@@ -263,6 +263,10 @@ Serve `arizona_route:asset_dir/1` with your server's static handler, from the `*
 under any spelling of `..` or through a symlink whose target lies outside it, and the route's
 `cache_control` option, when set, on a cacheable `200` only.
 
+The route's `cache_ttl_ms` option is leave, not a duty: a server that can keep what it read of a
+file may do so for that long, and an adapter whose server cannot ignores it. Without it every
+request sees the file as it is on the disk. `kind/1` has checked the value.
+
 ### Response transforms
 
 `arizona_route:transforms/2` lists them in wrapping order, first outermost. Core implements them
