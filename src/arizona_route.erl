@@ -126,8 +126,9 @@ key on any other, and `live/2` a value that is no list of hooks. Only `live` and
     %% (`infinity`: until it restarts), so that a request need not go to the disk. Off
     %% unless given. For files that do not change while the node runs: one that is
     %% replaced within that time may be answered with its old content, or with a body
-    %% that does not fit its length. What a server makes of it is its adapter's: one
-    %% that reads each request's file from the disk ignores it.
+    %% that does not fit its length. What a server makes of it is its adapter's:
+    %% `arizona_roadrunner` keeps small files in memory (its README names the version it
+    %% needs), `arizona_cowboy` reads each request's file from the disk and ignores it.
     cache_ttl_ms => non_neg_integer() | infinity,
     %% HTTP response transforms only (`arizona_middleware:cors/1`, ...): an
     %% asset route runs no Arizona pipeline, so a request-to-bindings step
