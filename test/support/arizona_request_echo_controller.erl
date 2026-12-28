@@ -5,6 +5,7 @@ body, in the external term format: a capture need not be UTF-8.
 """.
 
 -export([handle/2]).
+-export([header/2]).
 -export([describe/1]).
 
 -spec handle(Req, Ctx) -> {Reply, Req} when
@@ -14,6 +15,15 @@ body, in the external term format: a capture need not be UTF-8.
 handle(Req, _Ctx) ->
     Headers = [{~"content-type", ~"application/octet-stream"}],
     {{200, Headers, term_to_binary(describe(Req))}, Req}.
+
+%% The path's `value` in a response header, as it is.
+-spec header(Req, Ctx) -> {Reply, Req} when
+    Req :: arizona_req:request(),
+    Ctx :: arizona_controller:context(),
+    Reply :: arizona_controller:reply().
+header(Req0, _Ctx) ->
+    {#{~"value" := Value}, Req} = arizona_req:bindings(Req0),
+    {{200, [{~"x-odd", Value}], ~"ok"}, Req}.
 
 -doc "What each reader of `arizona_req` returns for `Req`, by its name.".
 -spec describe(Req) -> #{atom() => term()} when Req :: arizona_req:request().

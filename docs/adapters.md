@@ -2,11 +2,12 @@
 
 Arizona runs on any HTTP/WebSocket server through an **adapter**, a package of its own. Two exist:
 [`arizona_roadrunner`](https://github.com/arizona-framework/arizona_roadrunner) (`adapter =>
-arizona_roadrunner_server`) and [`arizona_cowboy`](https://github.com/arizona-framework/arizona_cowboy)
-(`adapter => arizona_cowboy_server`), and both pass the conformance suite. Cowboy's is also the
-worked example of an adapter for a server whose router cannot express the routing contract: it
-mounts one catch-all route and matches in `arizona_route_table`. This page is the contract an
-adapter meets and the core functions it builds on.
+arizona_roadrunner_server`) and
+[`arizona_cowboy`](https://github.com/arizona-framework/arizona_cowboy) (`adapter =>
+arizona_cowboy_server`), and both pass the conformance suite. Cowboy's is also the worked example
+of an adapter for a server whose router cannot express the routing contract: it mounts one
+catch-all route and matches in `arizona_route_table`. This page is the contract an adapter meets
+and the core functions it builds on.
 
 Everything security-relevant or user-visible is decided in core, once: what a route means, the
 CSRF check, sessions and cookies, what a page, an upgrade, or a controller answers. An adapter
@@ -118,11 +119,13 @@ MCP routes actually running. A listener another framework owns reports the same 
 `{arizona_drain, Deadline}` through `arizona_socket:drain/2`, with `Deadline` an
 `erlang:monotonic_time(millisecond)` value `Timeout` ahead; the view runs `handle_drain/2` and by
 default closes `1001`, which clients reconnect from. Sessions still open at the deadline are
-killed. A server with no drain of its own (Cowboy) stops accepting, notifies the WebSocket
-sessions it tracks, waits for every request in flight (pages, controller replies, loops), then
-stops, which closes the idle keep-alive connections. **`notify_drain/2`** is the rolling-deploy
-half: it tells the live sessions exactly as a drain does, but closes nothing and stops nothing, so
-the listener keeps accepting and the reconnects land on it.
+killed. A server with no drain of its own (Cowboy) stops accepting, notifies the WebSocket sessions
+it tracks, waits for every request in flight (pages, controller replies, loops), then stops, which
+closes the idle keep-alive connections. One whose server cannot stop accepting without stopping
+altogether answers new requests `503` with `connection: close` until it is done.
+**`notify_drain/2`** is the rolling-deploy half: it tells the live sessions exactly as a drain
+does, but closes nothing and stops nothing, so the listener keeps accepting and the reconnects land
+on it.
 
 ### Request access -- `arizona_req`
 
@@ -135,21 +138,22 @@ space, each escape the octet it encodes, a bare key `true`; a key or value holdi
 escape such as `%G1` is kept as written, its `+` still a space, never a `400`; an adapter may cap
 the number of query keys and answer `400` past it, not counting, on a WebSocket upgrade, the ones
 Arizona's client adds: `_az_path`, `_az_reconnect`, `_az_fps_follow`, `_az_refusal` and `_az_caps`,
-each once), `parse_cookies/1`,
-`parse_headers/1` (lowercase names; a repeated field combined in order, `Cookie` lines joined by a
-semicolon; `host` always the request's authority, made from `:authority` over HTTP/2 and HTTP/3,
-where browsers send no `host` field, with the port left out when it is the scheme's default, as
-browsers do: the Origin check compares it with `Origin`, so without it every same-origin POST and
-upgrade gets `403`),
-`read_body/1` (`{ok, Body, Raw1}`, or `{error, too_large | trailers_too_large | timeout |
-invalid}`), and `scheme/1` (the connection's own, `https` only on TLS). `resolve_route/3` resolves a
-navigate target: its full contract is on the callback in `arizona_req`. In short, never crash or
-reply on an unknown path (it is client-supplied), match as a `GET` (an HTTP/2 WebSocket upgrade
-arrives as `CONNECT`), and match exactly as an HTTP request to that path would, a malformed
-escape included. A navigate to a URL an HTTP request would refuse (a query past the adapter's key
-cap) returns `error`, so core does a full page load, which gets the same answer. The optional
-`peer/1` is the connection's `{IP, Port}`: without it, `arizona_req:peer/1` is `undefined` and an
-`mcp` route's localhost gate refuses every request.
+each once), `parse_cookies/1` (a pair with no name or no `=` is left out and the others stay,
+however many there are: the browser sends what any page of the site or of a sibling domain has set,
+so refusing the request would keep its visitor out), `parse_headers/1` (lowercase names; a repeated
+field combined in order, `Cookie` lines joined by a semicolon; `host` always the request's
+authority, made from `:authority` over HTTP/2 and HTTP/3, where browsers send no `host` field, with
+the port left out when it is the scheme's default, as browsers do: the Origin check compares it
+with `Origin`, so without it every same-origin POST and upgrade gets `403`), `read_body/1` (`{ok,
+Body, Raw1}`, or `{error, too_large | trailers_too_large | timeout | invalid}`), and `scheme/1`
+(the connection's own, `https` only on TLS). `resolve_route/3` resolves a navigate target: its full
+contract is on the callback in `arizona_req`. In short, never crash or reply on an unknown path (it
+is client-supplied), match as a `GET` (an HTTP/2 WebSocket upgrade arrives as `CONNECT`), and match
+exactly as an HTTP request to that path would, a malformed escape included. A navigate to a URL an
+HTTP request would refuse (a query past the adapter's key cap) returns `error`, so core does a full
+page load, which gets the same answer. The optional `peer/1` is the connection's `{IP, Port}`:
+without it, `arizona_req:peer/1` is `undefined` and an `mcp` route's localhost gate refuses every
+request.
 
 ### Routing
 
@@ -174,11 +178,11 @@ Compile from `arizona_route` rather than restating its rules:
 - `steps/1` -- the pipeline, the CSRF `check_origin` step first unless opted out.
 - `transforms/2` -- the response transforms, validated, compression outermost and on by default
   for pages and assets.
-- `live/2`, `controller/1`, `asset_dir/1` -- what each kind is served with. `resolve_route/3` returns
-  `live/2`'s whole map minus `handler` as the route options, never a list of keys picked from it: a
-  dropped `on_event` leaves the page's events unchecked. `kind/1` refuses `on_event` on a route that
-  is not `live` and a middleware on a route that would never run it, and `live/2` a malformed
-  `on_event`, so call both while compiling, `kind/1` on every core route.
+- `live/2`, `controller/1`, `asset_dir/1` -- what each kind is served with. `resolve_route/3`
+  returns `live/2`'s whole map minus `handler` as the route options, never a list of keys picked
+  from it: a dropped `on_event` leaves the page's events unchecked. `kind/1` refuses `on_event` on
+  a route that is not `live` and a middleware on a route that would never run it, and `live/2` a
+  malformed `on_event`, so call both while compiling, `kind/1` on every core route.
 
 The router must behave as follows. Most servers' routers do not (no method dimension, no `Allow`
 union), and for those core has the whole matcher: `arizona_route_table:compile(Routes, BuildOpts,
@@ -251,9 +255,12 @@ The last three are capabilities: `dispatch/3` refuses one `Adapter` lacks with
 `{unsupported_reply, Kind, Adapter}` before the session commits. For a loop, route every message
 the connection receives to `Handler:handle_info(Msg, Push, State)` (the route's handler), where
 `Push(Data)` writes one chunk; `{ok, State}` continues and `{stop, State}` ends the response.
-Translate your server's client-disconnect signal into one final `{arizona_disconnect, Reason}`.
+Translate your server's client-disconnect signal into one final `{arizona_disconnect, Reason}`. A
+client that leaves before the response has started may leave a loop that never runs, which then
+gets no such message.
 If hearing it means trapping exits, keep every other link's meaning: a linked process exiting
-`normal` is no event, and one exiting with any other reason ends the loop with that reason (the MCP
+`normal` is no event, and one exiting with any other reason ends the loop with that reason, and the
+client's response with it, on every protocol you serve (the MCP
 handler relies on a link to stop a streaming tool when its connection dies).
 
 ### Assets
@@ -291,27 +298,32 @@ passes. What each does:
 Every response built from an Arizona request goes through `arizona_req:flush/1` exactly once (or
 `arizona_req:halt_reply/1`, which includes it) -- pages, controller replies of every kind, and
 the WebSocket `101` -- and that is also the session store's commit point. The `reply`, `upgrade`,
-and `dispatch` functions above do it for you. Header lines come back **in send order**: emit them
+and `dispatch` functions above do it for you. A value holding a NUL, CR or LF is refused with a
+`500`, whoever made it, since core does not look: an app that echoes input into a header must not
+let its client write headers of its own. Header lines come back **in send order**: emit them
 as listed, since a browser keeps the last `Set-Cookie` for a name.
 
 ## Conformance
 
-`arizona_server_conformance_SUITE` boots listeners through a driver
-(`arizona_conformance_driver`: `start/3`, `stop/1`, `drain/2`, `notify_drain/2`, and the optional
-`supports_reply/1` and `supports_route/1`) and asserts only what crosses the wire. Write a driver
-for your adapter and run the suite with it:
+`arizona_server_conformance_SUITE` boots listeners through a driver (`arizona_conformance_driver`:
+`start/3`, `stop/1`, `drain/2`, `notify_drain/2`, and the optional `supports_reply/1`,
+`supports_route/1` and `supports_protocol/1`) and asserts only what crosses the wire. Write a
+driver for your adapter and run the suite with it:
 
 ```sh
 ARIZONA_CONFORMANCE_DRIVER=my_cowboy_conformance \
     rebar3 ct --suite=arizona_server_conformance_SUITE
 ```
 
-A capability your driver reports unsupported is skipped for replies and must be refused for
-routes. Run it in your adapter's CI against Arizona's `main`, so a change in core that breaks
-your adapter shows up there. `arizona_roadrunner` and `arizona_cowboy` do it with `make
-test-conformance`: clone Arizona, link the adapter checkout into its `_checkouts`, and run the suite
-with the adapter's driver. Arizona's own test profile depends on both, so its CI runs every driver
-too.
+A capability your driver reports unsupported is skipped for replies and must be refused for routes.
+The port `start/3` answers takes cleartext HTTP/2 beside HTTP/1.1, unless
+`supports_protocol(http2)` says it does not; those cases are then skipped. Run it in your adapter's
+CI against Arizona's `main`, so a change in core that breaks your adapter shows up there.
+`arizona_roadrunner` and `arizona_cowboy` do it with `make test-conformance`: clone Arizona, link
+the adapter checkout into its `_checkouts`, and run the suite with the adapter's driver. Arizona's
+own test profile depends on both, so its CI runs every driver too. For another adapter the link
+alone does nothing: rebar3 takes a checkout only for a dependency that is declared, so add yours to
+the `deps` of the clone's test profile, and copy your driver into its `test/support`.
 
 Not covered by the suite, so not proven for any adapter: HTTP/2 WebSockets (its client speaks
 HTTP/1.1) and request-size limits, which each server configures its own way.
