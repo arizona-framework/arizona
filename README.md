@@ -39,6 +39,14 @@ minor versions. Pin an exact version in your deps if you need stability across u
 - **PubSub** -- cross-view, cross-tab messaging via `arizona_pubsub`
 - **Route middlewares** -- gate or rewrite requests before mount (auth, sessions, URL projection)
 - **On-mount hooks** -- per-route pipeline that runs before every mount, including navigate
+- **Event hooks** -- `on_event` hooks run before every event of a live page and may refuse it, for
+  access taken away since the page opened
+- **Ending live pages** -- `arizona_live:disconnect/2` ends an open page from the server, on a ban or
+  a logout
+- **Request IDs** -- one ID per request in the log, the `x-request-id` header and the client's
+  events, so a user's report leads to its log line
+- **Static sites** -- `arizona_static` writes pages to HTML files, one per file of a folder if you
+  like, and `az_navigate` moves between them without a reload
 - **Element hooks** -- client-side `mounted`/`updated`/`destroyed` callbacks via `az_hook`
 - **Dev-mode hot reload** -- a pluggable file watcher (`arizona_watcher_fs`, a dev-only dep)
   recompiles changed `.erl` files and pushes reload events
@@ -66,8 +74,8 @@ Add Arizona and a server adapter to your `rebar.config` dependencies:
 
 ```erlang
 {deps, [
-    arizona,
-    arizona_roadrunner
+    {arizona, "0.5.0"},
+    {arizona_roadrunner, "0.4.0"}
 ]}.
 ```
 
@@ -312,8 +320,7 @@ See [docs/architecture.md](docs/architecture.md) for the full architecture refer
 breakdown, op codes, dev-mode file watchers, custom schemes/proto_opts, and imperative startup.
 
 See [docs/json.md](docs/json.md) for the JSON (widget-tree) render target -- authoring
-`?json` views, serving HTML and JSON from one view, the client wire contract, and the in-repo
-Android client.
+`?json` views, serving HTML and JSON from one view, and the client wire contract.
 
 ## Sponsors
 
