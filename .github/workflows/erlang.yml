@@ -243,11 +243,11 @@ jobs:
             rebar3-${{ runner.os }}-otp-${{ steps.setup-beam.outputs.otp-version }}-
             rebar3-${{ runner.os }}-
 
-      - name: Test
-        run: make test-erl
-
-      - name: Coverage
-        run: make cover-erl
+      - name: Test and coverage
+        # yamllint disable-line rule:line-length
+        uses: arizona-framework/.github/.github/actions/check-coverage@bc3a43cfd29603b67baff3b4cd6b2a5e09e32f6f # main
+        with:
+          command: make test-erl && make cover-erl
 
   test-otp:
     # The other jobs run the .tool-versions OTP (the newest supported, with
