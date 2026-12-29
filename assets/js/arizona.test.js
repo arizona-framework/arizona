@@ -12472,6 +12472,40 @@ describe('page lifecycle -- bfcache', () => {
         mock.restore();
     });
 
+    it('puts back nothing that az-private marks, on a field, a fieldset or a form', async () => {
+        const html =
+            '<form id="f"><input name="tax_id" az-private value=""><input name="n" value="">' +
+            '<fieldset az-private><input name="n" value=""><input type="checkbox" name="ill">' +
+            '<input type="radio" name="kin" value="x"><select name="s"><option>a<option>b</select>' +
+            '<textarea name="t"></textarea></fieldset>' +
+            '<input name="n" value=""><input type="checkbox" name="news"></form>' +
+            '<form id="g" az-private><input name="q" value=""></form><input form="g" name="r" value="">' +
+            '<p az-nodiff="N"><input name="w" az-private value=""></p>' +
+            '<p az-nodiff="M"><input form="g" name="z" value=""></p>';
+        const mock = await start('');
+        setupView('page', html);
+        const all = () => /** @type {any[]} */ ([...document.querySelectorAll('#page [name]')]);
+        const state = () =>
+            all().map((el) => (/checkbox|radio/.test(el.type) ? el.checked : el.value));
+        const rendered = state();
+        for (const el of all()) {
+            if (/checkbox|radio/.test(el.type)) el.checked = true;
+            else if (el.localName === 'select') el.value = 'b';
+            else el.value = `typed ${all().indexOf(el)}`;
+        }
+        const typed = state();
+        dropped(mock, 'A');
+        mock.simulateMessage(
+            [[OP.REPLACE, 'page', `<div id="page" az-view>${html}</div>`]],
+            null,
+            true,
+        );
+        // Only the two plain fields and the plain checkbox, each with its own value.
+        const seen = [1, 7, 8];
+        expect(state()).toEqual(rendered.map((was, i) => (seen.includes(i) ? typed[i] : was)));
+        mock.restore();
+    });
+
     it('keeps everything for nobody where no socket was up before', async () => {
         const mock = await start(NEVER_UP);
         typeAll();

@@ -45,6 +45,7 @@ render(Bindings) ->
                     {input, [{type, ~"hidden"}, {name, ~"owner"}, {value, ?get(user)}]},
                     {input, [{type, ~"text"}, {name, ~"note"}]},
                     {input, [{type, ~"password"}, {name, ~"secret"}]},
+                    {input, [{type, ~"text"}, {name, ~"tax_id"}, az_private]},
                     {button, [{id, ~"save"}], [~"Save"]}
                 ]},
             {p, [{id, ~"saved"}], [?get(saved)]},

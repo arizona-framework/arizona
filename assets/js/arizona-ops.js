@@ -114,13 +114,26 @@ const UNSEEN = [
     '[autocomplete~=new-password i]',
     '[autocomplete~=one-time-code i]',
     '[autocomplete*=cc- i]',
+    // What the app says is: a field, or a form or a fieldset for all in it.
+    '[az-private]',
 ].join();
 
 /**
- * Whether a field holds what is for its user alone: not shown, or a secret by its kind.
+ * Whether a field holds what is for its user alone: not shown, or a secret by its kind
+ * or by the app's `az-private`, on it, around it or on its form.
  * @param {Element} el
  */
-export const isUnseen = (el) => el.matches(UNSEEN);
+export const isUnseen = (el) =>
+    el.matches(UNSEEN) ||
+    el.closest('[az-private]') !== null ||
+    /** @type {any} */ (el).form?.hasAttribute('az-private') === true;
+
+/**
+ * Whether `el` is or holds such a field.
+ * @param {Element} el
+ */
+const holdsUnseen = (el) =>
+    isUnseen(el) || Array.from(el.querySelectorAll('input, select, textarea')).some(isUnseen);
 
 /**
  * Cheap pre-check: can this markup name an az-nodiff element at all? Keeps the common
@@ -180,8 +193,7 @@ function carryNodiff(oldTops, newTops, newParent, resync, kept, onlySeen) {
         const o = olds[0];
         if (resync && (o.hasAttribute('az-view') || o.querySelector('[az-view]'))) continue;
         // In either copy: a button that shows the password changes the old field's type.
-        if (onlySeen && [o, news[0]].some((el) => el.matches(UNSEEN) || el.querySelector(UNSEEN)))
-            continue;
+        if (onlySeen && (holdsUnseen(o) || holdsUnseen(news[0]))) continue;
         news[0].replaceWith(o);
         kept.add(o);
     }

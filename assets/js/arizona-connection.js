@@ -2432,8 +2432,12 @@ export function restoreFormState(onlySeen = false) {
         // (PiP) form in its window's realm, whose constructors are not ours.
         for (const field of formControls(formEl)) {
             const el = /** @type {any} */ (field);
+            // As the server rendered it, but its saved value is taken off the list all the
+            // same, or a repeated name's others would get the wrong ones.
+            const skipped = onlySeen && isUnseen(el);
             if (el.localName === 'input') {
                 if (!el.name || el.type === 'file') continue;
+                if (skipped && (el.type === 'checkbox' || el.type === 'radio')) continue;
                 if (el.type === 'checkbox') {
                     // Check by value membership: a checkbox group saves only the
                     // checked boxes' values, so `name in fields` would tick them all.
@@ -2450,12 +2454,10 @@ export function restoreFormState(onlySeen = false) {
                     // widget (rich text, date picker, tags) may hold the user's
                     // input there, which outweighs a stale server-owned value.
                     // So is a password. Neither is when nobody can tell who typed.
-                    const skipped = onlySeen && isUnseen(el);
                     if (v !== undefined && !el.readOnly && !skipped) el.value = v;
                 }
             } else if (el.localName === 'select') {
                 if (!el.name || !(el.name in fields)) continue;
-                const skipped = onlySeen && isUnseen(el);
                 if (el.multiple) {
                     if (skipped) continue;
                     const val = fields[el.name];
@@ -2468,7 +2470,6 @@ export function restoreFormState(onlySeen = false) {
             } else if (el.localName === 'textarea') {
                 if (el.name && el.name in fields) {
                     const v = nextValue(el.name);
-                    const skipped = onlySeen && isUnseen(el);
                     if (v !== undefined && !el.readOnly && !skipped) el.value = v;
                 }
             }

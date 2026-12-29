@@ -260,6 +260,7 @@ const AZ_DIRECTIVES = new Set([
     'form-reset',
     'noscroll',
     'nodiff',
+    'private',
     'navigate',
     'patch',
     'ctl',

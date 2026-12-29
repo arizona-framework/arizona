@@ -2112,15 +2112,17 @@ The view on screen counts, not the last socket: one that drops before it rebuilt
 nothing. Where no socket was up before, a user now counts as "missing once" and nobody as the same.
 After a bfcache restore the two rows where nobody is named keep only what one sees too.
 
-**Only what one sees** means that a field for its user alone is as the server renders it: a hidden or
-a password field, also one shown as text by a button, and one whose `autocomplete` is
-`current-password`, `new-password`, `one-time-code` or a payment card's, such as `cc-number`. A code
-or a card number in a field without it counts as seen, so say what the field is for. No `az-change`
-is replayed, and an `az-nodiff` element that holds such a field is rendered afresh. A form whose
-hidden values are no longer the ones the server renders is left as rendered as a whole: a date picker
-that shows one date and sends another would be worse than an empty one. So a hidden value that
-differs with every render, such as a nonce, costs what was typed into its form when the browser goes
-Back. `arizona_req:put_viewer/2` avoids that for a signed-in user.
+**Only what one sees** means that a field for its user alone is as the server renders it: a hidden
+or a password field, also one shown as text by a button, and one whose `autocomplete` is
+`current-password`, `new-password`, `one-time-code` or a payment card's, such as `cc-number`. Any
+other value for its user alone, such as a tax number, needs the attribute `az-private`, on the
+field or on a form or a `fieldset` for all fields in it: `{input, [{name, ~"tax_id"},
+az_private]}`. A code or a card number in a field with neither counts as seen. No `az-change` is
+replayed, and an `az-nodiff` element that holds such a field is rendered afresh. A form whose
+hidden values are no longer the ones the server renders is left as rendered as a whole: a date
+picker that shows one date and sends another would be worse than an empty one. So a hidden value
+that differs with every render, such as a nonce, costs what was typed into its form when the
+browser goes Back. `arizona_req:put_viewer/2` avoids that for a signed-in user.
 
 **The page loads itself again** in place of its history entry, as a refused reconnect does. A resync
 renders the view and never the layout around it, where the first user's name mostly stands.
