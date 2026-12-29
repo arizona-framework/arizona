@@ -689,10 +689,12 @@ do_handle_info({'EXIT', Pid, {shutdown, _}}, #socket{pid = Pid} = Socket) ->
     %% (matched above) opts into the reconnect path.
     {close, 1000, <<>>, Socket};
 do_handle_info({'EXIT', Pid, Reason}, #socket{pid = Pid, mount_failed = true} = Socket) ->
-    ok = log_error(Socket, "Live process ~p crashed while mounting: ~p", [Pid, Reason]),
+    ok = log_error(Socket, "Live process ~p crashed while mounting: ~p", [
+        Pid, exit_reason(Reason)
+    ]),
     close_mount_failed(Socket);
 do_handle_info({'EXIT', Pid, Reason}, #socket{pid = Pid} = Socket) ->
-    ok = log_error(Socket, "Live process ~p crashed: ~p", [Pid, Reason]),
+    ok = log_error(Socket, "Live process ~p crashed: ~p", [Pid, exit_reason(Reason)]),
     close_crash(Socket);
 do_handle_info(_Info, Socket) ->
     {ok, Socket}.
@@ -803,6 +805,15 @@ log_crash(error, {non_utf8_render, _, _} = Reason0, Stacktrace0, #socket{pid = P
 log_crash(Class, Reason0, Stacktrace0, Socket) ->
     {Reason, Stacktrace} = arizona_error:loggable(Reason0, Stacktrace0),
     log_error(Socket, "~s: ~p~n~p", [Class, Reason, Stacktrace]).
+
+%% A process linked to the live one may have ended it, with a reason of its own.
+exit_reason({Reason0, [{Mod, Fun, _Args, Info} | _] = Stacktrace0}) when
+    is_atom(Mod), is_atom(Fun), is_list(Info)
+->
+    arizona_error:loggable(Reason0, Stacktrace0);
+exit_reason(Reason0) ->
+    {Reason, []} = arizona_error:loggable(Reason0, []),
+    Reason.
 
 live_call_failed(exit, {_, {gen_server, call, [Pid | _]}}, #socket{pid = Pid}) when is_pid(Pid) ->
     not is_process_alive(Pid);
