@@ -451,12 +451,11 @@ previous_key_refuses_non_list_value(Config) when is_list(Config) ->
     end.
 
 previous_key_improper_list_fails_loudly(Config) when is_list(Config) ->
-    %% `[Key | bad]` never verifies: env-reference resolution (`arizona_config`)
-    %% already refuses the improper list before the key check sees it.
+    %% `[Key | bad]` never verifies, and the error names the position, not what is there.
     Signed = arizona_crypto:sign(?PURPOSE, ~"payload"),
     application:set_env(arizona, secret_key_previous, [?SECRET | bad]),
     try
-        ?assertError({bad_generator, bad}, arizona_crypto:verify(?PURPOSE, Signed))
+        ?assertError({secret_key_previous_invalid, 2}, arizona_crypto:verify(?PURPOSE, Signed))
     after
         application:unset_env(arizona, secret_key_previous)
     end.

@@ -30,6 +30,8 @@
 -export([loggable_shapes_what_arizona_raised/1]).
 -export([loggable_keeps_the_apps_reason/1]).
 -export([loggable_keeps_a_setting/1]).
+-export([loggable_hides_a_request/1]).
+-export([loggable_hides_credentials/1]).
 -export([loggable_survives_any_reason/1]).
 
 %% Improper lists are what these feed the redaction.
@@ -39,6 +41,12 @@
     ]}
 ).
 -export([loggable_keeps_an_exit_the_socket_reads/1]).
+-export([loggable_keeps_a_reason_that_only_looks_like_a_call/1]).
+-export([loggable_hides_what_erlang_put_there/1]).
+-export([loggable_hides_what_erlang_put_there_below/1]).
+-export([loggable_hides_what_a_session_store_raises/1]).
+-export([loggable_heeds_the_log_setting/1]).
+-export([loggable_shows_a_missing_key_that_is_a_name/1]).
 -export([loggable_is_cut_to_what_a_log_needs/1]).
 -export([rethrow_loggable_passes_return_values/1]).
 -export([clip_shortens_a_long_string/1]).
@@ -48,7 +56,14 @@
 -export([probe_inner_undef/1]).
 
 all() ->
-    [{group, tests}, {group, raise_or_propagate}, {group, format}, {group, loggable}].
+    [
+        {group, tests},
+        {group, raise_or_propagate},
+        {group, format},
+        {group, loggable},
+        %% By itself, as it sets the application's env.
+        loggable_heeds_the_log_setting
+    ].
 
 groups() ->
     [
@@ -72,8 +87,15 @@ groups() ->
             loggable_shapes_what_arizona_raised,
             loggable_keeps_the_apps_reason,
             loggable_keeps_a_setting,
+            loggable_hides_a_request,
+            loggable_hides_credentials,
             loggable_survives_any_reason,
             loggable_keeps_an_exit_the_socket_reads,
+            loggable_keeps_a_reason_that_only_looks_like_a_call,
+            loggable_hides_what_erlang_put_there,
+            loggable_hides_what_erlang_put_there_below,
+            loggable_hides_what_a_session_store_raises,
+            loggable_shows_a_missing_key_that_is_a_name,
             loggable_is_cut_to_what_a_log_needs,
             rethrow_loggable_passes_return_values,
             clip_shortens_a_long_string
@@ -304,32 +326,36 @@ self_mod() ->
 loggable_shapes_what_arizona_raised(Config) when is_list(Config) ->
     B = #{id => ~"v", pw => ~"SECRET"},
     Core = [{arizona_live, handle_root_event, [B], [{line, 1}]}],
-    Shaped = #{id => ~"v", pw => '...'},
+    Shaped = #{id => ~"v", pw => redacted},
+    Named = #{id => redacted, pw => redacted},
     [
         ?assertEqual(
             {Want, [{arizona_live, handle_root_event, 1, [{line, 1}]}]},
             arizona_error:loggable(Reason, Core)
         )
      || {Reason, Want} <:- [
-            {{badmatch, B}, {badmatch, Shaped}},
-            {{badmatch, {B, #{}}}, {badmatch, {Shaped, #{}}}},
-            {{case_clause, ~"SECRET"}, {case_clause, '...'}},
-            {{bad_template_value, [~"SECRET"]}, {bad_template_value, '...'}},
-            {{arizona_loc, {m, 1}, {badmatch, B}}, {arizona_loc, {m, 1}, {badmatch, Shaped}}},
+            {{badmatch, B}, {badmatch, Named}},
+            {{badmatch, {B, #{}}}, {badmatch, {Named, #{}}}},
+            {{case_clause, ~"SECRET"}, {case_clause, redacted}},
+            {{bad_template_value, [~"SECRET"]}, {bad_template_value, redacted}},
+            {{arizona_loc, {m, 1}, {badmatch, B}}, {arizona_loc, {m, 1}, {badmatch, Named}}},
             {{unhandled_event, m, ~"e", B}, {unhandled_event, m, ~"e", Shaped}},
-            {{unhandled_info, m, {told, ~"SECRET"}, B}, {unhandled_info, m, {told, '...'}, Shaped}},
+            {
+                {unhandled_info, m, {told, ~"SECRET"}, B},
+                {unhandled_info, m, {told, redacted}, Shaped}
+            },
             {{unhandled_update, m, B, B}, {unhandled_update, m, Shaped, Shaped}},
             {{unhandled_unmount, m, B}, {unhandled_unmount, m, Shaped}},
-            {{unknown_view, ~"v", {told, ~"SECRET"}}, {unknown_view, ~"v", {told, '...'}}},
+            {{unknown_view, ~"v", {told, ~"SECRET"}}, {unknown_view, ~"v", {told, redacted}}},
             {{unhandled_drain, m, 5, B}, {unhandled_drain, m, 5, Shaped}},
-            {{unhandled_info, m, {pin, 1234}, B}, {unhandled_info, m, {pin, '...'}, Shaped}},
+            {{unhandled_info, m, {pin, 1234}, B}, {unhandled_info, m, {pin, redacted}, Shaped}},
             {{missing_callback, m, render, 1}, {missing_callback, m, render, 1}},
             {{non_utf8_render, 255, 3}, {non_utf8_render, 255, 3}}
         ]
     ],
     %% A call into OTP is its caller's; the missing key is still named.
     ?assertMatch(
-        {{badmap, '...'}, _},
+        {{badmap, redacted}, _},
         arizona_error:loggable({badmap, ~"SECRET"}, [{maps, get, 2, []} | Core])
     ),
     ?assertMatch(
@@ -361,16 +387,81 @@ loggable_keeps_the_apps_reason_over_core(App) ->
     ?assertEqual({Reason, Stack}, arizona_error:loggable(Reason, Stack)),
     ?assertMatch({Reason, _}, arizona_error:loggable(Reason, [{maps, get, 2, []} | Stack])).
 
+%% Wherever a request stands in what the app raises, and what was read from it beside it.
+%% What only looks a little like one stays.
+-dialyzer({no_improper_lists, loggable_hides_a_request/1}).
+loggable_hides_a_request(Config) when is_list(Config) ->
+    Raw = #{method => ~"GET", version => {1, 1}, headers => #{~"cookie" => ~"SECRET"}},
+    Req = arizona_req_test_adapter:new(#{cookies => [{~"s", ~"SECRET"}]}),
+    [
+        ?assertEqual({{told, Expected}, []}, arizona_error:loggable({told, Told}, []))
+     || Secret <- [Req, Raw],
+        {Told, Expected} <- [
+            {Secret, redacted},
+            {[a, Secret | Secret], [a, redacted | redacted]},
+            {#{k => {b, Secret}, Secret => 1}, #{k => {b, redacted}, redacted => 1}},
+            {arizona_req:cookies(Req), {redacted, redacted}},
+            {{ok, ~"password=SECRET", Secret}, {ok, redacted, redacted}},
+            {{~"SECRET", Secret}, {redacted, redacted}},
+            {[refused, ~"SECRET", Secret], [refused, redacted, redacted]},
+            {#{told => ~"SECRET", by => me, req => Secret}, #{
+                told => redacted, by => me, req => redacted
+            }},
+            {
+                {refused, {missing_role, admin, ~"SECRET"}, 403, Secret},
+                {refused, {missing_role, admin, redacted}, 403, redacted}
+            },
+            {maps:without([raw], binary_to_term(term_to_binary(Req))), redacted},
+            {#{method => 'GET', headers => h}, #{method => 'GET', headers => h}},
+            {#{method => ~"GET"}, #{method => ~"GET"}},
+            %% An app's own call to another service.
+            {
+                {upstream, {status, 503}, #{method => ~"GET", headers => []}},
+                {upstream, {status, 503}, #{method => ~"GET", headers => []}}
+            }
+        ]
+    ],
+    Cause = fun(Term) -> [{my_app, f, 1, [{error_info, #{module => my_app, cause => Term}}]}] end,
+    ?assertEqual({oops, Cause({no, redacted})}, arizona_error:loggable(oops, Cause({no, Req}))).
+
+%% Without the request around them too: a map of headers, a list of cookies.
+-dialyzer({no_improper_lists, loggable_hides_credentials/1}).
+loggable_hides_credentials(Config) when is_list(Config) ->
+    [
+        ?assertEqual({{told, Expected}, []}, arizona_error:loggable({told, Told}, []))
+     || {Told, Expected} <- [
+            {#{~"cookie" => ~"SECRET", ~"accept" => ~"*/*"}, #{
+                ~"cookie" => redacted, ~"accept" => ~"*/*"
+            }},
+            {[{~"authorization", ~"SECRET"}, {~"host", ~"h"}], [
+                {~"authorization", redacted}, {~"host", ~"h"}
+            ]},
+            {[{~"az_session", ~"SECRET"}, {~"theme", ~"dark"}], [
+                {~"az_session", redacted}, {~"theme", ~"dark"}
+            ]},
+            {#{~"Cookie" => ~"SECRET", authorization => ~"SECRET"}, #{
+                ~"Cookie" => redacted, authorization => redacted
+            }},
+            {{"Set-Cookie", "SECRET"}, {"Set-Cookie", redacted}},
+            {{authorization, denied}, {authorization, denied}},
+            {{error, ~"cookie"}, {error, ~"cookie"}},
+            {{[1 | 2], [$a | b]}, {[1 | 2], [$a | b]}}
+        ]
+    ].
+
 loggable_keeps_a_setting(Config) when is_list(Config) ->
     Core = [{arizona_config, resolve, 1, []}],
     [
         ?assertEqual({Reason, Core}, arizona_error:loggable(Reason, Core))
      || Reason <- [
-            {env_not_set, "VAR"}, {session_too_large, 5000, 4096}, {secret_key_previous_invalid, 2}
+            {env_not_set, "VAR"},
+            {session_too_large, 5000, 4096},
+            {not_storable, session, ~"k", not_json},
+            {secret_key_previous_invalid, 2}
         ]
     ],
     ?assertEqual(
-        {{env_invalid_value, "VAR", '...', integer}, Core},
+        {{env_invalid_value, "VAR", redacted, integer}, Core},
         arizona_error:loggable({env_invalid_value, "VAR", ~"SECRET", integer}, Core)
     ).
 
@@ -462,13 +553,13 @@ loggable_is_cut_to_what_a_log_needs(Config) when is_list(Config) ->
      || Term <- [Deep, Rows, Long, Wide, #{Long => Rows}, {Deep, [Rows | Deep]}, 1 bsl 1000000]
     ],
     %% What fits stays whole.
-    Small = {badmatch, #{~"name" => ~"Ada", ~"tags" => [~"a", [1, 2.5, {ok, nil}]]}},
+    Small = {my_error, #{~"name" => ~"Ada", ~"tags" => [~"a", [1, 2.5, {ok, nil}]]}},
     ?assertEqual({Small, []}, arizona_error:loggable(Small, [])),
     % The stack trace as well, with what OTP says of the value that did not fit.
     Info = #{module => erl_erts_errors, function => format_bs_fail},
     Frame = fun(ErrorInfo) -> {app, f, 3, [{line, 1}, {error_info, ErrorInfo}]} end,
     ?assertEqual(
-        {badarg, [Frame(Info#{cause => {1, binary, type, '...'}}), Frame(Info#{cause => id})]},
+        {badarg, [Frame(Info#{cause => {1, binary, type, redacted}}), Frame(Info#{cause => id})]},
         arizona_error:loggable(badarg, [
             Frame(Info#{cause => {1, binary, type, Deep}}), Frame(Info#{cause => id})
         ])
@@ -476,6 +567,118 @@ loggable_is_cut_to_what_a_log_needs(Config) when is_list(Config) ->
     % A huge integer wherever it stands.
     Nested = lists:foldl(fun(_, Acc) -> [Acc] end, 1 bsl 100000, lists:seq(1, 19)),
     ?assert(Size(arizona_error:loggable({badmatch, Nested}, [])) < 1000).
+
+%% What was looked up may be a token.
+loggable_shows_a_missing_key_that_is_a_name(Config) when is_list(Config) ->
+    [
+        ?assertEqual({{badkey, Shown}, []}, arizona_error:loggable({badkey, Key}, []))
+     || {Key, Shown} <- [
+            {id, id},
+            {5511987654321, redacted},
+            {{session, ~"token9f3b"}, {session, redacted}},
+            {[~"token9f3b"], redacted},
+            {~"user_id", ~"user_id"},
+            {~"Content-Type", ~"Content-Type"},
+            {~"token9f3b", redacted},
+            {~"user\n", redacted},
+            {~"abcdefghijklmnopqrstuv", redacted}
+        ]
+    ],
+    ?assertEqual(
+        {{badkey, id, redacted}, []}, arizona_error:loggable({badkey, id, #{a => secret}}, [])
+    ).
+
+%% A form with one field missing would have all that was typed in the log. The names stay,
+%% and the app's own words where it raises them itself.
+loggable_hides_what_erlang_put_there(Config) when is_list(Config) ->
+    App = [{my_view, handle_event, 3, []}],
+    Payload = #{~"email" => ~"SECRET", ~"password" => ~"SECRET"},
+    Names = #{~"email" => redacted, ~"password" => redacted},
+    [
+        ?assertEqual({Expected, App}, arizona_error:loggable(Reason, App))
+     || {Reason, Expected} <- [
+            {{badmatch, Payload}, {badmatch, Names}},
+            {{badmatch, {error, enoent}}, {badmatch, {error, enoent}}},
+            {{badmatch, #{5511987654321 => a}}, {badmatch, #{redacted => redacted}}},
+            {
+                {badmatch, #{{phone, 5511987654321} => a}},
+                {badmatch, #{{phone, redacted} => redacted}}
+            },
+            {
+                {badmatch, #{~"SECRET@example.org" => a, id => ~"SECRET"}},
+                {badmatch, #{redacted => redacted, id => redacted}}
+            },
+            {{badmatch, {ok, rows, []}}, {badmatch, {ok, rows, []}}},
+            {{badmatch, {error, invalid, ["SECRET"]}}, {badmatch, {error, invalid, redacted}}},
+            {{case_clause, {login, ~"SECRET"}}, {case_clause, {login, redacted}}},
+            {{badmap, ~"SECRET"}, {badmap, redacted}},
+            {{badfun, "SECRET"}, {badfun, redacted}},
+            {{badarity, {fun erlang:node/0, [~"SECRET"]}}, {badarity, {fun erlang:node/0, 1}}},
+            {{badbool, 'and', ~"SECRET"}, {badbool, 'and', redacted}},
+            {{nocatch, {refused, ~"SECRET"}}, {nocatch, {refused, redacted}}},
+            {{my_error, ~"no such user"}, {my_error, ~"no such user"}}
+        ]
+    ].
+
+%% As a called or a linked process ends with it.
+loggable_hides_what_erlang_put_there_below(Config) when is_list(Config) ->
+    Stack = [{my_worker, handle_call, 3, []}],
+    Crash = fun(Value) -> {{badmatch, Value}, Stack} end,
+    ?assertEqual({Crash(redacted), []}, arizona_error:loggable(Crash(~"SECRET"), [])),
+    %% `badarg` can stand beside a value and beside its stacktrace, which stays.
+    ?assertEqual({{badarg, Stack}, []}, arizona_error:loggable({badarg, Stack}, [])),
+    ?assertEqual({{badarg, redacted}, []}, arizona_error:loggable({badarg, ~"SECRET"}, [])),
+    ?assertMatch(
+        {{{{badmatch, redacted}, Stack}, {gen_server, call, _}}, []},
+        arizona_error:loggable({Crash(~"SECRET"), {gen_server, call, [w, ~"SECRET"]}}, [])
+    ).
+
+%% It was given the session, and may put it into its error.
+loggable_hides_what_a_session_store_raises(Config) when is_list(Config) ->
+    Reason = {db_error, down, #{params => [~"SECRET"]}},
+    Store = [{my_db, query, 2, []}, {my_store, get, 1, []}],
+    Req = [{arizona_req, read_session, 1, []}, {my_gate, check, 2, []}],
+    ?assertEqual(
+        {{db_error, down, #{params => redacted}}, Store ++ Req},
+        arizona_error:loggable(Reason, Store ++ Req)
+    ),
+    %% The same of the app's own middleware is its own word.
+    Gate = Store ++ [{arizona_middleware, apply_middlewares, 3, []}],
+    ?assertEqual({Reason, Gate}, arizona_error:loggable(Reason, Gate)).
+
+%% The setting, the dev reloader where it says nothing, and hidden when it can't be read.
+loggable_heeds_the_log_setting(Config) when is_list(Config) ->
+    Reason = {badmatch, ~"SECRET"},
+    Hidden = {{badmatch, redacted}, []},
+    Shown = {Reason, []},
+    Seen = [
+        begin
+            [ok = application:set_env(arizona, Key, Value) || Key := Value <- Env],
+            Result = arizona_error:loggable(Reason, []),
+            [ok = application:unset_env(arizona, Key) || Key := _ <- Env],
+            Result
+        end
+     || Env <- [
+            #{},
+            #{log => #{redact => false}},
+            #{reloader => #{enabled => true, rules => []}},
+            #{reloader => #{enabled => true, rules => []}, log => #{}},
+            #{reloader => #{enabled => true, rules => []}, log => #{redact => true}},
+            #{log => nonsense}
+        ]
+    ],
+    ?assertEqual([Hidden, Shown, Shown, Shown, Hidden, Hidden], Seen).
+
+%% An app's own reason may look like a failed call.
+loggable_keeps_a_reason_that_only_looks_like_a_call(Config) when is_list(Config) ->
+    [
+        ?assertEqual({Reason, []}, arizona_error:loggable(Reason, []))
+     || Reason <- [
+            {my_error, {error, invalid, ["email is taken"]}},
+            {refused, {error, db_down, "connection refused"}},
+            {gone, {ok, rows, []}}
+        ]
+    ].
 
 clip_shortens_a_long_string(Config) when is_list(Config) ->
     ?assertEqual(~"short", arizona_error:clip(~"short")),

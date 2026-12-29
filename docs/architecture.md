@@ -2955,7 +2955,7 @@ What to watch for:
     (on a listener serving a reload route) a stashed hot-reload error, logged with
     `request_id=<Id>` in its text, the request carrying `cache-control: no-store` (replacing a
     stashed one). The line names the binding keys and leaves their values out, as every crash
-    line core writes does unless the dev reloader is on (`arizona_error:loggable/2`).
+    line core writes does (see [What a crash writes to the log](#what-a-crash-writes-to-the-log)).
     With no listener `error_template` the body is plain text naming the ID
     (`arizona_error:error_text/1`), never the crash. A named template is handed the route
     bindings, `request_id` and the whole crash as `error_info`; core's
@@ -2968,6 +2968,73 @@ What to watch for:
 
 `arizona_roadrunner_http` consumes this helper and maps the three result shapes into roadrunner's
 reply tuple.
+
+## What a crash writes to the log
+
+What users type, the session and the request reach a crash through its reason and its arguments.
+So the log says what went wrong and where, and leaves the values out (`arizona_error:loggable/2`,
+for pages, live processes, WebSockets, MCP and, through the adapters, controllers):
+
+| The app's code | In the log |
+| -------------- | ---------- |
+| `#{~"name" := N} = Payload` | `{badmatch, #{~"email" => redacted, ~"password" => redacted}}` |
+| `{ok, _} = {error, enoent}` | `{badmatch, {error, enoent}}` |
+| `{ok, _} = {error, ~"no such user"}` | `{badmatch, {error, redacted}}` |
+| `error({no_such_user, ~"ada"})` | `{no_such_user, ~"ada"}` |
+
+- **What Erlang puts into an error by itself** (`badmatch`, `case_clause`, `badmap`, `badfun` and
+  the like) keeps its atoms, the form of a tuple and the names of a map that read like one: a
+  map can be keyed by e-mails or tokens. Numbers are hidden too, but for a controller on
+  Roadrunner, whose log keeps those of up to nine digits.
+- **What the app raises, throws or exits with in its own words** is written as it is, so keep
+  secrets out of it. Hidden even there: a request, with what was read from it beside it, a cookie or
+  authorization header, a missing key that does not read like a name, and what a session store
+  raises.
+- **The stack trace** has the number of arguments, not the arguments.
+- **`redacted`** is a hidden value, and `'...'` a cut one: a term is written 20 levels deep and up to
+  1000 elements, since printing a deeply nested one takes the square of its depth.
+
+### Seeing the values
+
+With the dev reloader on, the log shows the values. Without it, one setting does:
+
+```erlang
+{arizona, [{log, #{redact => false}}]}
+```
+
+On Cowboy, a request and a cookie in what a controller throws stay hidden even then, as a
+middleware may answer with it.
+
+`redact` is `true` when it is not set and the reloader is off. An explicit value wins over the
+reloader, either way. Another key in `log` stops the start. The whole request can stand in the log
+then, with its cookies, so it is no setting for production. `arizona_roadrunner` passes it on to
+Roadrunner's own option `log`; one in `proto_opts` wins there for what Roadrunner writes.
+
+### What the app still gets
+
+Only the log is redacted. An `error_template` gets the whole crash, and a `try` in the app's code
+catches it as it was raised. Roadrunner's `request_exception` event gets the values of a failed match
+too, but not what is hidden even in the app's own words, nor the arguments.
+To log a value on purpose, catch the error where you know what is in it:
+
+```erlang
+handle_event(~"import", #{~"file" := File}, Bindings) ->
+    try my_import:run(File) of
+        Count -> {Bindings#{count => Count}, #{}, []}
+    catch
+        error:{badmatch, {error, {line, Line, Why}}} ->
+            logger:error("import stopped at line ~b: ~ts", [Line, Why]),
+            {Bindings#{failed_at => Line}, #{}, []}
+    end.
+```
+
+Two places get what the log gets, since OTP prints the very reason a process ends with: a process
+of the app that links or monitors a live page's process, and Cowboy's stream handlers and metrics.
+With `redact => false` they get the whole.
+
+A process of the app's own is the app's: when a `gen_server` crashes, OTP writes its last message
+and its state, so a form that was sent to it is in that report. Its `format_status/1` can leave them
+out.
 
 ## API -- `arizona_ws.erl`
 

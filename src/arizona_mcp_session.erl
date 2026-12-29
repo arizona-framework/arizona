@@ -276,7 +276,7 @@ stop(Pid) ->
     SessionOpts :: session_opts().
 init(Args) ->
     try
-        loggable(fun() -> do_init(Args) end)
+        arizona_error:with_loggable_crash(fun() -> do_init(Args) end)
     catch
         Class:Reason:Stacktrace ->
             ok = arizona_error:hide_values(),
@@ -305,7 +305,7 @@ handle_info(Info, State) ->
 -spec terminate(term(), state()) -> ok.
 terminate(Reason, State) ->
     try
-        loggable(fun() -> do_terminate(Reason, State) end)
+        arizona_error:with_loggable_crash(fun() -> do_terminate(Reason, State) end)
     after
         ok = arizona_error:hide_values()
     end.
@@ -326,17 +326,9 @@ format_status(Status) ->
 %% A `throw` in one of these is gen_server's to take for the return value.
 loggable_callback(Callback, Fun) ->
     try
-        loggable(Fun)
+        arizona_error:with_loggable_crash(Fun)
     catch
         throw:Value -> arizona_error:rethrow_loggable(Callback, Value)
-    end.
-
-loggable(Fun) ->
-    try
-        Fun()
-    catch
-        error:Reason:Stacktrace -> arizona_error:reraise_loggable(error, Reason, Stacktrace);
-        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace)
     end.
 
 do_init({SessionId, Session, SessionOpts}) ->

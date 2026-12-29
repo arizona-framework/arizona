@@ -179,7 +179,9 @@ dispatch(#{middlewares := Middlewares} = Route, ArzReq, Adapter) ->
     ok = logger:update_process_metadata(#{request_id => arizona_req:request_id(ArzReq)}),
     case arizona_middleware:apply_middlewares(Middlewares, ArzReq, #{}) of
         {halt, HaltReq} ->
-            {Status, Headers} = arizona_req:halt_reply(HaltReq),
+            {Status, Headers} = arizona_error:with_loggable_crash(fun() ->
+                arizona_req:halt_reply(HaltReq)
+            end),
             {{Status, Headers, <<>>}, HaltReq};
         {cont, ArzReq1, Bindings} ->
             #{handler := Handler, action := Action, state := State} = Route,
@@ -190,7 +192,10 @@ dispatch(#{middlewares := Middlewares} = Route, ArzReq, Adapter) ->
             ok = check_reply(Handler, Reply),
             ok = check_supported(Reply, Adapter),
             Own = without_request_id(Reply),
-            {with_flush(Own, arizona_req:flush(ArzReq3)), ArzReq3}
+            %% A session or a cookie that cannot be written holds what the user must not
+            %% find in the log, and the server logs a crash here.
+            Lines = arizona_error:with_loggable_crash(fun() -> arizona_req:flush(ArzReq3) end),
+            {with_flush(Own, Lines), ArzReq3}
     end.
 
 -doc """
@@ -372,7 +377,9 @@ dispatch_action(Handler, Action, ArzReq, Ctx) ->
 
 check_reply(_Handler, {Status, Headers, _Body}) when ?IS_STATUS(Status) ->
     check_headers(Headers);
-check_reply(_Handler, {stream, Status, Headers, _Fun}) when ?IS_STATUS(Status) ->
+check_reply(_Handler, {stream, Status, Headers, Fun}) when
+    ?IS_STATUS(Status), is_function(Fun, 1)
+->
     check_headers(Headers);
 check_reply(_Handler, {sendfile, Status, Headers, _Spec}) when ?IS_STATUS(Status) ->
     check_headers(Headers);

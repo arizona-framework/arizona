@@ -21,8 +21,13 @@
     server_adapter_runs_the_listener_lifecycle/1,
     reload_recompiles_every_registered_adapter/1,
     boot_fails_without_an_adapter/1,
-    boot_fails_on_an_adapter_that_is_not_loadable/1
+    boot_fails_on_a_bad_log_setting/1,
+    boot_fails_on_an_adapter_that_is_not_loadable/1,
+    failed_boot_tells_no_secret/1
 ]).
+
+%% logger handler callback
+-export([log/2]).
 
 all() ->
     [
@@ -39,7 +44,9 @@ all() ->
         server_adapter_runs_the_listener_lifecycle,
         reload_recompiles_every_registered_adapter,
         boot_fails_without_an_adapter,
-        boot_fails_on_an_adapter_that_is_not_loadable
+        boot_fails_on_a_bad_log_setting,
+        boot_fails_on_an_adapter_that_is_not_loadable,
+        failed_boot_tells_no_secret
     ].
 
 init_per_testcase(boot_with_server_and_reloader = TC, Config) ->
@@ -56,7 +63,9 @@ init_per_testcase(boot_with_server_and_reloader = TC, Config) ->
     Config;
 init_per_testcase(TC, Config) when
     TC =:= boot_fails_without_an_adapter;
-    TC =:= boot_fails_on_an_adapter_that_is_not_loadable
+    TC =:= boot_fails_on_a_bad_log_setting;
+    TC =:= boot_fails_on_an_adapter_that_is_not_loadable;
+    TC =:= failed_boot_tells_no_secret
 ->
     Config;
 init_per_testcase(boot_without_config, Config) ->
@@ -142,9 +151,13 @@ end_per_testcase(TC, Config) when
     persistent_term:put(arizona_server_adapters, proplists:get_value(registered, Config)),
     true = persistent_term:erase({arizona_fake_server, notify}),
     Config;
+end_per_testcase(boot_fails_on_a_bad_log_setting, Config) ->
+    ok = unset_env(log),
+    Config;
 end_per_testcase(TC, Config) when
     TC =:= boot_fails_without_an_adapter;
-    TC =:= boot_fails_on_an_adapter_that_is_not_loadable
+    TC =:= boot_fails_on_an_adapter_that_is_not_loadable;
+    TC =:= failed_boot_tells_no_secret
 ->
     %% The boot failed, so there is no application to stop.
     ok = unset_env(server),
@@ -201,6 +214,25 @@ server_adapter_runs_the_listener_lifecycle(Config) when is_list(Config) ->
 
 %% Arizona ships no server, so a `server` env without an `adapter` has nothing to
 %% fall back on: the boot fails, naming what to add, rather than serving nothing.
+%% A key nobody knows would leave the author sure of a setting that does nothing.
+boot_fails_on_a_bad_log_setting(Config) when is_list(Config) ->
+    [
+        begin
+            ok = application:set_env(arizona, log, Log),
+            {error, {arizona, Failure}} = application:ensure_all_started(arizona),
+            ok = application:unset_env(arizona, log),
+            Text = lists:flatten(io_lib:format("~0tp", [Failure])),
+            ?assertNotEqual({Log, nomatch}, {Log, string:find(Text, Said)})
+        end
+     || {Log, Said} <- [
+            {#{redcat => false}, "{bad_log,{unknown,[redcat]}}"},
+            {#{redact => no}, "{bad_log,redact}"},
+            {[{redact, false}], "{bad_log,not_a_map}"}
+        ]
+    ],
+    #{general := Text} = arizona_app:format_error({bad_log, {unknown, [redcat]}}, []),
+    ?assertNotEqual(nomatch, string:find(unicode:characters_to_list(Text), "redact")).
+
 boot_fails_without_an_adapter(Config) when is_list(Config) ->
     ok = application:set_env(arizona, server, maps:remove(adapter, server_opts())),
     Result = application:ensure_all_started(arizona),
@@ -224,6 +256,46 @@ mentions(Term, List) when is_list(List) ->
     lists:any(fun(E) -> mentions(Term, E) end, List);
 mentions(_Term, _Other) ->
     false.
+
+%% The `server` env may hold a TLS key and its password; a boot that fails on another
+%% option must show them neither in what it returns nor in any report.
+failed_boot_tells_no_secret(Config) when is_list(Config) ->
+    Tls = [{key, {'PrivateKeyInfo', ~"S3CRETKEY"}}, {password, "S3CRETPASS"}],
+    Opts = #{scheme => https, tls => Tls, routes => []},
+    ok = logger:add_handler(?MODULE, ?MODULE, #{config => self()}),
+    try
+        [
+            begin
+                ok = application:set_env(arizona, server, Server),
+                {error, _} = Result = application:ensure_all_started(arizona),
+                ?assert(mentions(Reason, Result)),
+                Reports = reports(),
+                ?assertNotEqual([], Reports),
+                Told = lists:flatten(io_lib:format("~0tp", [{Result, Reports}])),
+                [?assertEqual(nomatch, string:find(Told, S)) || S <- ["S3CRETKEY", "S3CRETPASS"]]
+            end
+         || {Reason, Server} <:- [
+                {missing_server_adapter, Opts},
+                {{unknown_server_adapter, arizona_no_such_server}, Opts#{
+                    adapter => arizona_no_such_server
+                }},
+                {{badkey, no_such_option}, Opts#{adapter => arizona_crashing_server}}
+            ]
+        ]
+    after
+        ok = logger:remove_handler(?MODULE),
+        ok = application:unset_env(arizona, server)
+    end.
+
+log(Event, #{config := Pid}) ->
+    Pid ! {?MODULE, Event}.
+
+%% Every report until none comes for a while: the boot's come from other processes.
+reports() ->
+    receive
+        {?MODULE, Event} -> [Event | reports()]
+    after 200 -> []
+    end.
 
 %% A hot reload refreshes the routes of every adapter that ran a listener, not
 %% only roadrunner's.

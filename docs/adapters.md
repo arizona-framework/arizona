@@ -268,7 +268,9 @@ handler relies on a link to stop a streaming tool when its connection dies).
 Serve `arizona_route:asset_dir/1` with your server's static handler, from the `*path` capture:
 `GET` and `HEAD` only (`405` otherwise), `404` for a missing file, nothing outside the directory
 under any spelling of `..` or through a symlink whose target lies outside it, and the route's
-`cache_control` option, when set, on a cacheable `200` only.
+`cache_control` option, when set, on a cacheable `200` only. Arizona's own files, a route whose
+source is `{priv_dir, arizona, _}`, go out with `cache-control: no-cache` when it isn't set: their
+names stay the same, so a browser would go on with the last version's client after an upgrade.
 
 The route's `cache_ttl_ms` option is leave, not a duty: a server that can keep what it read of a
 file may do so for that long, and an adapter whose server cannot ignores it. Without it every

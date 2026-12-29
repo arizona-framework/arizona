@@ -105,7 +105,7 @@ is unset.
 -spec encode(Flash) -> binary() when
     Flash :: arizona_req:flash().
 encode(Flash) ->
-    arizona_crypto:sign(?PURPOSE, iolist_to_binary(json:encode(Flash)), #{ttl => ?MAX_AGE}).
+    arizona_crypto:sign(?PURPOSE, arizona_session:to_json(flash, Flash), #{ttl => ?MAX_AGE}).
 
 -doc """
 Decodes and verifies a cookie value into a flash map, returning `#{}` when the

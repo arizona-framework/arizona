@@ -63,6 +63,7 @@ server-side store is the place for large, long-lived, or instantly-revocable sta
 -export([set_marked_cookie/2]).
 -export([decode_marked/1]).
 -export([is_reserved/1]).
+-export([to_json/2]).
 -export([format_error/2]).
 
 %% --------------------------------------------------------------------
@@ -147,7 +148,7 @@ failure at write time instead of a cookie the browser silently drops.
 -spec encode(Session) -> binary() when
     Session :: arizona_req:session().
 encode(Session) ->
-    Payload = iolist_to_binary(json:encode(Session)),
+    Payload = to_json(session, Session),
     Cookie = arizona_crypto:encrypt(?PURPOSE, Payload, #{ttl => max_age()}),
     Limit = max_bytes(),
     case cookie_overhead() + byte_size(Cookie) of
@@ -168,6 +169,18 @@ the value is tampered, malformed, or its baked-in expiry has passed.
 decode(Value) ->
     {Session, _Mark} = decode_marked(Value),
     Session.
+
+%% Internal use only -- the JSON of a session or a flash. The error for a value that has none
+%% names its key and why, never the value.
+-doc false.
+-spec to_json(Kind, Map) -> binary() when
+    Kind :: session | flash,
+    Map :: #{atom() | binary() => term()}.
+to_json(Kind, Map) ->
+    case try_json(Map) of
+        {ok, Json} -> Json;
+        {error, _Why} -> raise_not_storable(Kind, Map)
+    end.
 
 -doc "The `Set-Cookie` tuple that carries `Session` to the next request.".
 -spec set_cookie(Session) -> {binary(), binary(), arizona_req:resp_cookie_opts()} when
@@ -311,6 +324,14 @@ format_error({session_too_large, Size, Limit}, _ST) ->
                 "`session_max_bytes` application env.",
                 [Size, Limit]
             )
+    };
+format_error({not_storable, Kind, Key, Why}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the ~ts value under ~0tp cannot be stored: ~ts. It is kept as JSON, which holds "
+            "UTF-8 binaries, numbers, booleans, atoms, lists and maps.",
+            [Kind, Key, not_storable(Why)]
+        )
     }.
 
 %% --------------------------------------------------------------------
@@ -333,6 +354,26 @@ decode_payload(Value) ->
             end;
         error ->
             #{}
+    end.
+
+not_storable(not_utf8) -> ~"it holds a binary that is not UTF-8";
+not_storable(not_json) -> ~"it holds a term JSON has no form for, such as a tuple or a pid".
+
+%% Whose value it is, `json` does not say, and what it raises holds the value itself.
+raise_not_storable(Kind, Map) ->
+    [{Key, Why} | _] = [
+        {Key, Why}
+     || Key := Value <- Map, {error, Why} <- [try_json(#{Key => Value})]
+    ],
+    erlang:error({not_storable, Kind, Key, Why}, none, [{error_info, #{module => ?MODULE}}]).
+
+try_json(Map) ->
+    try
+        {ok, iolist_to_binary(json:encode(Map))}
+    catch
+        error:{invalid_byte, _} -> {error, not_utf8};
+        error:unexpected_end -> {error, not_utf8};
+        error:_ -> {error, not_json}
     end.
 
 %% Maximum serialized `Set-Cookie` line size in bytes (default 4096, the ~4KB

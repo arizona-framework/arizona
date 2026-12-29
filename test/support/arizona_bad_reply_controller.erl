@@ -13,6 +13,7 @@ refusal that came after the flush would have committed it.
 -export([bad_header/2]).
 -export([bad_headers/2]).
 -export([bad_status/2]).
+-export([stream_without_fun/2]).
 -export([bad_stream_header/2]).
 -export([improper_headers/2]).
 
@@ -69,3 +70,7 @@ improper_headers(Req, _Ctx) ->
     %% Built on purpose: a list whose tail is no list.
     Headers = lists:append([{~"x-a", ~"1"}], tail),
     {{200, Headers, <<>>}, arizona_req:put_session(Req, ~"k", ~"v")}.
+
+%% Known before the status is sent.
+stream_without_fun(Req, _Ctx) ->
+    {{stream, 200, [], ~"no fun"}, Req}.

@@ -137,8 +137,9 @@ resolve({env, Var, Default}) when is_list(Var) ->
     resolve_env(Var, {default, Default, default_type(Var, Default)});
 resolve(Map) when is_map(Map) ->
     #{K => resolve(V) || K := V <- Map};
-resolve(List) when is_list(List) ->
-    [resolve(E) || E <- List];
+%% Not a comprehension: its error on an improper list would hold what follows the bar.
+resolve([Head | Tail]) ->
+    [resolve(Head) | resolve(Tail)];
 resolve({A, B}) ->
     {resolve(A), resolve(B)};
 resolve(Other) ->
@@ -168,22 +169,22 @@ format_error({env_not_set, Var}, _ST) ->
                 [Var, Var, Var]
             )
     };
-format_error({unsupported_default, Var, Default}, _ST) ->
+format_error({unsupported_default, Var, Type}, _ST) ->
     #{
         general =>
             io_lib:format(
-                "`{env, ~tp, Default}` has a default of an unsupported type: ~tp; the "
+                "`{env, ~tp, Default}` has a default of an unsupported type, a ~ts; the "
                 "default's type picks how the variable is coerced, so it must be an "
                 "integer, float, boolean, atom, binary, string, or a list of binaries",
-                [Var, Default]
+                [Var, Type]
             )
     };
-format_error({env_invalid_value, Var, Value, Type}, _ST) ->
+format_error({env_invalid_value, Var, _Hidden, Type}, _ST) ->
     #{
         general =>
             io_lib:format(
-                "environment variable ~ts=~tp is not a valid ~ts",
-                [Var, Value, type_label(Type)]
+                "the value of the environment variable ~ts is not a valid ~ts",
+                [Var, type_label(Type)]
             )
     }.
 
@@ -217,7 +218,7 @@ coerce(Var, Value, {default, _Default, Type}) ->
     try
         convert(Type, Value)
     catch
-        error:_ -> invalid(Var, Value, Type)
+        error:_ -> invalid(Var, Type)
     end.
 
 %% The coercion target inferred from the default's type. `is_boolean` is checked
@@ -236,10 +237,16 @@ default_type(_Var, []) ->
     binary_list;
 default_type(_Var, [H | _]) when is_binary(H) -> binary_list;
 default_type(_Var, [H | _]) when is_integer(H) -> string;
+%% Without the default in the error: it can be a key.
 default_type(Var, Default) ->
     erlang:error(
-        {unsupported_default, Var, Default}, [Var], [{error_info, #{module => ?MODULE}}]
+        {unsupported_default, Var, term_type(Default)}, [Var], [{error_info, #{module => ?MODULE}}]
     ).
+
+term_type(Term) when is_map(Term) -> map;
+term_type(Term) when is_tuple(Term) -> tuple;
+term_type(Term) when is_list(Term) -> list;
+term_type(_Term) -> term.
 
 %% Only integer/float/boolean/atom can fail to convert (and are re-raised as
 %% `env_invalid_value`); binary/binary_list/string always succeed.
@@ -251,9 +258,11 @@ convert(atom, Value) -> list_to_existing_atom(Value);
 convert(binary_list, Value) -> comma_split(Value);
 convert(string, Value) -> Value.
 
-invalid(Var, Value, Type) ->
+%% Without the value: a password whose default has another type ends up here, and the
+%% report of the failed start prints the reason.
+invalid(Var, Type) ->
     erlang:error(
-        {env_invalid_value, Var, Value, Type}, [Var], [{error_info, #{module => ?MODULE}}]
+        {env_invalid_value, Var, redacted, Type}, [Var], [{error_info, #{module => ?MODULE}}]
     ).
 
 type_label(integer) -> "integer";

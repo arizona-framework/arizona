@@ -247,7 +247,7 @@ compile_routes_asset_priv_dir(Config) ->
     {Handler, Opts} = route_match(<<"/priv/arizona.min.js">>),
     ExpectedDir = filename:join(code:priv_dir(arizona), "static/assets/js"),
     ?assertEqual(?config(static_handler, Config), Handler),
-    ?assertEqual(static_state(#{dir => ExpectedDir}), Opts).
+    ?assertEqual(static_state(#{dir => ExpectedDir, cache_control => ~"no-cache"}), Opts).
 
 compile_routes_asset_cache_control(Config) ->
     %% The 4-tuple asset form threads `cache_control` into roadrunner_static's

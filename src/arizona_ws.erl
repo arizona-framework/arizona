@@ -182,7 +182,9 @@ script learns nothing.
 upgrade(QS, Adapter, AdapterState) ->
     case prepare(QS, Adapter, AdapterState) of
         {halt, HaltReq} ->
-            {Status, Headers} = arizona_req:halt_reply(HaltReq),
+            {Status, Headers} = arizona_error:with_loggable_crash(fun() ->
+                arizona_req:halt_reply(HaltReq)
+            end),
             case asks_refusal(QS) andalso is_refusal(Status, HaltReq) of
                 true ->
                     Lines = [Line || {Name, _} = Line <:- Headers, Name =/= ~"location"],
@@ -193,7 +195,10 @@ upgrade(QS, Adapter, AdapterState) ->
         not_found ->
             {reply, 404, [], AdapterState};
         {cont, #{req := ArzReq} = State} ->
-            {upgrade, arizona_req:flush(ArzReq), State}
+            %% A session or a cookie that cannot be written holds what the user must not
+            %% find in the log, and the server logs a crash here.
+            Lines = arizona_error:with_loggable_crash(fun() -> arizona_req:flush(ArzReq) end),
+            {upgrade, Lines, State}
     end.
 
 -doc """

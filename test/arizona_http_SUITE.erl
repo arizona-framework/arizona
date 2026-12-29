@@ -29,6 +29,7 @@
 -export([template_answer_is_checked/1]).
 -export([crashing_template_answers_plain_text/1]).
 -export([crash_log_holds_no_binding/1]).
+-export([crash_log_holds_no_request/1]).
 -export([report_hands_a_backend_the_crash/1]).
 -export([backend_without_the_callback_answers_plain_text/1]).
 -export([middleware_crash_answers_the_500/1]).
@@ -94,6 +95,7 @@ groups() ->
             template_answer_is_checked,
             crashing_template_answers_plain_text,
             crash_log_holds_no_binding,
+            crash_log_holds_no_request,
             crash_log_carries_the_request_id,
             reply_redirect_leaves_session_and_flash,
             render_crash_commits_the_middleware_session,
@@ -761,6 +763,41 @@ cache_rules(Cookies, Middlewares) ->
 
 %% The crash line names the request ID in its text (a default formatter prints
 %% no metadata), flagged so for `arizona_log_formatter`, and the process carries it.
+%% A middleware's failed match on the request, or one it throws, holds the visitor's cookies.
+%% Raised with an app's frame: a module of the tests counts as core's, whose reasons keep no
+%% value at all.
+crash_log_holds_no_request(Config) when is_list(Config) ->
+    App = [{my_app_gate, check, 2, []}, {arizona_middleware, apply_middlewares, 3, []}],
+    [
+        begin
+            {Logs, _} = with_logs(fun() ->
+                Gate = fun(Req, _B) -> erlang:raise(Class, Reason(with_cookie(Req)), App) end,
+                render_crash(arizona_about, (crash_opts())#{middlewares => [Gate]})
+            end),
+            Text = iolist_to_binary(Logs),
+            ?assertMatch({Name, {_, _}}, {Name, binary:match(Text, atom_to_binary(Name))}),
+            ?assertMatch({Name, {_, _}}, {Name, binary:match(Text, ~"app's own words")}),
+            ?assertEqual({Name, nomatch}, {Name, binary:match(Text, ~"S3CRET")})
+        end
+     || {Class, Name, Reason} <- [
+            {error, told, fun(Req) -> {told, {~"app's own words", {ok, Req}}} end},
+            {throw, refused, fun(Req) -> {refused, ~"app's own words", #{req => [Req]}} end},
+            {exit, gone, fun(Req) -> {gone, ~"app's own words", [arizona_req:raw(Req)]} end},
+            {error, untold, fun(Req) ->
+                {untold, [~"app's own words", arizona_req:cookies(Req)]}
+            end}
+        ]
+    ].
+
+%% Its own and its server's, which Cowboy and Roadrunner both give a method and headers.
+with_cookie(Req) ->
+    Secret = {~"cookie", ~"az_session=S3CRET"},
+    Req#{
+        raw := #{method => ~"GET", version => {1, 1}, headers => [Secret]},
+        cookies => [Secret],
+        session_in => #{~"token" => ~"S3CRET"}
+    }.
+
 crash_log_carries_the_request_id(Config) when is_list(Config) ->
     {Events, _} = with_events(fun() -> render_crash(arizona_crashable, crash_opts()) end),
     [#{msg := {Format, Args}, meta := Meta}] = [

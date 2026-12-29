@@ -34,6 +34,7 @@ Utilities consumed across the framework:
 -export([format_loc/1]).
 -export([loggable/2]).
 -export([reraise_loggable/3]).
+-export([with_loggable_crash/1]).
 -export([rethrow_loggable/2]).
 -export([hide_values/0]).
 -export([shows_values/0]).
@@ -57,8 +58,19 @@ Utilities consumed across the framework:
 %% different for a long one.
 -define(MAX_DISTANCE, 2).
 
+%% For a value that is left out. `'...'` is where a term is cut, as in Erlang's own output.
+-define(HIDDEN, redacted).
 %% What a log line holds at most of a term.
 -define(MAX_DEPTH, 20).
+-define(IS_VALUE_KIND(Kind),
+    (Kind =:= badmatch orelse Kind =:= case_clause orelse Kind =:= try_clause orelse
+        Kind =:= else_clause orelse Kind =:= with_clause orelse Kind =:= badmap orelse
+        Kind =:= badfun orelse
+        Kind =:= badrecord orelse Kind =:= bad_generator orelse Kind =:= bad_generators orelse
+        Kind =:= bad_filter orelse Kind =:= nocatch)
+).
+%% The longest name of a header or a cookie that is looked at.
+-define(MAX_NAME, 32).
 -define(MAX_ITEMS, 1000).
 -define(MAX_INTEGER, (1 bsl 1024)).
 
@@ -304,16 +316,20 @@ that fails in its code, as on a callback returning the wrong shape -- the reason
 its names (the handler, the event, the binding keys, the view's `id`) and loses its
 values (`shape/1`). Every stack frame keeps its arity instead of its arguments.
 
-A reason raised in the app's own code, a failed match there (`{badmatch, Value}`)
-included, is the app's to word and is kept, as is a value it throws or exits with. The
-one exception is `{unsupported_type, Value}`, what `json:encode/1` raises for a value it
-cannot write: it is shaped wherever it was raised.
+What an app raises, throws or exits with in its own words is the app's and is kept. What
+Erlang puts into an error by itself is not, wherever it was raised: `{badmatch, Value}`,
+`{case_clause, Value}`, `{badmap, Value}` and the like keep the atoms, the form of a tuple
+and the names of a map that read like one, so `{badmatch, {error, enoent}}` stays as it
+is. Hidden as well are what `json:encode/1` could not write, a missing key that does not
+read like a name, what a session store raises, a request with what was read from it beside
+it, and a cookie or authorization header.
 
 Both are cut at a depth of 20 and at 1000 elements, with `'...'` where. A failed match on
 an event's payload holds all of what the client sent, and printing it with `~p` takes the
 square of its depth.
 
-With the dev reloader on (`arizona_reloader:enabled/0`) both are returned whole.
+With `{log, #{redact => false}}` in the `arizona` env, or the dev reloader on
+(`arizona_reloader:enabled/0`) and no `redact` set, both are returned whole.
 """.
 -spec loggable(Reason, Stacktrace) -> {term(), erlang:stacktrace()} when
     Reason :: term(),
@@ -326,7 +342,8 @@ loggable(Reason, Stacktrace) ->
             %% An app may raise or exit with anything, and a crash here would replace
             %% the one being logged.
             try
-                {limit(loggable_reason(Reason, Stacktrace)), loggable_stack(Reason, Stacktrace)}
+                Loggable = without_requests(loggable_reason(Reason, Stacktrace)),
+                {limit(Loggable), loggable_stack(Reason, Stacktrace)}
             catch
                 _:_ -> {shape(Reason), []}
             end
@@ -344,6 +361,19 @@ reason carries both to whoever is linked or asked for the stop.
 reraise_loggable(Class, Reason0, Stacktrace0) ->
     {Reason, Stacktrace} = loggable(Reason0, Stacktrace0),
     erlang:raise(Class, Reason, Stacktrace).
+
+-doc """
+Runs `Fun`, whose crash is re-raised with what may be logged of it (`reraise_loggable/3`).
+What `Fun` throws passes.
+""".
+-spec with_loggable_crash(fun(() -> Result)) -> Result.
+with_loggable_crash(Fun) ->
+    try
+        Fun()
+    catch
+        error:Reason:Stacktrace -> reraise_loggable(error, Reason, Stacktrace);
+        exit:Reason:Stacktrace -> reraise_loggable(exit, Reason, Stacktrace)
+    end.
 
 -doc """
 Rethrows what the gen_server callback `Callback` threw. OTP takes it for the callback's
@@ -415,30 +445,33 @@ hide_values() ->
 -doc "Whether a log line may hold values: in dev mode only (see `loggable/2`).".
 -spec shows_values() -> boolean().
 shows_values() ->
-    %% Asked while a crash is handled, which a bad `reloader` env must not replace.
+    %% Asked while a crash is handled, which a bad `log` or `reloader` env must not replace.
     try
-        arizona_reloader:enabled()
+        case arizona_config:get_env(log, #{}) of
+            #{redact := Redact} -> not Redact;
+            #{} -> arizona_reloader:enabled()
+        end
     catch
         _:_ -> false
     end.
 
 -doc """
 `Term` without its values: an atom or a fun as it is, a map with its keys and its
-`id`, a tuple with its elements shaped likewise, anything else `'...'`.
+`id`, a tuple with its elements shaped likewise, anything else `redacted`.
 """.
 -spec shape(Term) -> term() when
     Term :: term().
 shape(Term) ->
     limit(shaped(Term)).
 
-shaped(Term) when is_atom(Term); is_function(Term) ->
+shaped(Term) when is_atom(Term); is_function(Term); Term =:= [] ->
     Term;
 shaped(Term) when is_map(Term) ->
     #{K => shape_value(K, V) || K := V <- Term};
 shaped(Term) when is_tuple(Term) ->
     list_to_tuple([shaped(E) || E <- tuple_to_list(Term)]);
 shaped(_Term) ->
-    '...'.
+    ?HIDDEN.
 
 -doc """
 The first bytes of a client's string, which can be as long as a frame. Print it with
@@ -463,7 +496,7 @@ drop_messages(N) ->
     end.
 
 shape_value(id, Id) when is_binary(Id); is_atom(Id) -> clip(Id);
-shape_value(_Key, _Value) -> '...'.
+shape_value(_Key, _Value) -> ?HIDDEN.
 
 loggable_reason({arizona_loc, Loc, Reason}, Stacktrace) ->
     {arizona_loc, Loc, loggable_reason(Reason, Stacktrace)};
@@ -477,20 +510,44 @@ loggable_reason({duplicate_view_id, ViewId, First, Second}, _Stacktrace) ->
 loggable_reason({unhandled_drain, Mod, Deadline, Bindings}, _Stacktrace) ->
     {unhandled_drain, Mod, Deadline, shape(Bindings)};
 loggable_reason({env_invalid_value, Var, _Value, Type}, _Stacktrace) ->
-    {env_invalid_value, Var, '...', Type};
+    {env_invalid_value, Var, ?HIDDEN, Type};
 %% By name: a nested value fills the stacktrace with `json`, so nothing there tells whose
 %% it is.
 loggable_reason({unsupported_type, Value}, _Stacktrace) ->
     {unsupported_type, shape(Value)};
+loggable_reason({badkey, Key}, _Stacktrace) ->
+    {badkey, missing_key(Key)};
+%% Elixir's `map.key` brings the map along.
+loggable_reason({badkey, Key, _Value}, _Stacktrace) ->
+    {badkey, missing_key(Key), ?HIDDEN};
+%% What Erlang puts there by itself, wherever it was raised: a match on a form that lacks one
+%% field holds all that was typed.
+loggable_reason({Kind, Value}, _Stacktrace) when ?IS_VALUE_KIND(Kind) ->
+    {Kind, outline(without_requests(Value))};
+loggable_reason({badarity, {Fun, Args}}, _Stacktrace) when is_integer(length(Args)) ->
+    {badarity, {Fun, length(Args)}};
+%% Elixir's `%User{Value | ...}`.
+loggable_reason({badstruct, Struct, Value}, _Stacktrace) ->
+    {badstruct, Struct, outline(Value)};
+%% Elixir raises it itself, with the map that lacks the key.
+loggable_reason(#{'__struct__' := 'Elixir.KeyError', key := Key, term := _} = Error, _Stacktrace) ->
+    Error#{key := missing_key(Key), term := ?HIDDEN};
+%% From a function that `erpc` called.
+loggable_reason({exception, Reason, Stacktrace}, _Outer) when is_integer(length(Stacktrace)) ->
+    {exception, loggable_reason(Reason, Stacktrace), loggable_stack(Reason, Stacktrace)};
+%% Elixir's `Value and ...`.
+loggable_reason({badbool, Operator, Value}, _Stacktrace) ->
+    {badbool, Operator, outline(Value)};
 loggable_reason({markup_in_raw_text, Tag, Value}, _Stacktrace) ->
     {markup_in_raw_text, Tag, shape(Value)};
-%% These hold an arity, a byte and its offset, a size or a setting: nobody's data.
+%% These hold an arity, a byte and its offset, a size, a key or a setting: nobody's data.
 loggable_reason(Reason, _Stacktrace) when
     element(1, Reason) =:= missing_callback;
     element(1, Reason) =:= missing_action;
     element(1, Reason) =:= non_utf8_render;
     element(1, Reason) =:= env_not_set;
     element(1, Reason) =:= session_too_large;
+    element(1, Reason) =:= not_storable;
     element(1, Reason) =:= secret_key_previous_invalid;
     element(1, Reason) =:= invalid_csrf_origin
 ->
@@ -500,16 +557,154 @@ loggable_reason({Reason, [{Mod, Fun, _Args, Info} | _] = Stacktrace}, _Outer) wh
     is_atom(Mod), is_atom(Fun), is_list(Info)
 ->
     {loggable_reason(Reason, Stacktrace), loggable_stack(Reason, Stacktrace)};
+%% After the clause above: a process that ends with `badarg` has its stacktrace there.
+loggable_reason({badarg, Value}, _Stacktrace) ->
+    {badarg, outline(without_requests(Value))};
 %% A failed `gen_server:call`: its arguments are the message.
 loggable_reason({Reason, {Mod, Fun, Args}}, Stacktrace) when
     Reason =/= shutdown, is_atom(Mod), is_atom(Fun), is_list(Args)
 ->
-    {loggable_reason(Reason, Stacktrace), {Mod, Fun, arity_of(Args)}};
+    %% Its function has just run, so it is loaded, unlike what an app's own
+    %% `{badmatch, {error, invalid, ["why"]}}` would name.
+    Arity = arity_of(Args),
+    case erlang:function_exported(Mod, Fun, Arity) of
+        true -> {loggable_reason(Reason, Stacktrace), {Mod, Fun, Arity}};
+        false -> by_origin({Reason, {Mod, Fun, Args}}, Stacktrace)
+    end;
 loggable_reason(Reason, Stacktrace) ->
-    case is_tuple(Reason) andalso raised_by_arizona(Stacktrace) of
+    by_origin(Reason, Stacktrace).
+
+%% What is left of a value nobody chose to show: its atoms, a tuple's form, and the names of a
+%% map that read like one, since a map can be keyed by e-mails or tokens.
+outline(Term) when is_atom(Term); is_function(Term); Term =:= [] ->
+    Term;
+outline(Tuple) when is_tuple(Tuple) ->
+    list_to_tuple([outline(Element) || Element <- tuple_to_list(Tuple)]);
+outline(#{} = Map) ->
+    #{missing_key(Name) => ?HIDDEN || Name := _Value <- Map};
+outline(_Term) ->
+    ?HIDDEN.
+
+by_origin(Reason, Stacktrace) ->
+    case
+        (is_tuple(Reason) andalso raised_by_arizona(Stacktrace)) orelse
+            raised_by_session_store(Stacktrace)
+    of
         true -> shape(Reason);
         false -> Reason
     end.
+
+%% What the app's session store raises: Arizona gave it the session, and a database's client
+%% may put what it was given into its error. The app's code is called from this module for
+%% nothing else.
+raised_by_session_store([]) ->
+    false;
+raised_by_session_store([{Mod, _Fun, _Args, _Info} | Rest]) ->
+    case is_core_module(Mod) of
+        true -> Mod =:= arizona_req;
+        false -> raised_by_session_store(Rest)
+    end.
+
+%% The key that was missing, when it reads like a name (`user_id`, `Content-Type`): it can
+%% also be what was looked up, such as a session's token. Random text of 128 bits is longer.
+missing_key(Key) when is_binary(Key) ->
+    Name = ~"^[A-Z]?[a-z]+([A-Z][a-z]+|[-_.][A-Z]?[a-z]+)*$",
+    case byte_size(Key) =< 20 andalso re:run(Key, Name, [{capture, none}, dollar_endonly]) of
+        match -> Key;
+        _ -> ?HIDDEN
+    end;
+%% A phone's, or a customer's.
+missing_key(Key) when is_number(Key) ->
+    ?HIDDEN;
+missing_key(Key) when is_tuple(Key) ->
+    list_to_tuple([missing_key(Element) || Element <- tuple_to_list(Key)]);
+missing_key(Key) when is_list(Key); is_map(Key); is_bitstring(Key) ->
+    ?HIDDEN;
+missing_key(Key) ->
+    Key.
+
+%% A request holds the visitor's cookies and headers, and the app's own error can hold the
+%% request: a middleware's failed `{ok, _} = Request`, `throw({refused, Request})`. Arizona's
+%% is told by its keys, and the server's below it by what each server gives one.
+without_requests(Map) when is_map(Map) ->
+    case {is_request(Map), holds_request(maps:values(Map))} of
+        {true, _} -> ?HIDDEN;
+        {false, true} -> #{without_requests(K) => beside_request(V) || K := V <- Map};
+        {false, false} -> #{without_requests(K) => without_requests(K, V) || K := V <- Map}
+    end;
+without_requests(Tuple) when is_tuple(Tuple) ->
+    Elements = tuple_to_list(Tuple),
+    case {holds_request(Elements), Elements} of
+        {true, _} -> beside_request(Tuple);
+        {false, [Name, Value]} -> {without_requests(Name), without_requests(Name, Value)};
+        {false, _} -> list_to_tuple([without_requests(Element) || Element <- Elements])
+    end;
+without_requests([_ | _] = List) ->
+    case holds_request(List) of
+        true -> list_beside_request(List);
+        false -> list_without_requests(List)
+    end;
+without_requests(Term) ->
+    Term.
+
+without_requests(Name, Value) ->
+    case is_credential(Name) of
+        true -> beside_request(Value);
+        false -> without_requests(Value)
+    end.
+
+list_without_requests([Head | Tail]) -> [without_requests(Head) | list_without_requests(Tail)];
+list_without_requests(Tail) -> without_requests(Tail).
+
+%% Arizona's, also with keys taken out of it, or the server's: Cowboy and Roadrunner both give
+%% one a method, headers and a version, which an app's own call to another service has not.
+is_request(#{adapter := Adapter, method := Method}) ->
+    is_atom(Adapter) andalso is_binary(Method);
+is_request(#{method := Method, headers := _, version := _}) ->
+    is_binary(Method);
+is_request(_Term) ->
+    false.
+
+%% `arizona_req:cookies/1`, `body/1` and others return what they read with the request, and a
+%% failed match on that holds both. Words of the app and numbers stay.
+beside_request(Term) when is_atom(Term); is_number(Term); Term =:= [] ->
+    Term;
+beside_request(Tuple) when is_tuple(Tuple) ->
+    list_to_tuple([beside_request(Element) || Element <- tuple_to_list(Tuple)]);
+beside_request(_Term) ->
+    ?HIDDEN.
+
+list_beside_request([Head | Tail]) -> [beside_request(Head) | list_beside_request(Tail)];
+list_beside_request(Tail) -> beside_request(Tail).
+
+holds_request([Head | Tail]) -> is_request(Head) orelse holds_request(Tail);
+holds_request(Tail) -> is_request(Tail).
+
+%% The headers and the cookies that sign a visitor in, by the names they come with.
+is_credential(Name) when is_atom(Name) ->
+    is_credential(atom_to_binary(Name));
+is_credential([First | _] = Name) when is_integer(First), is_integer(length(Name)) ->
+    length(Name) =< ?MAX_NAME andalso lists:all(fun is_byte/1, Name) andalso
+        is_credential(list_to_binary(Name));
+is_credential(Name) when is_binary(Name), byte_size(Name) =< ?MAX_NAME ->
+    lists:member(<<<<(lower(Char))>> || <<Char>> <= Name>>, [
+        ~"cookie",
+        ~"cookies",
+        ~"set-cookie",
+        ~"authorization",
+        ~"proxy-authorization",
+        ~"az_session",
+        ~"__host-az_session",
+        ~"az_flash",
+        ~"__host-az_flash"
+    ]);
+is_credential(_Name) ->
+    false.
+
+is_byte(Char) -> is_integer(Char) andalso Char >= 0 andalso Char =< 255.
+
+lower(Char) when Char >= $A, Char =< $Z -> Char + 32;
+lower(Char) -> Char.
 
 %% `Term` as deep and as large as a log line needs it, with `'...'` where it is cut. A match
 %% that fails on what a client sent keeps it whole, and `~p` indents each level: the time and
@@ -622,9 +817,9 @@ loggable_info(Info) ->
 
 % A binary built of something else has the value that did not fit in its cause.
 loggable_cause({Segment, Type, Error, _Value}) ->
-    {Segment, Type, Error, '...'};
+    {Segment, Type, Error, ?HIDDEN};
 loggable_cause(Cause) ->
-    limit(Cause).
+    limit(without_requests(Cause)).
 
 loggable_args(missing_binding, [Key | Args]) -> [limit(Key) | [shape(A) || A <- Args]];
 loggable_args(_Reason, Args) -> [shape(A) || A <- Args].
