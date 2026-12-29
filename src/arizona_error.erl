@@ -34,6 +34,7 @@ Utilities consumed across the framework:
 -export([format_loc/1]).
 -export([loggable/2]).
 -export([reraise_loggable/3]).
+-export([rethrow_loggable/2]).
 -export([hide_values/0]).
 -export([shows_values/0]).
 -export([shape/1]).
@@ -42,6 +43,9 @@ Utilities consumed across the framework:
 -ignore_xref([raise_or_propagate/6]).
 %% The plain-text crash report, public for an error template that wants it.
 -ignore_xref([format_text/3]).
+
+%% `limit_list/3` and `limit_map/4` take the same steps through different containers.
+-elvis([{elvis_style, dont_repeat_yourself, disable}]).
 
 %% --------------------------------------------------------------------
 %% Macros
@@ -52,6 +56,11 @@ Utilities consumed across the framework:
 %% letting the budget grow with the key (the old `Len div 4`) suggested keys 25%
 %% different for a long one.
 -define(MAX_DISTANCE, 2).
+
+%% What a log line holds at most of a term.
+-define(MAX_DEPTH, 20).
+-define(MAX_ITEMS, 1000).
+-define(MAX_INTEGER, (1 bsl 1024)).
 
 -doc """
 Returns the candidate closest to `Target` by Levenshtein edit distance, or
@@ -300,6 +309,10 @@ included, is the app's to word and is kept, as is a value it throws or exits wit
 one exception is `{unsupported_type, Value}`, what `json:encode/1` raises for a value it
 cannot write: it is shaped wherever it was raised.
 
+Both are cut at a depth of 20 and at 1000 elements, with `'...'` where. A failed match on
+an event's payload holds all of what the client sent, and printing it with `~p` takes the
+square of its depth.
+
 With the dev reloader on (`arizona_reloader:enabled/0`) both are returned whole.
 """.
 -spec loggable(Reason, Stacktrace) -> {term(), erlang:stacktrace()} when
@@ -313,7 +326,7 @@ loggable(Reason, Stacktrace) ->
             %% An app may raise or exit with anything, and a crash here would replace
             %% the one being logged.
             try
-                {loggable_reason(Reason, Stacktrace), loggable_stack(Reason, Stacktrace)}
+                {limit(loggable_reason(Reason, Stacktrace)), loggable_stack(Reason, Stacktrace)}
             catch
                 _:_ -> {shape(Reason), []}
             end
@@ -331,6 +344,53 @@ reason carries both to whoever is linked or asked for the stop.
 reraise_loggable(Class, Reason0, Stacktrace0) ->
     {Reason, Stacktrace} = loggable(Reason0, Stacktrace0),
     erlang:raise(Class, Reason, Stacktrace).
+
+-doc """
+Rethrows what the gen_server callback `Callback` threw. OTP takes it for the callback's
+return value, and stops the process when it is none, with the value in the reason: that one
+exits here, with what may be logged of it.
+""".
+-spec rethrow_loggable(Callback, Value) -> no_return() when
+    Callback :: handle_call | handle_cast | handle_continue | handle_info,
+    Value :: term().
+rethrow_loggable(Callback, Value0) ->
+    case returned(Callback, Value0) of
+        {ok, Return} ->
+            throw(Return);
+        error ->
+            {Value, []} = loggable(Value0, []),
+            erlang:raise(exit, {bad_return_value, Value}, [])
+    end.
+
+%% What OTP takes for the callback's return value, the reason of a stop as it may be logged.
+returned(_Callback, {noreply, _State} = Return) ->
+    {ok, Return};
+returned(_Callback, {noreply, _State, Action} = Return) ->
+    returned_action(Action, Return);
+returned(handle_call, {reply, _Reply, _State} = Return) ->
+    {ok, Return};
+returned(handle_call, {reply, _Reply, _State, Action} = Return) ->
+    returned_action(Action, Return);
+returned(_Callback, {stop, Reason0, State}) ->
+    {Reason, []} = loggable(Reason0, []),
+    {ok, {stop, Reason, State}};
+returned(handle_call, {stop, Reason0, Reply, State}) ->
+    {Reason, []} = loggable(Reason0, []),
+    {ok, {stop, Reason, Reply, State}};
+returned(_Callback, _Value) ->
+    error.
+
+returned_action(Action, Return) when
+    Action =:= hibernate;
+    Action =:= infinity;
+    is_integer(Action), Action >= 0;
+    element(1, Action) =:= continue;
+    element(1, Action) =:= timeout;
+    element(1, Action) =:= hibernate
+->
+    {ok, Return};
+returned_action(_Action, _Return) ->
+    error.
 
 -doc """
 Keeps the calling process's mailbox and dictionary out of the crash report proc_lib may
@@ -368,13 +428,16 @@ shows_values() ->
 """.
 -spec shape(Term) -> term() when
     Term :: term().
-shape(Term) when is_atom(Term); is_function(Term) ->
+shape(Term) ->
+    limit(shaped(Term)).
+
+shaped(Term) when is_atom(Term); is_function(Term) ->
     Term;
-shape(Term) when is_map(Term) ->
+shaped(Term) when is_map(Term) ->
     #{K => shape_value(K, V) || K := V <- Term};
-shape(Term) when is_tuple(Term) ->
-    list_to_tuple([shape(E) || E <- tuple_to_list(Term)]);
-shape(_Term) ->
+shaped(Term) when is_tuple(Term) ->
+    list_to_tuple([shaped(E) || E <- tuple_to_list(Term)]);
+shaped(_Term) ->
     '...'.
 
 -doc """
@@ -384,7 +447,7 @@ The first bytes of a client's string, which can be as long as a frame. Print it 
 -spec clip(Text) -> Text when
     Text :: term().
 clip(<<Head:100/binary, _, _/binary>>) -> <<Head/binary, "...">>;
-clip(Text) -> Text.
+clip(Text) -> limit(Text).
 
 %% --------------------------------------------------------------------
 %% Internal functions
@@ -448,6 +511,59 @@ loggable_reason(Reason, Stacktrace) ->
         false -> Reason
     end.
 
+%% `Term` as deep and as large as a log line needs it, with `'...'` where it is cut. A match
+%% that fails on what a client sent keeps it whole, and `~p` indents each level: the time and
+%% the text grow with the square of the depth.
+limit(Term) ->
+    {Limited, _Left} = limit(Term, ?MAX_DEPTH, ?MAX_ITEMS),
+    Limited.
+
+%% More digits than any number of an app has.
+limit(Integer, _Depth, Left) when is_integer(Integer), abs(Integer) > ?MAX_INTEGER ->
+    {'...', Left};
+limit(<<Head:?MAX_ITEMS/binary, _, _/bitstring>>, _Depth, Left) ->
+    {<<Head/binary, "...">>, Left};
+limit(Term, Depth, Left) when Depth =:= 0; Left =:= 0 ->
+    case is_compound(Term) of
+        true -> {'...', Left};
+        false -> {Term, Left}
+    end;
+limit([_ | _] = List, Depth, Left) ->
+    limit_list(List, Depth - 1, Left);
+limit(Tuple, Depth, Left0) when is_tuple(Tuple) ->
+    {List, Left} = limit_list(tuple_to_list(Tuple), Depth - 1, Left0),
+    {list_to_tuple(List), Left};
+limit(Map, Depth, Left) when is_map(Map) ->
+    limit_map(maps:next(maps:iterator(Map)), Depth - 1, Left, #{});
+limit(Term, _Depth, Left) ->
+    {Term, Left}.
+
+is_compound([_ | _]) -> true;
+is_compound({}) -> false;
+is_compound(Tuple) when is_tuple(Tuple) -> true;
+is_compound(#{} = Map) -> map_size(Map) > 0;
+is_compound(_Term) -> false.
+
+limit_list([], _Depth, Left) ->
+    {[], Left};
+limit_list([_ | _], _Depth, 0) ->
+    {['...'], 0};
+limit_list([Head0 | Tail0], Depth, Left0) ->
+    {Head, Left1} = limit(Head0, Depth, Left0 - 1),
+    {Tail, Left} = limit_list(Tail0, Depth, Left1),
+    {[Head | Tail], Left};
+limit_list(ImproperTail, Depth, Left) ->
+    limit(ImproperTail, Depth, Left).
+
+limit_map(none, _Depth, Left, Acc) ->
+    {Acc, Left};
+limit_map(_Next, _Depth, 0, Acc) ->
+    {Acc#{'...' => '...'}, 0};
+limit_map({Key0, Value0, Iterator}, Depth, Left0, Acc) ->
+    {Key, Left1} = limit(Key0, Depth, Left0 - 1),
+    {Value, Left} = limit(Value0, Depth, Left1),
+    limit_map(maps:next(Iterator), Depth, Left, Acc#{Key => Value}).
+
 %% By the first frame that is not a library call: a failed `maps:get` is its caller's.
 raised_by_arizona([]) ->
     false;
@@ -477,20 +593,40 @@ loggable_stack(Reason, Stacktrace) ->
 
 %% The frame a `format_error/2` of Arizona's reads keeps the arguments' shape, since
 %% the sentence is made from it: a missing binding's names the key and those it had.
-loggable_frame(Reason, {Mod, Fun, Args, Info}) when is_list(Args) ->
-    case proplists:get_value(error_info, Info) of
-        #{module := Formatter} ->
+loggable_frame(Reason, {Mod, Fun, Args, Info0}) ->
+    Info = loggable_info(Info0),
+    case proplists:get_value(error_info, Info0) of
+        #{module := Formatter} when is_list(Args) ->
             case is_arizona_module(Formatter) of
                 true -> {Mod, Fun, loggable_args(Reason, Args), Info};
                 false -> {Mod, Fun, arity_of(Args), Info}
             end;
-        _NoFormatter ->
-            {Mod, Fun, arity_of(Args), Info}
+        _NoFormatter when is_list(Args) ->
+            {Mod, Fun, arity_of(Args), Info};
+        _NoArgs ->
+            {Mod, Fun, Args, Info}
     end;
 loggable_frame(_Reason, Frame) ->
     Frame.
 
-loggable_args(missing_binding, [Key | Args]) -> [Key | [shape(A) || A <- Args]];
+loggable_info(Info) ->
+    [
+        case Entry of
+            {error_info, #{cause := Cause} = ErrorInfo} ->
+                {error_info, ErrorInfo#{cause := loggable_cause(Cause)}};
+            _ ->
+                Entry
+        end
+     || Entry <- Info
+    ].
+
+% A binary built of something else has the value that did not fit in its cause.
+loggable_cause({Segment, Type, Error, _Value}) ->
+    {Segment, Type, Error, '...'};
+loggable_cause(Cause) ->
+    limit(Cause).
+
+loggable_args(missing_binding, [Key | Args]) -> [limit(Key) | [shape(A) || A <- Args]];
 loggable_args(_Reason, Args) -> [shape(A) || A <- Args].
 
 %% An app's exit reason may only look like a call, with an improper list in it.

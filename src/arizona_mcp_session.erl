@@ -292,15 +292,15 @@ init(Args) ->
     Return :: {noreply, state()} | {reply, Reply, state()},
     Reply :: {reply, map()} | {error, map()} | ok | {error, already_attached}.
 handle_call(Request, From, State) ->
-    loggable(fun() -> do_handle_call(Request, From, State) end).
+    loggable_callback(handle_call, fun() -> do_handle_call(Request, From, State) end).
 
 -spec handle_cast(term(), state()) -> {noreply, state()}.
 handle_cast(Msg, State) ->
-    loggable(fun() -> do_handle_cast(Msg, State) end).
+    loggable_callback(handle_cast, fun() -> do_handle_cast(Msg, State) end).
 
 -spec handle_info(term(), state()) -> {noreply, state()} | {stop, normal, state()}.
 handle_info(Info, State) ->
-    loggable(fun() -> do_handle_info(Info, State) end).
+    loggable_callback(handle_info, fun() -> do_handle_info(Info, State) end).
 
 -spec terminate(term(), state()) -> ok.
 terminate(Reason, State) ->
@@ -322,6 +322,14 @@ format_status(Status) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+%% A `throw` in one of these is gen_server's to take for the return value.
+loggable_callback(Callback, Fun) ->
+    try
+        loggable(Fun)
+    catch
+        throw:Value -> arizona_error:rethrow_loggable(Callback, Value)
+    end.
 
 loggable(Fun) ->
     try
@@ -564,6 +572,9 @@ do_terminate(
 
 loggable_status(state, #state{session = #{mod := Mod}}) ->
     #{mod => Mod};
+%% One that a tool threw.
+loggable_status(state, State) ->
+    arizona_error:shape(State);
 loggable_status(message, {dispatch, Method, Params, Id}) ->
     {dispatch, arizona_error:clip(Method), arizona_error:shape(Params), arizona_error:clip(Id)};
 loggable_status(message, Message) ->

@@ -55,6 +55,7 @@
 -export([navigate_on_crashed_live_process_closes_crash/1]).
 -export([live_crash_log_names_template_line/1]).
 -export([crash_log_holds_no_payload/1]).
+-export([crash_log_is_cut_to_what_a_log_needs/1]).
 -export([middleware_crash_log_holds_no_binding/1]).
 -export([event_drained_under_call_closes_going_away/1]).
 -export([navigate_middleware_noproc_answers_full_load/1]).
@@ -183,6 +184,7 @@ all() ->
         navigate_on_crashed_live_process_closes_crash,
         live_crash_log_names_template_line,
         crash_log_holds_no_payload,
+        crash_log_is_cut_to_what_a_log_needs,
         middleware_crash_log_holds_no_binding,
         event_drained_under_call_closes_going_away,
         navigate_middleware_noproc_answers_full_load,
@@ -1236,6 +1238,53 @@ crash_log_holds_no_payload(Config) when is_list(Config) ->
         ?assertEqual(nomatch, binary:match(Text, ~"session-secret"))
     after
         ok = logger:remove_handler(HandlerId)
+    end.
+
+%% Printed whole, a payload nested this deep makes megabytes: `~p` indents each level.
+crash_log_is_cut_to_what_a_log_needs(Config) when is_list(Config) ->
+    Payload = lists:foldl(fun(_, Acc) -> #{~"a" => Acc} end, 1, lists:seq(1, 700)),
+    [
+        begin
+            HandlerId = ?FUNCTION_NAME,
+            {reply, _, Socket} = arizona_socket:init(
+                arizona_live_secrets, #{}, arizona_req_test_adapter:new(), #{}
+            ),
+            ok = logger:add_handler(HandlerId, arizona_test_log_handler, #{
+                level => error, config => #{pid => self()}
+            }),
+            try
+                Frame = iolist_to_binary(json:encode([null, Event, Payload])),
+                {_Frames, {close, 4500, _, _}} = settle(
+                    arizona_socket:handle_in(Frame, Socket), Socket
+                ),
+                %% The socket's line, and what OTP writes for the live process.
+                Sizes = [
+                    iolist_size(logger_formatter:format(E, #{single_line => false}))
+                 || E <- every_log_event()
+                ],
+                %% The socket's line alone for a process that a linked one ended.
+                ?assert(length(Sizes) >= Reports, Event),
+                ?assertEqual([], [{Event, Size} || Size <- Sizes, Size > 100000])
+            after
+                ok = logger:remove_handler(HandlerId)
+            end
+        end
+     || {Event, Reports} <- [
+            {~"match", 3},
+            {~"binary", 3},
+            {~"throw", 3},
+            {~"throw_stop", 3},
+            {~"throw_reason", 3},
+            {~"throw_state", 3},
+            {~"throw_action", 3},
+            {~"linked", 1}
+        ]
+    ].
+
+every_log_event() ->
+    receive
+        {arizona_test_log_handler, Event} -> [Event | every_log_event()]
+    after 100 -> []
     end.
 
 %% A crash of the socket's own: a navigate's middleware returning the wrong shape.
