@@ -30,6 +30,25 @@ handle_event(~"bad_value", _Payload, Bindings) ->
 handle_event(~"call_fails", #{~"password" := Password}, Bindings) ->
     ok = gen_server:call(arizona_no_such_server, {login, Password}),
     {Bindings, #{}, []};
+%% Three ways to fail on what a client sent, and one of a process linked to this one.
+handle_event(~"match", Payload, Bindings) ->
+    #{~"name" := _} = Payload,
+    {Bindings, #{}, []};
+handle_event(~"binary", #{~"a" := Name}, Bindings) ->
+    {Bindings#{token => <<"Hi ", Name/binary>>}, #{}, []};
+handle_event(~"throw", Payload, _Bindings) ->
+    throw(Payload);
+handle_event(~"throw_stop", Payload, _Bindings) ->
+    throw({stop, Payload});
+handle_event(~"throw_reason", Payload, Bindings) ->
+    throw({stop, Payload, Bindings});
+handle_event(~"throw_state", Payload, _Bindings) ->
+    throw({stop, oops, Payload});
+handle_event(~"throw_action", Payload, _Bindings) ->
+    throw({noreply, Payload, -1});
+handle_event(~"linked", Payload, Bindings) ->
+    _ = spawn_link(fun() -> exit({failed, Payload}) end),
+    {Bindings, #{}, []};
 handle_event(~"arm_unmount", _Payload, Bindings) ->
     {Bindings#{bad_unmount => true}, #{}, []};
 handle_event(~"known", _Payload, Bindings) ->

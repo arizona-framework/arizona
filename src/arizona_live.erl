@@ -797,13 +797,15 @@ inherit_logger_metadata(Metadata) when is_map(Metadata) ->
 
 %% A crash in any of these is logged by gen_server, by proc_lib and by the socket
 %% (from the exit signal), so it is re-raised here, once, with what may be logged
-%% (`arizona_error:loggable/2`). A `throw` is a gen_server return value and passes.
+%% (`arizona_error:loggable/2`). A `throw` is a gen_server return value
+%% (`arizona_error:rethrow_loggable/2`).
 handle_call(Request, From, State) ->
     try
         do_handle_call(Request, From, State)
     catch
         error:Reason:Stacktrace -> arizona_error:reraise_loggable(error, Reason, Stacktrace);
-        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace)
+        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace);
+        throw:Value -> arizona_error:rethrow_loggable(handle_call, Value)
     end.
 
 handle_cast({seed_fps, FpList}, #state{sent_fps = Fps0} = State) ->
@@ -816,7 +818,8 @@ handle_continue(Continue, State) ->
         do_handle_continue(Continue, State)
     catch
         error:Reason:Stacktrace -> arizona_error:reraise_loggable(error, Reason, Stacktrace);
-        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace)
+        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace);
+        throw:Value -> arizona_error:rethrow_loggable(handle_continue, Value)
     end.
 
 handle_info(Info, State) ->
@@ -824,7 +827,8 @@ handle_info(Info, State) ->
         do_handle_info(Info, State)
     catch
         error:Reason:Stacktrace -> arizona_error:reraise_loggable(error, Reason, Stacktrace);
-        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace)
+        exit:Reason:Stacktrace -> arizona_error:reraise_loggable(exit, Reason, Stacktrace);
+        throw:Value -> arizona_error:rethrow_loggable(handle_info, Value)
     end.
 
 terminate(_Reason, State) ->
@@ -1019,6 +1023,9 @@ warn_unknown_view(Event, ViewId, RootId) ->
 
 loggable_status(state, #state{handler = H, bindings = B, views = V}) ->
     #{handler => H, bindings => arizona_error:shape(B), views => maps:keys(V)};
+%% One that a callback of the app threw.
+loggable_status(state, State) ->
+    arizona_error:shape(State);
 loggable_status(message, {event, ViewId, Event, Payload}) ->
     {event, arizona_error:clip(ViewId), arizona_error:clip(Event), arizona_error:shape(Payload)};
 loggable_status(message, Message) ->
