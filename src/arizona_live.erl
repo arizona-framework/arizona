@@ -141,6 +141,7 @@ view, and hold no value of theirs; so do the state, the last message and the rea
 -export([reconnected/0]).
 -export([send/2]).
 -export([send_after/3]).
+-export([cancel_pending_timers/0]).
 -export([mount/1]).
 -export([mount_and_render/1]).
 -export([render_current/1]).
@@ -384,6 +385,19 @@ the live process's mailbox and routed to the matching child view.
     Msg :: term().
 send(ViewId, Msg) ->
     self() ! {arizona_view, ViewId, Msg}.
+
+-doc false.
+-spec cancel_pending_timers() -> ok.
+cancel_pending_timers() ->
+    case erlang:erase('$arizona_timers') of
+        undefined ->
+            ok;
+        Timers ->
+            maps:foreach(
+                fun(_ViewId, {_Count, _Limit, Refs}) -> cancel_timer_refs(Refs) end, Timers
+            )
+    end,
+    flush_view_messages().
 
 -doc """
 Like `send/2` but delivers after `Time` milliseconds. Returns the timer
@@ -1823,17 +1837,6 @@ cancel_view_timers(ViewId) ->
 
 cancel_timer_refs(Refs) ->
     lists:foreach(fun(Ref) -> ok = erlang:cancel_timer(Ref, [{info, false}]) end, Refs).
-
-cancel_pending_timers() ->
-    case erlang:erase('$arizona_timers') of
-        undefined ->
-            ok;
-        Timers ->
-            maps:foreach(
-                fun(_ViewId, {_Count, _Limit, Refs}) -> cancel_timer_refs(Refs) end, Timers
-            )
-    end,
-    flush_view_messages().
 
 %% Drop the refs whose timer already fired for this view, called when one of
 %% its view-routed messages is delivered -- so the standard re-arming tick

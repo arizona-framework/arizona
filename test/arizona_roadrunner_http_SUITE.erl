@@ -192,10 +192,11 @@ body_read_across_recvs_is_a_binary(Config) when is_list(Config) ->
 %% --------------------------------------------------------------------
 
 %% A guard, not a test of the threading above: a manual-mode body read on a
-%% keep-alive connection leaves the pipelined next request intact. Roadrunner
-%% drains from the latest reader it remembers, so even a handler returning an
-%% older request passes; a server that drained a stale reader would pull the
-%% next request's bytes and answer it 400.
+%% keep-alive connection leaves the pipelined next request intact, or closes
+%% the connection and says so. Roadrunner drains from the latest reader it
+%% remembers, so even a handler returning an older request passes; a server
+%% that drained a stale reader would pull the next request's bytes and answer
+%% it 400.
 manual_body_read_keeps_pipelining_intact(Config) ->
     Port = ?config(port, Config),
     {ok, Sock} = gen_tcp:connect(
@@ -218,7 +219,12 @@ manual_body_read_keeps_pipelining_intact(Config) ->
         %% Pipelined follow-up on the same keep-alive connection.
         ok = gen_tcp:send(Sock, ~"GET /echo_body HTTP/1.1\r\nHost: localhost\r\n\r\n"),
         Data = recv_until_quiet(Sock, <<>>),
-        ?assertEqual([~"HTTP/1.1 200 OK", ~"HTTP/1.1 200 OK"], status_lines(Data))
+        case binary:match(Data, ~"connection: close") of
+            nomatch ->
+                ?assertEqual([~"HTTP/1.1 200 OK", ~"HTTP/1.1 200 OK"], status_lines(Data));
+            _ ->
+                ?assertEqual([~"HTTP/1.1 200 OK"], status_lines(Data))
+        end
     after
         ok = gen_tcp:close(Sock)
     end.

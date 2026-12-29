@@ -43,6 +43,7 @@
 | `src/arizona_mcp_session.erl`             | Per-session `gen_server` -- holds the handler state, serializes a session's requests, owns the SSE channel and the resumability buffer                                                    |
 | `src/arizona_mcp_session_registry.erl`    | ETS registry mapping `Mcp-Session-Id` to a session pid; sweeps dead pids on lookup                                                                                                        |
 | `src/arizona_mcp_sup.erl`                 | `simple_one_for_one` supervisor owning the session processes (so a session outlives its connection) and the registry table                                                                |
+| `src/arizona_crash.erl`                   | `loggable/4` -- what a server adapter may let its server log of a crash in a request                                                                                                      |
 | `src/arizona_error.erl`                   | Error-reporting helpers -- `did_you_mean/2`, `raise_or_propagate/6` (re-tag a failure at the user's callback), the crash formatters (`format_text/3`, ...) and the plain-text 500 bodies  |
 | `src/arizona_error_page.erl`              | The HTML backend's crash report (`arizona_html:error_template/1`), reached when a listener names `arizona_error_template`                                                                 |
 | `src/arizona_error_template.erl`          | Core's crash report, named as a listener's `error_template` -- dispatches a page crash to the route's backend `error_template/1`, plain text when none                                    |
@@ -63,6 +64,7 @@
 | `src/arizona_reloader_consistency.erl`    | Post-reload call-consistency check -- `check/1` reports callers whose beam `imports` chunk names a function a just-reloaded module no longer exports, plus loaded-vs-disk stale modules   |
 | `src/arizona_dev_mcp.erl`                 | Dev-time MCP server exposing the running node to a coding agent -- introspection tools plus `eval`/`reload`; localhost-only by default (`allow_remote_access => false`); see docs/mcp.md  |
 | `src/arizona_dev_log.erl`                 | Bounded log ring behind the dev MCP's `get_logs` tool -- a `logger` handler keeping the last 1024 formatted events; table owned by `arizona_sup`, handler installed on first MCP session  |
+| `src/arizona_request_scope.erl`           | Takes back what a request subscribed to, and a page's timers, once it is answered                                                                                                         |
 | `src/arizona_pubsub.erl`                  | PubSub -- thin `pg` wrapper for cross-view communication                                                                                                                                  |
 | `src/arizona_sup.erl`                     | Supervisor -- always starts `arizona_pubsub`; additionally starts `arizona_reloader_sup` when the reloader has rules                                                                      |
 | `src/arizona_test.erl`                    | For the tests of an app -- `request/0,1` builds the request a middleware or controller action takes; see [Testing an app](#testing-an-app----arizona_test)                                |
@@ -1718,7 +1720,9 @@ are arbitrary terms. Messages are raw data (no wrapper tuple).
   itself, so through the macro a topic is joined once. Every view in a live process shares its pid
   and therefore its membership: a second view subscribing the same topic gets
   `{error, already_joined}` (so do not match the result against `ok`), and one view's
-  `?unsubscribe` removes the subscription for all of them
+  `?unsubscribe` removes the subscription for all of them. In `mount/1` guard it with `?connected`:
+  that callback runs for the HTTP answer too, in the process of the request. A subscription made
+  there, or by a controller's action, ends with the answer (a `{loop, ...}` reply keeps its own)
 - `unsubscribe(Channel, Pid)` -- remove `Pid` from `Channel`; `ok`, or `{error, not_joined}` when
   `Pid` was not subscribed
 - `broadcast(Channel, Data)` -- send `Data` to all subscribers via `Pid ! Data`
@@ -2983,13 +2987,18 @@ for pages, live processes, WebSockets, MCP and, through the adapters, controller
 | `error({no_such_user, ~"ada"})` | `{no_such_user, ~"ada"}` |
 
 - **What Erlang puts into an error by itself** (`badmatch`, `case_clause`, `badmap`, `badfun` and
-  the like) keeps its atoms, the form of a tuple and the names of a map that read like one: a
-  map can be keyed by e-mails or tokens. Numbers are hidden too, but for a controller on
-  Roadrunner, whose log keeps those of up to nine digits.
+  the like) keeps its atoms, the form of a tuple and the names of a map that read like one: a map
+  can be keyed by e-mails or tokens. So does what a `gen_server` or a `gen_statem` of the app
+  returned wrongly, `{bad_return_value, Value}` and the like. Numbers are hidden too, but for a
+  controller on Roadrunner, whose log keeps those of up to nine digits.
 - **What the app raises, throws or exits with in its own words** is written as it is, so keep
   secrets out of it. Hidden even there: a request, with what was read from it beside it, a cookie or
   authorization header, a missing key that does not read like a name, and what a session store
   raises.
+- **An exception of Elixir code** keeps its name, its message and its atoms, and its other fields
+  lose their values: `Jason.DecodeError` holds the whole body. The message is the text of whoever
+  raised it, and some repeat what they were given, such as the one of `Date.from_iso8601!/1`. Its
+  sister without the `!` returns an error that doesn't.
 - **The stack trace** has the number of arguments, not the arguments.
 - **`redacted`** is a hidden value, and `'...'` a cut one: a term is written 20 levels deep and up to
   1000 elements, since printing a deeply nested one takes the square of its depth.
@@ -3002,8 +3011,10 @@ With the dev reloader on, the log shows the values. Without it, one setting does
 {arizona, [{log, #{redact => false}}]}
 ```
 
-On Cowboy, a request and a cookie in what a controller throws stay hidden even then, as a
-middleware may answer with it.
+What a controller throws reaches the server's middlewares around it whole, with or without the
+setting, as one of them may answer with it. What none of them catches is cleaned for the log. On a
+Cowboy listener that Arizona didn't start, such as Nova's, the middlewares are not Arizona's to run:
+there they get it without the request and the cookies, with the setting too.
 
 `redact` is `true` when it is not set and the reloader is off. An explicit value wins over the
 reloader, either way. Another key in `log` stops the start. The whole request can stand in the log

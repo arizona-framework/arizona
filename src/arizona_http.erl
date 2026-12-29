@@ -180,7 +180,7 @@ ending, so there only repeated slashes redirect.
 reply(Handler, ArzReq, Opts) ->
     case standard_location(ArzReq, Opts) of
         standard ->
-            serve(Handler, ArzReq, Opts);
+            arizona_request_scope:page(fun() -> serve(Handler, ArzReq, Opts) end);
         {redirect, Location} ->
             %% Not reused unchecked: a browser that kept it would loop once the route is
             %% declared the other way.

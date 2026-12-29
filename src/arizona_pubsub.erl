@@ -89,8 +89,13 @@ delivers one copy per membership (see the moduledoc).
 subscribe(Channel, Pid) ->
     %% Raw membership read -- no usort; lists:member only needs to find the pid.
     case lists:member(Pid, pg:get_members(?MODULE, Channel)) of
-        true -> {error, already_joined};
-        false -> pg:join(?MODULE, Channel, [Pid])
+        true ->
+            {error, already_joined};
+        false when Pid =:= self() ->
+            ok = pg:join(?MODULE, Channel, [Pid]),
+            arizona_request_scope:subscribed(Channel);
+        false ->
+            pg:join(?MODULE, Channel, [Pid])
     end.
 
 -doc """

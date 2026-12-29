@@ -33,6 +33,8 @@ Utilities consumed across the framework:
 -export([format_fun_name/2]).
 -export([format_loc/1]).
 -export([loggable/2]).
+-export([elixir_exception/1]).
+-export([is_bad_return/1]).
 -export([reraise_loggable/3]).
 -export([with_loggable_crash/1]).
 -export([rethrow_loggable/2]).
@@ -422,6 +424,32 @@ returned_action(Action, Return) when
 returned_action(_Action, _Return) ->
     error.
 
+%% Internal use only -- whether OTP names with `Kind` what a callback returned wrongly, and puts
+%% that beside it. The process ends with it, and so does who called it. `arizona_crash` shares it.
+-doc false.
+-spec is_bad_return(term()) -> boolean().
+is_bad_return(Kind) ->
+    lists:member(Kind, [
+        %% gen_server, and a supervisor's or an application's start
+        bad_return_value,
+        bad_action,
+        bad_return,
+        %% gen_statem
+        bad_return_from_init,
+        bad_return_from_callback_mode,
+        bad_return_from_state_function,
+        bad_action_from_state_function,
+        bad_reply_action_from_state_function,
+        bad_state_enter_return_from_state_function,
+        bad_state_enter_action_from_state_function
+    ]).
+
+%% Internal use only -- an exception of Elixir's as it may be logged. `arizona_crash` shares it.
+-doc false.
+-spec elixir_exception(map()) -> map().
+elixir_exception(#{'__exception__' := true} = Exception) ->
+    maps:map(fun exception_field/2, Exception).
+
 -doc """
 Keeps the calling process's mailbox and dictionary out of the crash report proc_lib may
 write as it ends, unless the dev reloader is on. Only for a process that is ending: its
@@ -442,7 +470,10 @@ hide_values() ->
             drop_messages(Queued)
     end.
 
--doc "Whether a log line may hold values: in dev mode only (see `loggable/2`).".
+-doc """
+Whether a log line may hold values: with `{log, #{redact => false}}` in the `arizona` env, or with
+the dev reloader on and no `redact` set (see `loggable/2`).
+""".
 -spec shows_values() -> boolean().
 shows_values() ->
     %% Asked while a crash is handled, which a bad `log` or `reloader` env must not replace.
@@ -529,9 +560,6 @@ loggable_reason({badarity, {Fun, Args}}, _Stacktrace) when is_integer(length(Arg
 %% Elixir's `%User{Value | ...}`.
 loggable_reason({badstruct, Struct, Value}, _Stacktrace) ->
     {badstruct, Struct, outline(Value)};
-%% Elixir raises it itself, with the map that lacks the key.
-loggable_reason(#{'__struct__' := 'Elixir.KeyError', key := Key, term := _} = Error, _Stacktrace) ->
-    Error#{key := missing_key(Key), term := ?HIDDEN};
 %% From a function that `erpc` called.
 loggable_reason({exception, Reason, Stacktrace}, _Outer) when is_integer(length(Stacktrace)) ->
     {exception, loggable_reason(Reason, Stacktrace), loggable_stack(Reason, Stacktrace)};
@@ -574,6 +602,14 @@ loggable_reason({Reason, {Mod, Fun, Args}}, Stacktrace) when
 loggable_reason(Reason, Stacktrace) ->
     by_origin(Reason, Stacktrace).
 
+%% Its message is the text of who raised it. The other fields can hold what it was raised for, such
+%% as the map that lacks a key.
+exception_field(_Field, Atom) when is_atom(Atom) -> Atom;
+exception_field(message, Message) when is_binary(Message) -> Message;
+exception_field(key, Key) -> missing_key(Key);
+exception_field(_Field, #{'__exception__' := true} = Cause) -> elixir_exception(Cause);
+exception_field(_Field, Value) -> outline(without_requests(Value)).
+
 %% What is left of a value nobody chose to show: its atoms, a tuple's form, and the names of a
 %% map that read like one, since a map can be keyed by e-mails or tokens.
 outline(Term) when is_atom(Term); is_function(Term); Term =:= [] ->
@@ -585,7 +621,15 @@ outline(#{} = Map) ->
 outline(_Term) ->
     ?HIDDEN.
 
+by_origin({Kind, Value} = Reason, Stacktrace) when is_atom(Kind) ->
+    case is_bad_return(Kind) of
+        true -> {Kind, outline(without_requests(Value))};
+        false -> shape_if_arizonas(Reason, Stacktrace)
+    end;
 by_origin(Reason, Stacktrace) ->
+    shape_if_arizonas(Reason, Stacktrace).
+
+shape_if_arizonas(Reason, Stacktrace) ->
     case
         (is_tuple(Reason) andalso raised_by_arizona(Stacktrace)) orelse
             raised_by_session_store(Stacktrace)
@@ -626,6 +670,8 @@ missing_key(Key) ->
 %% A request holds the visitor's cookies and headers, and the app's own error can hold the
 %% request: a middleware's failed `{ok, _} = Request`, `throw({refused, Request})`. Arizona's
 %% is told by its keys, and the server's below it by what each server gives one.
+without_requests(#{'__exception__' := true} = Exception) ->
+    elixir_exception(Exception);
 without_requests(Map) when is_map(Map) ->
     case {is_request(Map), holds_request(maps:values(Map))} of
         {true, _} -> ?HIDDEN;
