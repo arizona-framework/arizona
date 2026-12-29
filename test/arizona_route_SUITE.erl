@@ -14,6 +14,7 @@
 -export([transforms_refuse_typos/1]).
 -export([steps_are_refused_on_a_route_that_runs_none/1]).
 -export([middlewares_must_be_a_list/1]).
+-export([route_errors_tell_no_value/1]).
 -export([asset_cache_ttl_ms_must_be_a_time/1]).
 -export([transforms_refuse_a_bad_cors_policy/1]).
 -export([live_and_controller_name_what_they_run/1]).
@@ -36,6 +37,7 @@ all() ->
         transforms_refuse_typos,
         steps_are_refused_on_a_route_that_runs_none,
         middlewares_must_be_a_list,
+        route_errors_tell_no_value,
         asset_cache_ttl_ms_must_be_a_time,
         transforms_refuse_a_bad_cors_policy,
         live_and_controller_name_what_they_run,
@@ -270,19 +272,72 @@ asset_cache_ttl_ms_must_be_a_time(Config) when is_list(Config) ->
     Route = fun(Ms) -> {asset, ~"/x", {dir, "priv"}, #{cache_ttl_ms => Ms}} end,
     [?assertEqual(asset, arizona_route:kind(Route(Ms))) || Ms <- [0, 1000, infinity]],
     [
-        ?assertError({bad_cache_ttl_ms, ~"/x", Bad}, arizona_route:kind(Route(Bad)))
-     || Bad <- [-1, 1.5, ~"1000", undefined, {1, second}]
+        ?assertError({bad_cache_ttl_ms, ~"/x", Told}, arizona_route:kind(Route(Bad)))
+     || {Bad, Told} <- [
+            {-1, -1},
+            {1.5, 1.5},
+            {~"1000", redacted},
+            {undefined, undefined},
+            {{1, second}, {redacted, second}}
+        ]
     ],
     ?assertMatch(
         {match, _}, re:run(format(arizona_route, kind, [Route(-1)]), ~"cache_ttl_ms.*/x.*not -1")
     ).
+
+%% A route's `state` or `auth` may hold anything, and the report of a refused start prints the
+%% reason. What is no value still shows.
+route_errors_tell_no_value(Config) when is_list(Config) ->
+    S = ~"S3CRET",
+    Named = [{state, redacted}],
+    [
+        try {arizona_route:kind(Route), arizona_route:live(Route, #{})} of
+            Accepted -> error({accepted, Route, Accepted})
+        catch
+            error:Reason:Stacktrace ->
+                ?assertEqual(Expected, Reason),
+                #{general := Text} = arizona_route:format_error(Reason, Stacktrace),
+                Told = iolist_to_binary([Text, io_lib:format("~0tp", [Stacktrace])]),
+                ?assertEqual({Route, nomatch}, {Route, binary:match(Told, S)})
+        end
+     || {Route, Expected} <- [
+            {{get, ~"/x", h, [{state, S}]}, {unknown_route, {get, ~"/x", h, Named}}},
+            {{gett, ~"/x", h, [{state, S}]}, {unknown_route, {gett, ~"/x", h, Named}}},
+            {
+                {live, "/x", h, #{state => S}},
+                {unknown_route, {live, "/x", h, #{state => redacted}}}
+            },
+            {{live, ~"/x", h, S}, {unknown_route, {live, ~"/x", h, redacted}}},
+            {
+                {live, ~"/x", h, untyped([{state, S} | untyped(S)])},
+                {unknown_route, {live, ~"/x", h, redacted}}
+            },
+            {
+                {live, ~"/x", h, #{middlewares => {auth, S}}},
+                {bad_middlewares, ~"/x", {auth, redacted}}
+            },
+            {
+                {ws, ~"/x", #{middlewares => [{m, S}]}},
+                {middlewares_not_run, ws, ~"/x", [{m, redacted}]}
+            },
+            {{live, ~"/x", h, #{on_event => [{auth, S}]}}, {bad_on_event, [{auth, redacted}]}}
+        ]
+    ],
+    ?assertError(routes_not_a_list, arizona_route:build_opts(untyped(S), #{})),
+    ?assertError(
+        routes_not_a_list, arizona_route:build_opts(untyped([{ws, ~"/x", #{}} | untyped(S)]), #{})
+    ).
+
+%% Wrong on purpose, which Dialyzer would tell.
+untyped(Term) ->
+    binary_to_term(term_to_binary(Term)).
 
 %% One middleware written without its list is named, on any kind of route.
 middlewares_must_be_a_list(Config) when is_list(Config) ->
     [
         begin
             Opts = #{middlewares => Bad},
-            Reason = {bad_middlewares, ~"/x", Bad},
+            Reason = {bad_middlewares, ~"/x", Told},
             [
                 ?assertError(Reason, arizona_route:kind(Route))
              || Route <- [
@@ -298,7 +353,11 @@ middlewares_must_be_a_list(Config) when is_list(Config) ->
             #{general := Msg} = arizona_route:format_error(Reason, []),
             ?assertNotEqual(nomatch, binary:match(unicode:characters_to_binary(Msg), ~"/x"))
         end
-     || Bad <- [{my_auth, require_admin}, undefined, [{my_auth, require_admin}] ++ tail]
+     || {Bad, Told} <- [
+            {{my_auth, require_admin}, {my_auth, require_admin}},
+            {undefined, undefined},
+            {[{my_auth, require_admin}] ++ tail, redacted}
+        ]
     ].
 
 steps_advice(ws) -> [~"live routes", ~"csrf_origins"];
@@ -436,16 +495,17 @@ live_names_the_declared_ending(Config) when is_list(Config) ->
 
 malformed_on_event_is_refused(Config) when is_list(Config) ->
     Route = fun(OnEvent) -> {live, ~"/", page, #{on_event => OnEvent}} end,
+    OneArg = fun(_Event) -> {cont, []} end,
     [
-        ?assertError({bad_on_event, Bad}, arizona_route:live(Route(Bad), #{}))
-     || Bad <- [
-            {my_auth, check_event},
-            check_event,
-            undefined,
-            [check_event],
-            [fun(_Event) -> {cont, []} end],
-            [{my_auth, check_event, 2}],
-            [{"my_auth", check_event}]
+        ?assertError({bad_on_event, Told}, arizona_route:live(Route(Bad), #{}))
+     || {Bad, Told} <- [
+            {{my_auth, check_event}, {my_auth, check_event}},
+            {check_event, check_event},
+            {undefined, undefined},
+            {[check_event], [check_event]},
+            {[OneArg], [OneArg]},
+            {[{my_auth, check_event, 2}], [{my_auth, check_event, redacted}]},
+            {[{"my_auth", check_event}], [{redacted, check_event}]}
         ]
     ],
     Message = format(arizona_route, live, [Route({my_auth, check_event}), #{}]),

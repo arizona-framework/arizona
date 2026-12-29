@@ -16,6 +16,7 @@
 -export([resp_cookie_none_when_clean/1]).
 -export([cookie_secure_follows_env/1]).
 -export([host_prefix_round_trips_when_secure/1]).
+-export([encode_names_the_key_it_cannot_store/1]).
 -export([encode_errors_when_too_large/1]).
 -export([encode_size_guard_counts_cookie_line/1]).
 -export([format_error_renders_too_large_message/1]).
@@ -42,6 +43,7 @@ all() ->
         cookie_secure_follows_env,
         host_prefix_round_trips_when_secure,
         encode_errors_when_too_large,
+        encode_names_the_key_it_cannot_store,
         encode_size_guard_counts_cookie_line,
         format_error_renders_too_large_message,
         decode_id_rejects_other_consumers_cookie,
@@ -147,6 +149,30 @@ host_prefix_round_trips_when_secure(Config) when is_list(Config) ->
     end,
     %% secure=false keeps the plain name.
     ?assertEqual(~"az_session", arizona_session:cookie_name()).
+
+%% Whose value it is and why, and nothing of the value.
+encode_names_the_key_it_cannot_store(Config) when is_list(Config) ->
+    [
+        try Encode(#{~"fine" => ~"é", ~"bad" => Value}) of
+            Encoded -> error({encoded, Value, Encoded})
+        catch
+            error:Reason:Stacktrace ->
+                ?assertEqual({not_storable, Kind, ~"bad", Why}, Reason),
+                #{general := Text} = arizona_session:format_error(Reason, Stacktrace),
+                Told = iolist_to_binary([Text, io_lib:format("~0tp", [Stacktrace])]),
+                ?assertMatch({_, _}, binary:match(Told, ~"bad")),
+                ?assertEqual(nomatch, binary:match(Told, ~"SECRET"))
+        end
+     || {Kind, Encode} <- [
+            {session, fun arizona_session:encode/1}, {flash, fun arizona_flash:encode/1}
+        ],
+        {Value, Why} <- [
+            {{~"SECRET", 1}, not_json},
+            {#{~"deep" => [~"SECRET", self()]}, not_json},
+            {<<"SECRET", 255>>, not_utf8},
+            {<<"SECRET", 16#C3>>, not_utf8}
+        ]
+    ].
 
 encode_errors_when_too_large(Config) when is_list(Config) ->
     %% A tiny limit forces the guard; the encoded (encrypted) value exceeds 8 bytes.

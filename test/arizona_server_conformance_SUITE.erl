@@ -45,6 +45,7 @@ internal state.
 -export([query_params_keep_a_malformed_escape_raw/1]).
 -export([wildcard_captures_are_percent_decoded/1]).
 -export([header_value_that_would_split_the_response_is_refused/1]).
+-export([odd_cookies_are_left_out/1]).
 -export([test_request_answers_as_the_servers_does/1]).
 -export([test_request_session_and_flash_read_as_the_servers/1]).
 -export([empty_segments_and_trailing_slash_are_ignored/1]).
@@ -68,6 +69,8 @@ internal state.
 -export([asset_symlink_escape_is_not_served/1]).
 -export([asset_symlink_into_a_prefix_sibling_is_not_served/1]).
 -export([asset_cache_control_rides_a_200/1]).
+-export([asset_client_files_are_revalidated/1]).
+-export([crash_log_holds_no_value/1]).
 -export([asset_cache_ttl_ms_ends/1]).
 -export([asset_leaves_a_guarded_file_to_its_guard/1]).
 -export([asset_serves_an_escaped_name/1]).
@@ -228,6 +231,7 @@ groups() ->
                 query_params_keep_a_malformed_escape_raw,
                 wildcard_captures_are_percent_decoded,
                 header_value_that_would_split_the_response_is_refused,
+                odd_cookies_are_left_out,
                 test_request_answers_as_the_servers_does,
                 test_request_session_and_flash_read_as_the_servers,
                 empty_segments_and_trailing_slash_are_ignored,
@@ -252,6 +256,8 @@ groups() ->
                 asset_symlink_escape_is_not_served,
                 asset_symlink_into_a_prefix_sibling_is_not_served,
                 asset_cache_control_rides_a_200,
+                asset_client_files_are_revalidated,
+                crash_log_holds_no_value,
                 asset_cache_ttl_ms_ends,
                 asset_leaves_a_guarded_file_to_its_guard,
                 asset_serves_an_escaped_name
@@ -502,11 +508,17 @@ main_routes(AssetDir) ->
         {get, ~"/wcb/*rest", arizona_bindings_echo_controller, #{}},
         {post, ~"/described/:id/*rest", arizona_request_echo_controller, #{}},
         {get, ~"/odd_header/:value", arizona_request_echo_controller, #{action => header}},
+        %% Crashes whose log may hold no value
+        {get, ~"/value_error/:kind", arizona_value_errors, #{}},
+        {live, ~"/value_error_page/:kind", arizona_crashable, #{
+            middlewares => [{arizona_value_errors, gate}]
+        }},
         %% Assets
         {get, ~"/files/members+/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
         {get, ~"/files/my%20docs/*rest", arizona_state_echo_controller, Echo(~"GUARDED")},
         {get, ~"/files/at%40home/:name", arizona_state_echo_controller, Echo(~"GUARDED")},
         {asset, ~"/files", {dir, AssetDir}, #{cache_control => ?CACHE_CONTROL}},
+        {asset, ~"/client", {priv_dir, arizona, "static/assets/js"}},
         {asset, ~"/cached_files", {dir, AssetDir}, #{cache_ttl_ms => ?CACHE_TTL_MS}},
         %% CSRF
         {post, ~"/csrf", arizona_users_controller, #{action => create}},
@@ -880,6 +892,27 @@ query_params_keep_a_malformed_escape_raw(Config) ->
 wildcard_captures_are_percent_decoded(Config) ->
     {200, _, Body} = req(Config, ~"GET", ~"/wcb/%FF/a%2Fb/%41", []),
     ?assertEqual(#{~"rest" => [<<255>>, ~"a/b", ~"A"]}, binary_to_term(Body)).
+
+%% The browser sends what any page of the site or of a sibling domain has set, so a cookie
+%% an adapter cannot read must not keep its visitor out: it is left out, the others stay.
+odd_cookies_are_left_out(Config) ->
+    Many = [{<<"c", (integer_to_binary(N))/binary>>, ~"1"} || N <- lists:seq(1, 101)],
+    [
+        begin
+            Headers = [{~"cookie", Line}],
+            #{cookies := Cookies} = described(Config, ~"/described/1", Headers, <<>>),
+            ?assertEqual({Line, Expected}, {Line, Cookies})
+        end
+     || {Line, Expected} <:- [
+            {~"=x", []},
+            {~"a=1; =x; b=2", [{~"a", ~"1"}, {~"b", ~"2"}]},
+            {~"a=1; no_equals_sign; b=2", [{~"a", ~"1"}, {~"b", ~"2"}]},
+            {~"a=1;; b=\t;", [{~"a", ~"1"}, {~"b", <<>>}]},
+            {~" a = 1 ;b=c=d", [{~"a", ~"1"}, {~"b", ~"c=d"}]},
+            {~"a=\"q s\",x", [{~"a", ~"\"q s\",x"}]},
+            {iolist_to_binary(lists:join(~"; ", [[N, $=, V] || {N, V} <:- Many])), Many}
+        ]
+    ].
 
 %% An app that echoes input into a header must not let its client write headers, or a
 %% response, of its own.
@@ -1350,6 +1383,53 @@ asset_cache_ttl_ms_ends(Config) ->
 asset_cache_control_rides_a_200(Config) ->
     {200, Headers, _} = req(Config, ~"GET", ~"/files/app.txt", []),
     ?assertEqual(?CACHE_CONTROL, header(~"cache-control", Headers)).
+
+%% The log says which kind and where, and nothing of the value, whoever writes the line: the
+%% server, its adapter or core.
+crash_log_holds_no_value(Config) ->
+    Seen = [
+        {<<Path/binary, (atom_to_binary(Kind))/binary>>, value_error_log(Config, Path, Kind)}
+     || Path <- [~"/value_error/", ~"/value_error_page/"],
+        {Kind, _Reason} <- arizona_value_errors:kinds()
+    ],
+    %% All at once, so that one run names every kind an adapter lacks.
+    ?assertEqual([], [Path || {Path, Log} <- Seen, binary:match(Log, ~"my_app_form") =:= nomatch]),
+    ?assertEqual([], [
+        Path
+     || {Path, Log} <- Seen, binary:match(Log, arizona_value_errors:secrets()) =/= nomatch
+    ]).
+
+value_error_log(Config, Path, Kind) ->
+    logged(fun() ->
+        {500, _, Body} = req(Config, ~"GET", <<Path/binary, (atom_to_binary(Kind))/binary>>, []),
+        ?assertEqual(nomatch, binary:match(iolist_to_binary(Body), ~"S3CRET"))
+    end).
+
+%% Every event at every level that `Fun` causes, as text, bytes shown as text too.
+logged(Fun) ->
+    ok = logger:add_handler(?MODULE, arizona_test_log_handler, #{
+        level => all, config => #{pid => self()}
+    }),
+    try
+        Fun(),
+        unicode:characters_to_binary([io_lib:format("~0tp~n~0ts", [E, texts(E)]) || E <- events()])
+    after
+        ok = logger:remove_handler(?MODULE)
+    end.
+
+events() ->
+    receive
+        {arizona_test_log_handler, Event} -> [Event | events()]
+    after 200 -> []
+    end.
+
+%% A string that `~p` would write as a list of numbers.
+texts(#{msg := {Format, Args}}) when is_list(Args) -> io_lib:format("~0tp", [{Format, Args}]);
+texts(_Event) -> ~"".
+
+asset_client_files_are_revalidated(Config) ->
+    {200, Headers, _} = req(Config, ~"GET", ~"/client/arizona.min.js", []),
+    ?assertEqual(~"no-cache", header(~"cache-control", Headers)).
 
 %% --------------------------------------------------------------------
 %% CSRF

@@ -244,7 +244,7 @@ unencodable_result_log_leaves_values_out(_Config) ->
         ),
         ok
     end),
-    ?assertMatch({_, _}, binary:match(Text, ~"{unsupported_type,{hello,'...'}}")),
+    ?assertMatch({_, _}, binary:match(Text, ~"{unsupported_type,{hello,redacted}}")),
     ?assertEqual(nomatch, binary:match(Text, ~"typed-secret")).
 
 status_leaves_values_out(_Config) ->
@@ -253,14 +253,14 @@ status_leaves_values_out(_Config) ->
     ?assertEqual(
         #{
             state => #{mod => arizona_mcp_test_server},
-            message => {dispatch, ~"tools/call", #{~"arguments" => '...'}, 1},
-            reason => {badmatch, 1},
+            message => {dispatch, ~"tools/call", #{~"arguments" => redacted}, 1},
+            reason => {badmatch, {error, redacted}},
             log => []
         },
         arizona_mcp_session:format_status(#{
             state => State,
             message => {dispatch, ~"tools/call", #{~"arguments" => ~"typed-secret"}, 1},
-            reason => {badmatch, 1},
+            reason => {badmatch, {error, ~"typed-secret"}},
             log => [~"typed-secret"]
         })
     ).

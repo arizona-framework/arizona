@@ -77,6 +77,7 @@ The `server` key is optional: if absent, only the supervisor starts
     Pid :: pid(),
     ErrReason :: term().
 start(_Type, _Args) ->
+    ok = check_log(arizona_config:get_env(log, #{})),
     maybe
         {ok, SupPid} ?= arizona_sup:start_link(),
         ok ?= maybe_start_server(),
@@ -118,6 +119,12 @@ format_error(missing_server_adapter, _ST) ->
             "adapter => arizona_roadrunner_server (arizona_roadrunner) or "
             "adapter => arizona_cowboy_server (arizona_cowboy)"
     };
+format_error({bad_log, What}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the `log` env must be a map with the key `redact`, true or false: ~0tp", [What]
+        )
+    };
 format_error({unknown_server_adapter, Adapter}, _ST) ->
     #{
         general => io_lib:format(
@@ -135,13 +142,29 @@ maybe_start_server() ->
     case application:get_env(arizona, server) of
         {ok, ServerOpts} ->
             {Adapter, AdapterOpts} = adapter(ServerOpts),
-            case Adapter:start(?LISTENER, AdapterOpts) of
+            case start_adapter(Adapter, AdapterOpts) of
                 {ok, _} -> ok;
                 {error, _} = Err -> Err
             end;
         undefined ->
             ok
     end.
+
+%% The options may hold a TLS key and its password. The report of a failed start prints
+%% the stack trace, whose first entry can hold the arguments of the call that raised, so
+%% each is cut to its arity: the reason and the line still say what is wrong.
+start_adapter(Adapter, AdapterOpts) ->
+    try
+        Adapter:start(?LISTENER, AdapterOpts)
+    catch
+        Class:Reason:Stacktrace ->
+            erlang:raise(Class, Reason, [without_frame_args(Frame) || Frame <- Stacktrace])
+    end.
+
+without_frame_args({Module, Function, Args, Location}) when is_list(Args) ->
+    {Module, Function, length(Args), Location};
+without_frame_args(Frame) ->
+    Frame.
 
 drain_server() ->
     case application:get_env(arizona, server) of
@@ -177,10 +200,24 @@ adapter(#{adapter := Ref} = ServerOpts) ->
     Adapter = arizona_config:resolve(Ref),
     case code:ensure_loaded(Adapter) of
         {module, Adapter} -> {Adapter, maps:without([adapter, drain_timeout], ServerOpts)};
-        {error, _} -> server_error({unknown_server_adapter, Adapter}, ServerOpts)
+        {error, _} -> server_error({unknown_server_adapter, Adapter})
     end;
-adapter(ServerOpts) ->
-    server_error(missing_server_adapter, ServerOpts).
+adapter(_ServerOpts) ->
+    server_error(missing_server_adapter).
 
-server_error(Reason, ServerOpts) ->
-    erlang:error(Reason, [ServerOpts], [{error_info, #{module => ?MODULE}}]).
+%% Without the options as arguments: they may hold a TLS key and its password.
+%% A slip here would hide what should show, or show what should not, without a word.
+check_log(#{redact := Redact} = Log) when is_boolean(Redact), map_size(Log) =:= 1 ->
+    ok;
+check_log(Log) when Log =:= #{} ->
+    ok;
+check_log(#{} = Log) ->
+    case maps:keys(maps:remove(redact, Log)) of
+        [] -> server_error({bad_log, redact});
+        Unknown -> server_error({bad_log, {unknown, Unknown}})
+    end;
+check_log(_Log) ->
+    server_error({bad_log, not_a_map}).
+
+server_error(Reason) ->
+    erlang:error(Reason, none, [{error_info, #{module => ?MODULE}}]).

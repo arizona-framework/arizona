@@ -28,6 +28,7 @@
 -export([resolve_scalar_passthrough/1]).
 -export([resolve_nested_server_map/1]).
 -export([resolve_tls_paths/1]).
+-export([resolve_passes_an_improper_list_through/1]).
 -export([resolve_leaves_routes_untouched/1]).
 -export([get_env_2_resolves/1]).
 -export([get_env_2_resolves_default/1]).
@@ -65,6 +66,7 @@ groups() ->
             resolve_scalar_passthrough,
             resolve_nested_server_map,
             resolve_tls_paths,
+            resolve_passes_an_improper_list_through,
             resolve_leaves_routes_untouched,
             get_env_2_resolves,
             get_env_2_resolves_default,
@@ -94,7 +96,7 @@ resolve_float_accepts_integer(Config) when is_list(Config) ->
     end),
     with_env("AZ_CFG_FLOAT_INT", "2x", fun() ->
         ?assertError(
-            {env_invalid_value, "AZ_CFG_FLOAT_INT", "2x", float},
+            {env_invalid_value, "AZ_CFG_FLOAT_INT", redacted, float},
             arizona_config:resolve({env, "AZ_CFG_FLOAT_INT", 1.0})
         )
     end).
@@ -205,7 +207,7 @@ resolve_empty_required_crashes(Config) when is_list(Config) ->
 resolve_invalid_integer_crashes(Config) when is_list(Config) ->
     with_env("AZ_CFG_BADINT", "abc", fun() ->
         ?assertError(
-            {env_invalid_value, "AZ_CFG_BADINT", "abc", integer},
+            {env_invalid_value, "AZ_CFG_BADINT", redacted, integer},
             arizona_config:resolve({env, "AZ_CFG_BADINT", 8080})
         )
     end).
@@ -213,7 +215,7 @@ resolve_invalid_integer_crashes(Config) when is_list(Config) ->
 resolve_invalid_boolean_crashes(Config) when is_list(Config) ->
     with_env("AZ_CFG_BADBOOL", "yes", fun() ->
         ?assertError(
-            {env_invalid_value, "AZ_CFG_BADBOOL", "yes", boolean},
+            {env_invalid_value, "AZ_CFG_BADBOOL", redacted, boolean},
             arizona_config:resolve({env, "AZ_CFG_BADBOOL", false})
         )
     end).
@@ -224,14 +226,14 @@ resolve_invalid_atom_crashes(Config) when is_list(Config) ->
     %% string is never written as an atom literal here, so it stays non-existing.
     with_env("AZ_CFG_BADATOM", "az_cfg_definitely_not_an_atom_42", fun() ->
         ?assertError(
-            {env_invalid_value, "AZ_CFG_BADATOM", "az_cfg_definitely_not_an_atom_42", atom},
+            {env_invalid_value, "AZ_CFG_BADATOM", redacted, atom},
             arizona_config:resolve({env, "AZ_CFG_BADATOM", http})
         )
     end).
 
 invalid_value_error_is_formatted(Config) when is_list(Config) ->
     #{general := General} = arizona_config:format_error(
-        {env_invalid_value, "PORT", "abc", integer}, []
+        {env_invalid_value, "PORT", redacted, integer}, []
     ),
     Msg = unicode:characters_to_binary(General),
     ?assertMatch({_, _}, binary:match(Msg, ~"PORT")),
@@ -254,14 +256,14 @@ invalid_value_error_is_formatted(Config) when is_list(Config) ->
 %% A default with no coercion is a broken reference whether or not the variable
 %% is set, and says so through `format_error/2` instead of a bare function_clause.
 resolve_unsupported_default_crashes_formatted(Config) when is_list(Config) ->
-    Defaults = [#{a => 1}, {a, b}, [a, b]],
+    Defaults = [{map, #{a => 1}}, {tuple, {a, b}}, {list, [a, b]}],
     [ok, ok, ok] = without_env("AZ_CFG_BADDEFAULT", fun() ->
         [
             ?assertError(
-                {unsupported_default, "AZ_CFG_BADDEFAULT", Default},
+                {unsupported_default, "AZ_CFG_BADDEFAULT", Type},
                 arizona_config:resolve({env, "AZ_CFG_BADDEFAULT", Default})
             )
-         || Default <- Defaults
+         || {Type, Default} <- Defaults
         ]
     end),
     with_env("AZ_CFG_BADDEFAULT", "x", fun() ->
@@ -308,6 +310,12 @@ resolve_nested_server_map(Config) when is_list(Config) ->
         %% Unset nested env falls back to its default inside a map.
         ?assertEqual(#{max_clients => 200}, maps:get(proto_opts, Resolved))
     end).
+
+%% A comprehension would raise with what follows the bar, here a password.
+-dialyzer({no_improper_lists, resolve_passes_an_improper_list_through/1}).
+resolve_passes_an_improper_list_through(Config) when is_list(Config) ->
+    Tls = [{certfile, "c.pem"} | {password, "secret"}],
+    ?assertEqual(#{tls => Tls}, arizona_config:resolve(#{tls => Tls})).
 
 resolve_tls_paths(Config) when is_list(Config) ->
     with_env("AZ_CFG_CERT", "/etc/ssl/app.pem", fun() ->

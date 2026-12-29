@@ -1910,7 +1910,11 @@ unsupported_transport_opt_errors(Config) when is_list(Config) ->
         catch
             error:Reason -> {error_caught, Reason}
         end,
-    ?assertEqual({error_caught, {unsupported_transport_opt, {ip, {127, 0, 0, 1}}}}, Result),
+    ?assertMatch(
+        {error_caught, {unsupported_transport_opt, Opt}} when
+            Opt =:= ip; element(1, Opt) =:= ip,
+        Result
+    ),
     ?assertEqual(
         undefined,
         persistent_term:get({arizona_roadrunner_routes, Name}, undefined),

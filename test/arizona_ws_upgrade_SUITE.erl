@@ -12,6 +12,7 @@ request, over the in-memory `arizona_req_test_adapter` (no listener).
 -export([unknown_path_is_a_404_reply/1]).
 -export([halt_is_its_halt_reply/1]).
 -export([upgrade_carries_the_flushed_lines/1]).
+-export([upgrade_tells_no_value_it_cannot_write/1]).
 -export([upgrade_state_carries_the_route_hooks/1]).
 -export([user_query_is_rebuilt_as_escaped_ascii/1]).
 -export([refusal_asked_for_closes_with_its_code/1]).
@@ -21,6 +22,7 @@ all() ->
         unknown_path_is_a_404_reply,
         halt_is_its_halt_reply,
         upgrade_carries_the_flushed_lines,
+        upgrade_tells_no_value_it_cannot_write,
         upgrade_state_carries_the_route_hooks,
         user_query_is_rebuilt_as_escaped_ascii,
         refusal_asked_for_closes_with_its_code
@@ -28,9 +30,11 @@ all() ->
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(arizona),
+    ok = application:set_env(arizona, secret_key, ~"test-secret-key-0123456789abcdef"),
     Config.
 
 end_per_suite(Config) when is_list(Config) ->
+    ok = application:unset_env(arizona, secret_key),
     ok = application:stop(arizona).
 
 %% The reply goes back with the adapter state it belongs to, untouched.
@@ -64,6 +68,39 @@ upgrade_carries_the_flushed_lines(Config) when is_list(Config) ->
             [{~"_az_path", ~"/"}], arizona_req_test_adapter, raw(#{middlewares => [Stash]})
         )
     ).
+
+%% What cannot be written is a session's or a cookie's value, and the server logs the crash.
+upgrade_tells_no_value_it_cannot_write(Config) when is_list(Config) ->
+    Secret = ~"SECRET-token",
+    [
+        try
+            arizona_ws:upgrade(
+                [{~"_az_path", ~"/"}],
+                arizona_req_test_adapter,
+                (raw(#{middlewares => [fun(Req, B) -> After(Write(Req), B) end]}))#{cookies => []}
+            )
+        of
+            Result -> error({written, Expected, Result})
+        catch
+            error:Reason:Stacktrace ->
+                ?assertEqual(Expected, element(1, Reason)),
+                Told = iolist_to_binary(io_lib:format("~0tp", [{Reason, Stacktrace}])),
+                ?assertEqual({Expected, nomatch}, {Expected, binary:match(Told, Secret)})
+        end
+     || After <- [fun(Req, B) -> {cont, Req, B} end, fun(Req, _B) -> {halt, Req} end],
+        {Expected, Write} <- [
+            {not_storable, fun(Req) -> arizona_req:put_session(Req, ~"t", {Secret, self()}) end},
+            {session_too_large, fun(Req) ->
+                arizona_req:put_session(
+                    Req, ~"t", <<Secret/binary, (binary:copy(~"x", 9000))/binary>>
+                )
+            end},
+            {not_storable, fun(Req) -> arizona_req:put_flash(Req, info, {Secret, self()}) end},
+            {invalid_cookie_value, fun(Req) ->
+                arizona_req:put_resp_cookie(Req, ~"own", <<Secret/binary, "\r\n">>, #{})
+            end}
+        ]
+    ].
 
 %% A route's `on_event` hooks travel from the resolved route to the live process.
 upgrade_state_carries_the_route_hooks(Config) when is_list(Config) ->

@@ -116,10 +116,11 @@ key on any other, and `live/2` a value that is no list of hooks. Only `live` and
     | {priv_dir, atom(), file:filename_all()}.
 
 %% Options for an `{asset, ...}` route. `cache_control` sets a `Cache-Control`
-%% header (verbatim) on every cacheable static response; off by default. Use it
-%% only for content-hashed assets (e.g. `~"public, max-age=31536000, immutable"`)
-%% -- arizona's own bundle filenames are stable, not hashed, so an `immutable`
-%% directive on them would pin a stale build past a deploy.
+%% header (verbatim) on every cacheable static response; off by default, but for
+%% Arizona's own files (`{priv_dir, arizona, ...}`), which an adapter sends with
+%% `no-cache`: their names stay the same, so a browser would go on with the client of the
+%% last version. A year with `immutable` is only for content-hashed names
+%% (`~"public, max-age=31536000, immutable"`).
 -nominal asset_opts() :: #{
     cache_control => binary(),
     %% How many milliseconds the server may go on with what it last read of a file
@@ -188,7 +189,8 @@ key on any other, and `live/2` a value that is no list of hooks. Only `live` and
 -doc """
 The kind of `Route`. Raises `{unknown_route, Route}` for a term that is no
 route: a route list is plain data a `sys.config` can spell by hand, so a typo
-lands here rather than at a constructor.
+lands here rather than at a constructor, and so does one whose options are no map. This
+error and the ones below name options and never show their values.
 
 Raises `{on_event_not_live, Kind, Path}` for an `on_event` option on a route that
 is not `live`: nothing would run those hooks. Raises `{middlewares_not_run, Kind,
@@ -207,21 +209,23 @@ kind(Route) ->
     ok = check_cache_ttl_ms(Kind, Route),
     Kind.
 
-shape({live, Path, _Handler, _Opts}) when is_binary(Path) ->
+shape({live, Path, _Handler, Opts}) when is_binary(Path), is_map(Opts) ->
     live;
-shape({ws, Path, _Opts}) when is_binary(Path) ->
+shape({ws, Path, Opts}) when is_binary(Path), is_map(Opts) ->
     ws;
 shape({asset, Path, _Source}) when is_binary(Path) ->
     asset;
-shape({asset, Path, _Source, _Opts}) when is_binary(Path) ->
+shape({asset, Path, _Source, Opts}) when is_binary(Path), is_map(Opts) ->
     asset;
-shape({match, _Spec, Path, _Handler, _Opts}) when is_binary(Path) ->
+shape({match, _Spec, Path, _Handler, Opts}) when is_binary(Path), is_map(Opts) ->
     controller;
-shape({mcp, Path, _Handler, _Opts}) when is_binary(Path) ->
+shape({mcp, Path, _Handler, Opts}) when is_binary(Path), is_map(Opts) ->
     mcp;
-shape({reload, Path, _Opts}) when is_binary(Path) ->
+shape({reload, Path, Opts}) when is_binary(Path), is_map(Opts) ->
     reload;
-shape({Verb, Path, _Handler, _Opts} = Route) when is_atom(Verb), is_binary(Path) ->
+shape({Verb, Path, _Handler, Opts} = Route) when
+    is_atom(Verb), is_binary(Path), is_map(Opts)
+->
     case lists:member(Verb, [get, post, put, patch, delete, head, options]) of
         true -> controller;
         false -> unknown_route(Route)
@@ -340,12 +344,14 @@ the node runs.
 
 An adapter calls it once per listener start, so it logs one warning naming the
 development features the listener has on, if any: the dev MCP (`arizona_dev_mcp`),
-a reload route, or core's crash report as the `error_template`.
+a reload route, or core's crash report as the `error_template`. Raises `routes_not_a_list`
+for `Routes` that is no list.
 """.
 -spec build_opts(Routes, ListenerOpts) -> build_opts() when
     Routes :: [route()],
     ListenerOpts :: map().
 build_opts(Routes, ListenerOpts) ->
+    is_proper_list(Routes) orelse raise(routes_not_a_list),
     ok = warn_dev_features(dev_features(Routes, ListenerOpts)),
     Base = maps:merge(
         #{compress => maps:get(compress, ListenerOpts, true)},
@@ -449,8 +455,8 @@ format_error({unknown_route, Route}, [{_M, _F, _Args, _Info} | _]) ->
             "{ws, Path, Opts}, {asset, Path, Source[, Opts]}, "
             "{Verb, Path, Handler, Opts} (get, post, put, patch, delete, head, "
             "options), {match, Spec, Path, Handler, Opts}, {mcp, Path, Handler, "
-            "Opts}, or {reload, Path, Opts}, with Path a binary -- or a route "
-            "your server adapter defines.",
+            "Opts}, or {reload, Path, Opts}, with Path a binary and Opts a map -- "
+            "or a route your server adapter defines.",
             [Route]
         )
     };
@@ -482,6 +488,8 @@ format_error({invalid_cors_opt, Key, Value}, _ST) ->
             [Key, Value]
         )
     };
+format_error(routes_not_a_list, _ST) ->
+    #{general => "the listener's `routes` must be a list of routes"};
 format_error({unknown_http_transform, Unknown}, _ST) ->
     #{
         general => io_lib:format(
@@ -553,8 +561,39 @@ format_error({unsupported_route, Kind, Adapter}, _ST) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
-unknown_route(Route) ->
+%% Its options by name: a route's `state` may hold anything.
+unknown_route(Route0) ->
+    Route = named_options(Route0),
     erlang:error({unknown_route, Route}, [Route], [{error_info, #{module => ?MODULE}}]).
+
+named_options(Route) when tuple_size(Route) >= 3 ->
+    {Parts, [Last]} = lists:split(tuple_size(Route) - 1, tuple_to_list(Route)),
+    list_to_tuple([named_part(Part) || Part <- Parts] ++ [named(Last)]);
+named_options(Route) when is_tuple(Route) ->
+    Route;
+named_options(Route) ->
+    named(Route).
+
+%% A path or a directory shows, also one written as a string, the common mistake.
+named_part(Part) when is_map(Part) ->
+    named(Part);
+named_part([First | _] = Part) when not is_integer(First) ->
+    named(Part);
+named_part(Part) ->
+    Part.
+
+%% What stands where an option was expected, without the values it holds.
+named([First | _] = List) when not is_integer(First) ->
+    case is_proper_list(List) of
+        true -> [arizona_error:shape(Element) || Element <- List];
+        false -> arizona_error:shape(List)
+    end;
+named([]) ->
+    [];
+named(Number) when is_number(Number) ->
+    Number;
+named(Term) ->
+    arizona_error:shape(Term).
 
 route_path(controller, {match, _Spec, Path, _Handler, _Opts}) -> Path;
 route_path(_Kind, Route) -> element(2, Route).
@@ -589,10 +628,10 @@ check_middlewares(Kind, Route) ->
         #{middlewares := Middlewares} ->
             Path = route_path(Kind, Route),
             is_proper_list(Middlewares) orelse
-                raise({bad_middlewares, Path, Middlewares}),
+                raise({bad_middlewares, Path, named(Middlewares)}),
             case not_run(Kind, Middlewares) of
                 [] -> ok;
-                Entries -> raise({middlewares_not_run, Kind, Path, Entries})
+                Entries -> raise({middlewares_not_run, Kind, Path, named(Entries)})
             end;
         _Opts ->
             ok
@@ -602,7 +641,7 @@ check_cache_ttl_ms(asset, Route) ->
     case opts(Route) of
         #{cache_ttl_ms := infinity} -> ok;
         #{cache_ttl_ms := Ms} when is_integer(Ms), Ms >= 0 -> ok;
-        #{cache_ttl_ms := Bad} -> raise({bad_cache_ttl_ms, element(2, Route), Bad});
+        #{cache_ttl_ms := Bad} -> raise({bad_cache_ttl_ms, element(2, Route), named(Bad)});
         #{} -> ok
     end;
 check_cache_ttl_ms(_Kind, _Route) ->
@@ -649,7 +688,7 @@ check_on_event(OnEvent) ->
         true ->
             OnEvent;
         false ->
-            erlang:error({bad_on_event, OnEvent}, none, [{error_info, #{module => ?MODULE}}])
+            erlang:error({bad_on_event, named(OnEvent)}, none, [{error_info, #{module => ?MODULE}}])
     end.
 
 is_hook_list([]) -> true;
@@ -710,7 +749,9 @@ check_transform({http_transform, {cors, Config}} = Transform) ->
 check_transform({http_transform, {security_headers, _Config}} = Transform) ->
     Transform;
 check_transform({http_transform, Unknown}) ->
-    erlang:error({unknown_http_transform, Unknown}, none, [{error_info, #{module => ?MODULE}}]).
+    erlang:error({unknown_http_transform, named(Unknown)}, none, [
+        {error_info, #{module => ?MODULE}}
+    ]).
 
 %% The same rules every adapter applies, so a policy one adapter would refuse at
 %% startup is refused here, at route compilation, on all of them: a bad value fails

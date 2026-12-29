@@ -18,6 +18,7 @@
 -export([dispatch_flushes_the_returned_request/1]).
 -export([dispatch_replaces_an_action_request_id/1]).
 -export([dispatch_refuses_a_bad_reply_before_committing/1]).
+-export([dispatch_tells_no_value_it_cannot_write/1]).
 -export([dispatch_refuses_a_loop_without_handle_info/1]).
 -export([dispatch_names_a_missing_action/1]).
 -export([unsupported_reply_names_kind_and_adapter/1]).
@@ -47,6 +48,7 @@ groups() ->
             dispatch_flushes_the_returned_request,
             dispatch_replaces_an_action_request_id,
             dispatch_refuses_a_bad_reply_before_committing,
+            dispatch_tells_no_value_it_cannot_write,
             dispatch_refuses_a_loop_without_handle_info,
             dispatch_names_a_missing_action,
             unsupported_reply_names_kind_and_adapter,
@@ -262,6 +264,10 @@ dispatch_refuses_a_bad_reply_before_committing(Config) when is_list(Config) ->
     ?assertError(
         {bad_reply, {600, [], <<>>}}, dispatch(arizona_bad_reply_controller, bad_status, #{}, [])
     ),
+    ?assertError(
+        {bad_reply, {stream, 200, [], ~"no fun"}},
+        dispatch(arizona_bad_reply_controller, stream_without_fun, #{}, [])
+    ),
     %% A stream reply as much as a buffered one, and a header list that is no proper
     %% list.
     ?assertError(
@@ -316,6 +322,37 @@ dispatch_replaces_an_action_request_id(Config) when is_list(Config) ->
     ?assertEqual(
         [{<<255>>, ~"s"}, {~"x-request-id", ~"test-request"}, {<<255, 254>>, ~"v"}], Odd
     ).
+
+%% What cannot be written is a session's or a cookie's value, and the server logs the crash.
+dispatch_tells_no_value_it_cannot_write(Config) when is_list(Config) ->
+    Secret = ~"SECRET-token",
+    [
+        try
+            dispatch(arizona_state_echo_controller, handle, #{marker => ~"m"}, [
+                fun(Req, B) -> After(Write(Req), B) end
+            ])
+        of
+            Result -> error({written, Expected, Result})
+        catch
+            error:Reason:Stacktrace ->
+                ?assertEqual(Expected, element(1, Reason)),
+                Told = iolist_to_binary(io_lib:format("~0tp", [{Reason, Stacktrace}])),
+                ?assertEqual({Expected, nomatch}, {Expected, binary:match(Told, Secret)})
+        end
+     || After <- [fun(Req, B) -> {cont, Req, B} end, fun(Req, _B) -> {halt, Req} end],
+        {Expected, Write} <- [
+            {not_storable, fun(Req) -> arizona_req:put_session(Req, ~"t", {Secret, self()}) end},
+            {session_too_large, fun(Req) ->
+                arizona_req:put_session(
+                    Req, ~"t", <<Secret/binary, (binary:copy(~"x", 9000))/binary>>
+                )
+            end},
+            {not_storable, fun(Req) -> arizona_req:put_flash(Req, info, {Secret, self()}) end},
+            {invalid_cookie_value, fun(Req) ->
+                arizona_req:put_resp_cookie(Req, ~"own", <<Secret/binary, "\r\n">>, #{})
+            end}
+        ]
+    ].
 
 dispatch(Handler, Action, State, Middlewares) ->
     arizona_controller:dispatch(
