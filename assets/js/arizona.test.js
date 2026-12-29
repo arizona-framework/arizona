@@ -174,6 +174,10 @@ function setupMockWorker(mod, names = TEST_ATTRS) {
                 data: [0, ops, effects, firstAfterReconnect, null, ref, shown],
             });
         },
+        /** The socket's connect frame: whose page it is, '' for nobody, null when unknown. */
+        simulateConnect(viewer) {
+            mockWorkerInstance.onmessage({ data: [0, null, null, false, [], null, false, viewer] });
+        },
         /** The reply ref the last frame sent carries, or null when it carries none. */
         lastRef() {
             const last = posted
@@ -12185,6 +12189,487 @@ describe('page lifecycle -- bfcache', () => {
             'typed',
         );
 
+        mock.restore();
+    });
+
+    /** A form with one field of each kind, as the server renders it for `owner`. */
+    const profile = (owner) =>
+        `<form id="f" az-change='[0,"changed"]'>` +
+        `<input type="hidden" name="id" value="${owner}" /><input type="hidden" name="id" value="${owner}2" />` +
+        '<input name="n" value="" /><input type="password" name="pw" value="" />' +
+        '<input type="password" name="n" value="" /><input name="n" value="" />' +
+        '<input type="checkbox" name="c" /><textarea name="t"></textarea></form>';
+    const resync = (mock, owner) => {
+        mock.simulateOpen(true);
+        rebuild(mock, owner);
+    };
+    /** The resync of the socket that is open. */
+    const rebuild = (mock, owner) => {
+        mock.simulateMessage(
+            [[OP.REPLACE, 'page', `<div id="page" az-view>${profile(owner)}</div>`]],
+            null,
+            true,
+        );
+    };
+    const typeAll = () => {
+        const all = (name) => document.querySelectorAll(`[name=${name}]`);
+        const [n1, n2, n3] = all('n');
+        Object.assign(n1, { value: 'one' });
+        Object.assign(n2, { value: 'secret' });
+        Object.assign(n3, { value: 'three' });
+        Object.assign(all('pw')[0], { value: 'secret' });
+        Object.assign(all('c')[0], { checked: true });
+        Object.assign(all('t')[0], { value: 'text' });
+    };
+    const fields = () =>
+        Array.from(document.querySelectorAll('#f input, #f textarea'), (el) =>
+            el.type === 'checkbox' ? el.checked : el.value,
+        );
+    const changes = (mock) => mock.getSentMessages().filter((s) => s[1] === 'changed').length;
+    const NEVER_UP = {};
+    /** The page of `viewer`, whose first socket says so; by default one nobody is named for. */
+    const start = async (viewer = undefined) => {
+        vi.resetModules();
+        const mod = await import('./arizona.js');
+        const mock = setupMockWorker(mod);
+        if (viewer !== NEVER_UP) mock.simulateOpen();
+        if (viewer === undefined) mock.simulateMessage(null, null);
+        else if (viewer !== NEVER_UP) mock.simulateConnect(viewer);
+        setupView('page', profile('a'));
+        return mock;
+    };
+
+    const back = () => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    };
+
+    it('puts back only what one sees after a bfcache restore, and replays no az-change', async () => {
+        // Somebody else may have signed in before the page came back.
+        const mock = await start();
+        typeAll();
+        back();
+        resync(mock, 'a');
+        // The third `n` keeps its own value: the password before it takes its turn.
+        expect(fields()).toEqual(['a', 'a2', 'one', '', '', 'three', true, 'text']);
+        expect(changes(mock)).toBe(0);
+        mock.restore();
+    });
+
+    it('leaves a form as rendered when its hidden values are others after a bfcache restore', async () => {
+        // Another user's, or written by a widget whose visible part would then lie.
+        const mock = await start();
+        typeAll();
+        back();
+        resync(mock, 'b');
+        expect(fields()).toEqual(['b', 'b2', '', '', '', '', false, '']);
+        expect(changes(mock)).toBe(0);
+        mock.restore();
+    });
+
+    it('does so after attempts that failed, and typing meanwhile', async () => {
+        const mock = await start();
+        back();
+        mock.simulateClose(1006);
+        typeAll();
+        resync(mock, 'a');
+        expect(fields()).toEqual(['a', 'a2', 'one', '', '', 'three', true, 'text']);
+        expect(changes(mock)).toBe(0);
+        mock.restore();
+    });
+
+    it('does so when a bfcache restore is the first to say whose page it is', async () => {
+        // Left before its first connect frame.
+        const mock = await start();
+        typeAll();
+        back();
+        mock.simulateOpen(true);
+        mock.simulateConnect('B');
+        rebuild(mock, 'a');
+        expect(fields()).toEqual(['a', 'a2', 'one', '', '', 'three', true, 'text']);
+        expect(changes(mock)).toBe(0);
+        mock.restore();
+    });
+
+    it('does so when the first socket to open is a reconnect', async () => {
+        const mock = await start(NEVER_UP);
+        typeAll();
+        reconnect(mock, 'B', 'a');
+        expect(fields()).toEqual(['a', 'a2', 'one', '', '', 'three', true, 'text']);
+        expect(changes(mock)).toBe(0);
+        mock.restore();
+    });
+
+    it('keeps an az-nodiff element after a bfcache restore unless it holds an unseen field', async () => {
+        const widget = (tok, type) => `<p az-nodiff="${tok}"><input type="${type}" value=""></p>`;
+        const html = widget('T', 'text') + widget('H', 'hidden') + widget('P', 'password');
+        const mock = await start();
+        setupView('page', html);
+        const inputs = () => Array.from(document.querySelectorAll('#page input'));
+        for (const el of inputs()) el.value = 'first';
+        back();
+        mock.simulateOpen(true);
+        mock.simulateMessage(
+            [[OP.REPLACE, 'page', `<div id="page" az-view>${html}</div>`]],
+            null,
+            true,
+        );
+        expect(inputs().map((el) => el.value)).toEqual(['first', '', '']);
+        mock.restore();
+    });
+
+    const all = ['a', 'a2', 'one', 'secret', 'secret', 'three', true, 'text'];
+    const asRendered = ['b', 'b2', '', '', '', '', false, ''];
+    /** The socket drops, opens as `viewer`, and the server renders the view for `owner`. */
+    const reconnect = (mock, viewer, owner) => {
+        mock.simulateClose(1006);
+        mock.simulateOpen(true);
+        mock.simulateConnect(viewer);
+        rebuild(mock, owner);
+    };
+
+    it.each([
+        ['another user', 'A', 'B'],
+        ['nobody where there was a user', 'A', ''],
+    ])('keeps nothing typed when the page is now of %s', async (_, before, now) => {
+        const mock = await start(before);
+        typeAll();
+        reconnect(mock, now, 'b');
+        expect(fields()).toEqual(asRendered);
+        expect(changes(mock)).toBe(0);
+        // What this user types is theirs again.
+        typeAll();
+        reconnect(mock, now, 'c');
+        expect(fields()).toEqual(['b', 'b2', ...all.slice(2)]);
+        expect(changes(mock)).toBe(1);
+        mock.restore();
+    });
+
+    it.each([
+        ['the same user', 'A'],
+        ['nobody', ''],
+        ['one no server names', null],
+    ])('keeps everything typed over a reconnect of %s', async (_, viewer) => {
+        const mock = await start(viewer);
+        typeAll();
+        reconnect(mock, viewer, 'b');
+        expect(fields()).toEqual(all);
+        expect(changes(mock)).toBe(1);
+        mock.restore();
+    });
+
+    /** A socket that opens as `viewer` and drops before the view was rebuilt. */
+    const dropped = (mock, viewer) => {
+        mock.simulateClose(1006);
+        mock.simulateOpen(true);
+        mock.simulateConnect(viewer);
+    };
+
+    it('keeps nothing for another user whose first socket dropped before the resync', async () => {
+        const mock = await start('A');
+        typeAll();
+        dropped(mock, 'B');
+        reconnect(mock, 'B', 'b');
+        expect(fields()).toEqual(asRendered);
+        expect(changes(mock)).toBe(0);
+        mock.restore();
+    });
+
+    it('keeps everything for the first user when another one never got the view', async () => {
+        const mock = await start('A');
+        typeAll();
+        dropped(mock, 'B');
+        reconnect(mock, 'A', 'b');
+        expect(fields()).toEqual(all);
+        expect(changes(mock)).toBe(1);
+        mock.restore();
+    });
+
+    it.each([
+        ['the socket dropped', (mock) => dropped(mock, 'B')],
+        [
+            'the page left again',
+            (mock) => {
+                back();
+                mock.simulateOpen(true);
+                mock.simulateConnect('B');
+                back();
+            },
+        ],
+    ])(
+        'puts back only what one sees when nobody said who typed and %s before the resync',
+        async (_, drop) => {
+            const mock = await start();
+            typeAll();
+            drop(mock);
+            reconnect(mock, 'B', 'a');
+            expect(fields()).toEqual(['a', 'a2', 'one', '', '', 'three', true, 'text']);
+            expect(changes(mock)).toBe(0);
+            mock.restore();
+        },
+    );
+
+    it.each([
+        ['a user, then nobody could tell who', 'A', null],
+        ['nobody could tell who, then a user', null, 'A'],
+        ['nobody could tell who, then nobody', null, ''],
+        ['nobody, then nobody could tell who', '', null],
+        // A cart starts a session as well as a sign-in does.
+        ['nobody, then a user', '', 'A'],
+    ])('puts back only what one sees when the page was of %s', async (_, before, now) => {
+        const mock = await start(before);
+        typeAll();
+        reconnect(mock, now, 'a');
+        expect(fields()).toEqual(['a', 'a2', 'one', '', '', 'three', true, 'text']);
+        expect(changes(mock)).toBe(0);
+        mock.restore();
+    });
+
+    it('puts back no field that is for its user alone, however it is shown', async () => {
+        const kinds = [
+            ['email', 'type="email" autocomplete="email"', true],
+            ['shown', 'type="password"', false],
+            ['current', 'type="text" autocomplete="current-password"', false],
+            ['fresh', 'type="text" autocomplete="new-password"', false],
+            ['code', 'type="text" autocomplete="one-time-code"', false],
+            ['card', 'type="text" autocomplete="section-pay billing CC-number"', false],
+        ];
+        const others =
+            '<select name="month" autocomplete="cc-exp-month"><option>01<option>07</select>' +
+            '<select name="years" autocomplete="cc-exp-year" multiple><option>30</select>' +
+            '<select name="size"><option>S<option>L</select>' +
+            '<textarea name="codes" autocomplete="one-time-code"></textarea>' +
+            '<textarea name="note"></textarea>';
+        const form = `<form id="f">${kinds
+            .map(([name, attrs]) => `<input name="${name}" ${attrs} value="">`)
+            .join('')}${others}</form>`;
+        const mock = await start('');
+        setupView('page', form);
+        const input = (name) =>
+            /** @type {HTMLInputElement} */ (document.querySelector(`[name=${name}]`));
+        // "Show password".
+        input('shown').type = 'text';
+        for (const [name] of kinds) input(name).value = 'typed';
+        const other = (name) => /** @type {any} */ (document.querySelector(`[name=${name}]`));
+        other('month').value = '07';
+        other('years').options[0].selected = true;
+        other('size').value = 'L';
+        other('codes').value = 'typed';
+        other('note').value = 'typed';
+        dropped(mock, 'A');
+        mock.simulateMessage(
+            [[OP.REPLACE, 'page', `<div id="page" az-view>${form}</div>`]],
+            null,
+            true,
+        );
+        expect(kinds.map(([name]) => [name, input(name).value === 'typed'])).toEqual(
+            kinds.map(([name, , back]) => [name, back]),
+        );
+        expect(['month', 'size', 'codes', 'note'].map((name) => other(name).value)).toEqual([
+            ...['01', 'L', '', 'typed'],
+        ]);
+        expect(other('years').selectedOptions.length).toBe(0);
+        mock.restore();
+    });
+
+    it('puts back nothing that az-private marks, on a field, a fieldset or a form', async () => {
+        const html =
+            '<form id="f"><input name="tax_id" az-private value=""><input name="n" value="">' +
+            '<fieldset az-private><input name="n" value=""><input type="checkbox" name="ill">' +
+            '<input type="radio" name="kin" value="x"><select name="s"><option>a<option>b</select>' +
+            '<textarea name="t"></textarea></fieldset>' +
+            '<input name="n" value=""><input type="checkbox" name="news"></form>' +
+            '<form id="g" az-private><input name="q" value=""></form><input form="g" name="r" value="">' +
+            '<p az-nodiff="N"><input name="w" az-private value=""></p>' +
+            '<p az-nodiff="M"><input form="g" name="z" value=""></p>';
+        const mock = await start('');
+        setupView('page', html);
+        const all = () => /** @type {any[]} */ ([...document.querySelectorAll('#page [name]')]);
+        const state = () =>
+            all().map((el) => (/checkbox|radio/.test(el.type) ? el.checked : el.value));
+        const rendered = state();
+        for (const el of all()) {
+            if (/checkbox|radio/.test(el.type)) el.checked = true;
+            else if (el.localName === 'select') el.value = 'b';
+            else el.value = `typed ${all().indexOf(el)}`;
+        }
+        const typed = state();
+        dropped(mock, 'A');
+        mock.simulateMessage(
+            [[OP.REPLACE, 'page', `<div id="page" az-view>${html}</div>`]],
+            null,
+            true,
+        );
+        // Only the two plain fields and the plain checkbox, each with its own value.
+        const seen = [1, 7, 8];
+        expect(state()).toEqual(rendered.map((was, i) => (seen.includes(i) ? typed[i] : was)));
+        mock.restore();
+    });
+
+    it('keeps everything for nobody where no socket was up before', async () => {
+        const mock = await start(NEVER_UP);
+        typeAll();
+        reconnect(mock, '', 'b');
+        expect(fields()).toEqual(all);
+        mock.restore();
+    });
+
+    describe('what the first user raised', () => {
+        const input = `<input id="i" name="q" az-input='[0,"draft"]' az-debounce="50">`;
+        const view = (html) => `<div id="page" az-view>${html}</div>`;
+        const type = () => {
+            const i = /** @type {HTMLInputElement} */ (document.querySelector('#i'));
+            i.value = 'typed by A';
+            i.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const drafts = (mock) => mock.getSentMessages().filter((m) => m[1] === 'draft').length;
+        const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        it.each([
+            ['the same user', 'A', 1],
+            ['another user', 'B', 0],
+            ['nobody', '', 0],
+            ['one nobody can tell', null, 0],
+        ])('a debounced event fires for %s after the resync', async (_, now, sent) => {
+            const mock = await start('A');
+            setupView('page', input);
+            type();
+            dropped(mock, now);
+            mock.simulateMessage([[OP.REPLACE, 'page', view(input)]], null, true);
+            await pause(80);
+            expect(drafts(mock)).toBe(sent);
+            // What is raised on the new view goes out.
+            type();
+            await pause(80);
+            expect(drafts(mock)).toBe(sent + 1);
+            mock.restore();
+        });
+
+        it.each([
+            ['the same user', 'A', 1],
+            ['another user', 'B', 0],
+            ['one nobody can tell', null, 0],
+        ])(
+            'an event of the old view goes to a socket of %s before its resync',
+            async (_, now, sent) => {
+                const mock = await start('A');
+                setupView('page', input);
+                dropped(mock, now);
+                type();
+                await pause(80);
+                expect(drafts(mock)).toBe(sent);
+                mock.restore();
+            },
+        );
+
+        it.each([
+            ['the same user', 'A', ['first', 'second'], 1],
+            ['another user', 'B', ['first'], 0],
+        ])('a fetch answers and sends the next for %s', async (_, now, requests, events) => {
+            /** @type {(answer: Response) => void} */
+            let answer = () => {};
+            const sent = [];
+            const fetchBefore = globalThis.fetch;
+            globalThis.fetch = /** @type {any} */ (
+                (_url, opts) => {
+                    sent.push(new URLSearchParams(opts.body).get('q'));
+                    return new Promise((resolve) => {
+                        answer = resolve;
+                    });
+                }
+            );
+            const mock = await start('A');
+            try {
+                const form = `<form id="f" az-submit='[22,"/save",{"on_repeat":"latest"}]'><input name="q"></form>`;
+                setupView('page', form);
+                const submit = (value) => {
+                    const f = /** @type {HTMLFormElement} */ (document.querySelector('#f'));
+                    /** @type {HTMLInputElement} */ (f.querySelector('input')).value = value;
+                    f.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                };
+                submit('first');
+                submit('second');
+                dropped(mock, now);
+                mock.simulateMessage([[OP.REPLACE, 'page', view(form)]], null, true);
+                answer(
+                    new Response('{"e":[[0,"saved",{}]]}', {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                    }),
+                );
+                await pause(30);
+                expect(sent).toEqual(requests);
+                expect(mock.getSentMessages().filter((m) => m.includes('saved')).length).toBe(
+                    events,
+                );
+            } finally {
+                globalThis.fetch = fetchBefore;
+                mock.restore();
+            }
+        });
+    });
+
+    it('gives the same user everything back after a bfcache restore', async () => {
+        const mock = await start('A');
+        typeAll();
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        mock.simulateOpen(true);
+        mock.simulateConnect('A');
+        rebuild(mock, 'b');
+        expect(fields()).toEqual(all);
+        mock.restore();
+    });
+
+    it('keeps no az-nodiff element of another user', async () => {
+        const editor = '<div az-nodiff="TOK"><textarea></textarea></div>';
+        const view = `<div id="page" az-view>${editor}</div>`;
+        const mock = await start('A');
+        setupView('page', editor);
+        const type = () => {
+            document.querySelector('textarea').value = 'draft';
+        };
+        const rebuild = (viewer) => {
+            mock.simulateClose(1006);
+            mock.simulateOpen(true);
+            mock.simulateConnect(viewer);
+            mock.simulateMessage([[OP.REPLACE, 'page', view]], null, true);
+            return document.querySelector('textarea').value;
+        };
+        type();
+        expect(rebuild('A')).toBe('draft');
+        expect(rebuild('B')).toBe('');
+        mock.restore();
+    });
+
+    it('keeps no az-nodiff element whose password field was shown', async () => {
+        // "Show password" turns the old field into a text field.
+        const html = '<p az-nodiff="P"><input type="password" value=""></p>';
+        const mock = await start();
+        setupView('page', html);
+        const input = () => /** @type {HTMLInputElement} */ (document.querySelector('#page input'));
+        input().value = 'secret';
+        input().type = 'text';
+        back();
+        mock.simulateOpen(true);
+        mock.simulateMessage(
+            [[OP.REPLACE, 'page', `<div id="page" az-view>${html}</div>`]],
+            null,
+            true,
+        );
+        expect(input().value).toBe('');
+        mock.restore();
+    });
+
+    it('puts everything back again once the restored page dropped its socket later', async () => {
+        const mock = await start();
+        back();
+        resync(mock, 'a');
+        typeAll();
+        mock.simulateClose(1006);
+        resync(mock, 'c');
+        expect(fields()).toEqual(['a', 'a2', 'one', 'secret', 'secret', 'three', true, 'text']);
+        expect(changes(mock)).toBe(1);
         mock.restore();
     });
 });

@@ -26,7 +26,10 @@ later frame only the per-socket delta; see `arizona_event_attrs`). `~"o"` and
 `~"e"` are arrays produced by `arizona_diff` and `arizona_js` respectively. The
 connect frame, the first one every socket gets, also carries `~"i"`: the upgrade
 request's ID (`arizona_req:request_id/1`), which every log line of the session
-names, so the page can name it on any close.
+names, so the page can name it on any close; and `~"u"`: a hash of the session or of
+`arizona_req:put_viewer/2` that stays the same as long as the same user is looking, by which
+the page knows after a reconnect whether what was typed is still theirs. It is empty when
+nobody is signed in and left out when the server cannot tell.
 
 A frame that changes nothing gets no reply. A client that must know when one
 was handled appends an integer reply ref, 0 to 2^53-1 (what a JavaScript number
@@ -157,6 +160,10 @@ shows.
 -define(EFFECTS, ~"e").
 %% The upgrade request's ID, on the connect frame only (`~"r"` is the reply ref).
 -define(REQUEST_ID, ~"i").
+%% Whose page it is, on the connect frame alone (`arizona_req:viewer_mark/1`): empty when
+%% nobody is signed in, left out when that cannot be told. Never read back, so it decides
+%% nothing.
+-define(VIEWER, ~"u").
 %% The largest reply ref: the largest integer a JavaScript number holds exactly
 %% (`Number.MAX_SAFE_INTEGER`), so a ref round-trips through any client unchanged.
 -define(MAX_REF, 16#1FFFFFFFFFFFFF).
@@ -390,24 +397,29 @@ refuse(Req) ->
 init_view(true, true, Handler, Pid, #socket{layouts = Layouts} = Socket0) ->
     TRef = erlang:send_after(?RESYNC_TIMEOUT_MS, self(), arizona_resync_timeout),
     {Attrs, Socket} = az_connect(az_roots(Handler, Layouts), {[], []}, Socket0),
-    {reply, encode(#{?AZ_ATTRS => Attrs, ?REQUEST_ID => request_id(Socket)}), Socket#socket{
+    {reply, encode(connect_frame(Attrs, Socket)), Socket#socket{
         pid = Pid, pending_resync = TRef
     }};
 init_view(true, false, Handler, Pid, #socket{layouts = Layouts} = Socket0) ->
     {ok, ViewId, PageHTML, Observed} = arizona_live:mount_and_render(Pid),
     Ops = replace_ops(ViewId, PageHTML),
     {Attrs, Socket} = az_connect(az_roots(Handler, Layouts), Observed, Socket0),
-    {reply, encode(#{?OPS => Ops, ?AZ_ATTRS => Attrs, ?REQUEST_ID => request_id(Socket)}),
-        Socket#socket{pid = Pid, view_id = ViewId}};
+    {reply, encode((connect_frame(Attrs, Socket))#{?OPS => Ops}), Socket#socket{
+        pid = Pid, view_id = ViewId
+    }};
 init_view(false, _FpsFollow, Handler, Pid, #socket{layouts = Layouts} = Socket0) ->
     {ok, ViewId, Observed} = arizona_live:mount(Pid),
     {Attrs, Socket} = az_connect(az_roots(Handler, Layouts), Observed, Socket0),
-    {reply, encode(#{?AZ_ATTRS => Attrs, ?REQUEST_ID => request_id(Socket)}), Socket#socket{
+    {reply, encode(connect_frame(Attrs, Socket)), Socket#socket{
         pid = Pid, view_id = ViewId
     }}.
 
-request_id(#socket{req = Req}) ->
-    arizona_req:request_id(Req).
+connect_frame(Attrs, #socket{req = Req}) ->
+    Frame = #{?AZ_ATTRS => Attrs, ?REQUEST_ID => arizona_req:request_id(Req)},
+    case arizona_req:viewer_mark(Req) of
+        undefined -> Frame;
+        Mark -> Frame#{?VIEWER => Mark}
+    end.
 
 -doc """
 Handles an inbound text frame.
@@ -1585,10 +1597,10 @@ encode(Frame) ->
 %% widest key set must match first -- an `o`+`e`+`a` frame reaching the
 %% `o`+`a` clause would re-encode without `e`, silently dropping the
 %% effects on exactly the frames that carry a delta. The two connect shapes
-%% (`i` with `a`, with or without `o`) come first for the same reason: they
-%% would match the `o`+`a` / `a` clauses and lose the ID.
+%% (`i` with `a`, with or without `o`, and with or without `u`) come first for the
+%% same reason: they would match the `o`+`a` / `a` clauses and lose the ID.
 encode_frame(#{?OPS := Ops, ?AZ_ATTRS := Attrs, ?REQUEST_ID := Id} = Frame) when
-    map_size(Frame) =:= 3
+    map_size(Frame) =:= 3; map_size(Frame) =:= 4, is_map_key(?VIEWER, Frame)
 ->
     [
         <<"{\"o\":">>,
@@ -1597,10 +1609,20 @@ encode_frame(#{?OPS := Ops, ?AZ_ATTRS := Attrs, ?REQUEST_ID := Id} = Frame) when
         json:encode(Attrs),
         <<",\"i\":">>,
         json:encode(Id),
+        encode_viewer(Frame),
         $}
     ];
-encode_frame(#{?AZ_ATTRS := Attrs, ?REQUEST_ID := Id} = Frame) when map_size(Frame) =:= 2 ->
-    [<<"{\"a\":">>, json:encode(Attrs), <<",\"i\":">>, json:encode(Id), $}];
+encode_frame(#{?AZ_ATTRS := Attrs, ?REQUEST_ID := Id} = Frame) when
+    map_size(Frame) =:= 2; map_size(Frame) =:= 3, is_map_key(?VIEWER, Frame)
+->
+    [
+        <<"{\"a\":">>,
+        json:encode(Attrs),
+        <<",\"i\":">>,
+        json:encode(Id),
+        encode_viewer(Frame),
+        $}
+    ];
 encode_frame(#{?REQUEST_ID := _} = Frame) ->
     json:encode(Frame);
 encode_frame(#{?OPS := Ops, ?EFFECTS := Effects, ?AZ_ATTRS := Attrs}) ->
@@ -1639,6 +1661,9 @@ encode_frame(#{?EFFECTS := Effects}) ->
     [<<"{\"e\":">>, json:encode(Effects), $}];
 encode_frame(Map) ->
     json:encode(Map).
+
+encode_viewer(#{?VIEWER := Mark}) -> [<<",\"u\":">>, json:encode(Mark)];
+encode_viewer(#{}) -> [].
 
 %% Pre-flatten parent + child-view ops into tagged tuples ready for
 %% `op_encoder/2`. Each tuple's ViewId is the owning view; the encoder

@@ -30,7 +30,7 @@ init() ->
 sign_in(Req0, _Ctx) ->
     {ok, Body, Req} = arizona_req:body(Req0),
     User = proplists:get_value(~"user", uri_string:dissect_query(Body)),
-    {arizona_controller:reply_effects([]), new_session(User, Req)}.
+    {arizona_controller:reply_effects([]), new_session(User, arizona_req:clear_session(Req))}.
 
 -spec rotate(Req, Ctx) -> {Reply, Req} when
     Req :: arizona_req:request(),

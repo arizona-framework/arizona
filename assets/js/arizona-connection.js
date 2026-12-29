@@ -25,7 +25,7 @@ import {
 } from './arizona-events.js';
 import { destroyAllHooks, mountHooks, notifyUpdated } from './arizona-hooks.js';
 import { setHost } from './arizona-host.js';
-import { applyOps, OP, opsMatchTransition } from './arizona-ops.js';
+import { applyOps, isUnseen, OP, opsMatchTransition } from './arizona-ops.js';
 import { _pendingScroll, applyScroll, setPendingScroll } from './arizona-scroll.js';
 import {
     afterTransitions,
@@ -365,6 +365,61 @@ function leaveRefused() {
     leavePage(_shownHref, true, true);
 }
 
+/** How long the load for another user waits for a fetch in flight, in ms. */
+const FETCH_WAIT = 5000;
+
+/** @type {ReturnType<typeof setInterval> | null} */
+let _anotherLoad = null;
+
+function cancelAnotherLoad() {
+    if (_anotherLoad !== null) clearInterval(_anotherLoad);
+    _anotherLoad = null;
+}
+
+/**
+ * The page on screen is another user's, or nobody's any more. A resync rebuilds the view,
+ * but not the layout, where the first one's name mostly stands: so the page is loaded
+ * again. Unlike a refused page's load, no mount takes this one back: the resync always
+ * follows, and until the load comes it leaves nothing in the view.
+ *
+ * It waits for a fetch in flight, which it would cancel, for FETCH_WAIT at most, and for
+ * the bound of loads nobody asked for (NAV_LOAD_KEY). A page the browser is leaving is
+ * left to it.
+ */
+function loadForAnother() {
+    cancelAnotherLoad();
+    const worker = _worker;
+    const load = () => {
+        // A listener of the event called disconnect().
+        if (worker === null || _worker !== worker) return;
+        if (_pendingNav !== null) loadPendingNav();
+        else leavePage(_shownHref, true, true);
+    };
+    /** @type {number|null} */
+    let reloadInMs = null;
+    if (!pageLeaving()) {
+        // A person on the page is no loop.
+        const delay = _userActed ? 0 : navLoadDelay();
+        if (delay === 0 && !fetchInFlight()) {
+            reloadInMs = 0;
+            queueMicrotask(load);
+        } else {
+            const due = Date.now() + delay;
+            reloadInMs = delay || FETCH_WAIT;
+            _anotherLoad = setInterval(() => {
+                const late = Date.now() - due;
+                if (late < 0 || pageLeaving()) return;
+                // A navigation owed its reply has the address bar on the next page, and
+                // the page on screen is still the one before.
+                if ((fetchInFlight() || _navOwed.size > 0) && late < FETCH_WAIT) return;
+                cancelAnotherLoad();
+                load();
+            }, 100);
+        }
+    }
+    document.dispatchEvent(new CustomEvent('arizona:viewer-changed', { detail: { reloadInMs } }));
+}
+
 /**
  * A view mounted: a mount-failure loop in this tab, if any, is over.
  * @param {boolean} [acted] the input the page's view starts with: the issuing
@@ -651,6 +706,57 @@ let _connectQs = '';
 const _savedForms = new Map();
 
 /**
+ * The mark of the user the view on screen is for, and so of whoever typed into it: '' for
+ * nobody, null when the server could not tell, undefined while no socket was ever up. It
+ * moves when a view is there for another one, not when a socket opens: that one can drop
+ * again before it rebuilt the view.
+ * @type {string|null|undefined}
+ */
+let _viewOf;
+
+/**
+ * The mark the open socket gave of its user, null when its server cannot tell.
+ * @type {string|null}
+ */
+let _socketOf = null;
+
+/** The page came back from the bfcache, and no resync has rebuilt its view since. */
+let _backFromCache = false;
+
+/**
+ * The open socket may be another user's than the view on screen, until its resync has
+ * rebuilt that. What is raised on the view meanwhile holds what the first one typed.
+ */
+let _awaitsRebuild = false;
+
+/**
+ * What a resync may take over from the view on screen, for a socket of the user `now`.
+ * - `all`: the same user, or nobody both times.
+ * - `seen`: only what one sees. It cannot be told who typed, or it was nobody signed in,
+ *   who is most often the one that is now (a cart starts a session, too).
+ * - `none`: another user, or nobody where there was one.
+ * @param {string|null} now
+ * @returns {'all'|'seen'|'none'}
+ */
+function takesOver(now) {
+    // Of nobody whom one could tell, a page back from the bfcache may be anybody's.
+    const unnamed = _backFromCache ? 'seen' : 'all';
+    if (_viewOf === undefined) return now ? 'seen' : unnamed;
+    if (_viewOf === null || now === null) return _viewOf === now ? unnamed : 'seen';
+    if (_viewOf === '') return now === '' ? unnamed : 'seen';
+    return _viewOf === now ? 'all' : 'none';
+}
+
+/**
+ * The view on screen is another one, so what is raised on it may go out: between the old
+ * one's hooks going and the new one's mounting. Unless it is an older socket's, whose frame
+ * a transition held back, with the open one's still to come.
+ */
+function rebuilt() {
+    _awaitsRebuild = _awaitsRebuild && takesOver(_socketOf) !== 'all';
+}
+
+/**
  * Forms whose `az-change` the last restore replayed, until the server proves it
  * handled the replay (see W_ACK_REPLAY). A crash (4500) before that may have been
  * caused by the replayed values, so the next restore puts them back without
@@ -926,7 +1032,8 @@ let _navAwaitResync = false;
 // non-resync `OP_REPLACE`: a navigate's reply, or a patch the server degraded to a
 // replace -- `host.newPage`, between the old page's hooks going and the new page's
 // mounting) and by `disconnect()`, so what was raised before either -- a debounced
-// or throttled push_event, a fetch's response -- is dropped when it lands later.
+// or throttled push_event, a fetch's response -- is dropped when it lands later. So it is
+// by a socket that may be another user's (`_awaitsRebuild`), and by the resync of one.
 // Not by sending a navigate: one the server answers with a full load leaves the
 // page on screen, live, until the load unloads it -- or for good, when a
 // `beforeunload` prompt cancels it -- and what it raised applies meanwhile, as on
@@ -934,8 +1041,8 @@ let _navAwaitResync = false;
 let _navEpoch = 0;
 
 /**
- * Send a view event unless it was raised on a page a navigate is replacing, or
- * on a connection since torn down.
+ * Send a view event unless it was raised on a page a navigate is replacing, on a view
+ * that may be another user's by now, or on a connection since torn down.
  * Framework frames (navigate, patch, cached_fps, ping) do not come through here.
  * A drop is reported, like the worker's socket-down drop: silence would read as
  * a handler that never fired. By event name only -- the payload may carry the
@@ -972,7 +1079,7 @@ function sendEvent(
     frame,
     { epoch = _navEpoch, transition = null, ctls = null, onReply = null } = {},
 ) {
-    if (_navRefs.size > 0 || _navAwaitResync || epoch !== _navEpoch) {
+    if (_navRefs.size > 0 || _navAwaitResync || _awaitsRebuild || epoch !== _navEpoch) {
         console.warn(`[arizona] dropped stale event "${name}"`);
         if (ctls) release(ctls);
         return false;
@@ -2259,11 +2366,40 @@ function replayForm(form, formId, azChange) {
 }
 
 /**
+ * Whether a hidden field of `form` holds another value than the one saved for it.
+ * @param {HTMLFormElement} form
+ * @param {Object<string, *>} fields
+ */
+function hiddenDiffer(form, fields) {
+    /** @type {Object<string, number>} */
+    const seen = Object.create(null);
+    for (const field of formControls(form)) {
+        const el = /** @type {any} */ (field);
+        // Those `restoreFormState` puts back by position, whose count this one shares.
+        if (!el.name || !(el.name in fields) || el.multiple) continue;
+        if (['file', 'checkbox', 'radio'].includes(el.type)) continue;
+        const nth = seen[el.name] || 0;
+        seen[el.name] = nth + 1;
+        if (el.type !== 'hidden') continue;
+        const saved = fields[el.name];
+        if ((Array.isArray(saved) ? saved[nth] : saved) !== el.value) return true;
+    }
+    return false;
+}
+
+/**
  * Restore form state after reconnection. Sets field values on matching forms
  * and replays their az-change push_events to sync server state, once: a replayed form is
  * tracked in `_replayedForms` until the server acknowledges the replay.
+ *
+ * With `onlySeen`, when it cannot be told who typed, hidden and password fields stay as the
+ * server rendered them and no az-change is replayed: the page may be another user's by
+ * now, whose next submit would carry them. A form whose hidden values the server renders
+ * otherwise than they were stays as rendered as a whole: it is about something else now, or
+ * a widget (a date picker) wrote them, and the date one sees would not be the one sent.
+ * @param {boolean} [onlySeen]
  */
-export function restoreFormState() {
+export function restoreFormState(onlySeen = false) {
     for (const [formId, { fields, azChange, replay }] of _savedForms) {
         // Saved from any hosting document, so look in all of them -- a form popped
         // out to a PiP window is not reachable from the main document.
@@ -2278,6 +2414,7 @@ export function restoreFormState() {
         }
         if (!form) continue;
         const formEl = /** @type {HTMLFormElement} */ (form);
+        if (onlySeen && hiddenDiffer(formEl, fields)) continue;
         // A duplicate name (a repeated text input, a checkbox group) was saved as
         // an array. Value-setting fields consume it positionally, so track how many
         // values each name has handed out; checkbox groups match by value instead.
@@ -2295,8 +2432,12 @@ export function restoreFormState() {
         // (PiP) form in its window's realm, whose constructors are not ours.
         for (const field of formControls(formEl)) {
             const el = /** @type {any} */ (field);
+            // As the server rendered it, but its saved value is taken off the list all the
+            // same, or a repeated name's others would get the wrong ones.
+            const skipped = onlySeen && isUnseen(el);
             if (el.localName === 'input') {
                 if (!el.name || el.type === 'file') continue;
+                if (skipped && (el.type === 'checkbox' || el.type === 'radio')) continue;
                 if (el.type === 'checkbox') {
                     // Check by value membership: a checkbox group saves only the
                     // checked boxes' values, so `name in fields` would tick them all.
@@ -2312,28 +2453,30 @@ export function restoreFormState() {
                     // name's positions aligned. A hidden input is restored: a
                     // widget (rich text, date picker, tags) may hold the user's
                     // input there, which outweighs a stale server-owned value.
-                    if (v !== undefined && !el.readOnly) el.value = v;
+                    // So is a password. Neither is when nobody can tell who typed.
+                    if (v !== undefined && !el.readOnly && !skipped) el.value = v;
                 }
             } else if (el.localName === 'select') {
                 if (!el.name || !(el.name in fields)) continue;
                 if (el.multiple) {
+                    if (skipped) continue;
                     const val = fields[el.name];
                     const arr = Array.isArray(val) ? val : [val];
                     for (const opt of el.options) opt.selected = arr.includes(opt.value);
                 } else {
                     const v = nextValue(el.name);
-                    if (v !== undefined) el.value = v;
+                    if (v !== undefined && !skipped) el.value = v;
                 }
             } else if (el.localName === 'textarea') {
                 if (el.name && el.name in fields) {
                     const v = nextValue(el.name);
-                    if (v !== undefined && !el.readOnly) el.value = v;
+                    if (v !== undefined && !el.readOnly && !skipped) el.value = v;
                 }
             }
         }
         // Only the push_events (see replayEvents): a fetch-only form asks for
         // no acknowledgement, so it never becomes suspect.
-        if (replay && azChange && _connected) replayForm(formEl, formId, azChange);
+        if (replay && azChange && _connected && !onlySeen) replayForm(formEl, formId, azChange);
     }
     _savedForms.clear();
     // The server handles a socket's frames in order, and an event synchronously,
@@ -2698,6 +2841,7 @@ export function connect(endpoint, params = {}) {
                     // connection event: a later one is a navigate on a live socket.
                     let mounted = false;
                     const closes = _closeCount;
+                    const firstConnect = _mountProof === 'frame';
                     if (
                         _mountProof === 'frame' ||
                         (_mountProof === 'resync' && msg[3]) ||
@@ -2712,6 +2856,19 @@ export function connect(endpoint, params = {}) {
                     // and sent on the connect frame. Delegated BEFORE the ops land,
                     // so a listener exists the moment an element declaring one does.
                     if (msg[4]) noteAzAttrs(msg[4]);
+                    if (msg[7] !== undefined) _socketOf = msg[7];
+                    if (firstConnect) {
+                        // The view came with the page, for this user.
+                        _viewOf = _socketOf;
+                    } else if (msg[7] !== undefined) {
+                        // On arrival: the socket is that user's already, the view not yet.
+                        const takes = takesOver(_socketOf);
+                        _awaitsRebuild = takes !== 'all';
+                        if (_awaitsRebuild) _navEpoch++;
+                        if (takes === 'none') loadForAnother();
+                    }
+                    // Of the socket the frame came on: a transition may apply it later.
+                    const viewer = _socketOf;
                     const apply = () => {
                         // A resync replaces the view the DOM holds, by its id. One
                         // naming a view the DOM lacks (the reconnect mounted another
@@ -2746,18 +2903,31 @@ export function connect(endpoint, params = {}) {
                         settleNavReplies(msg[5], !!msg[3]);
                         // Before the ops and effects, which may send the event again.
                         settleEventReplies(msg[5]);
+                        // The view is another user's now: nothing of the first one's
+                        // stays, neither typed values nor kept elements or a fetch.
+                        const takes = msg[3] ? takesOver(viewer) : 'none';
+                        const carry = takes !== 'none';
+                        if (msg[3]) {
+                            _backFromCache = false;
+                            _viewOf = viewer;
+                            if (!carry) {
+                                _savedForms.clear();
+                                _replayedForms.clear();
+                            }
+                        }
                         // Re-save what was typed while disconnected: the resync's
                         // OP_REPLACE is about to discard it.
-                        if (msg[3] && _savedForms.size > 0) saveFormState();
+                        if (carry && _savedForms.size > 0) saveFormState();
                         // ...and so is the element being typed into: put focus
                         // and caret back once the values are restored.
                         const focus = msg[3] ? captureFocus() : null;
                         // ...and so are the nodes holding a fetch in flight.
-                        const held = msg[3] ? captureHeld() : null;
+                        const held = takes === 'all' ? captureHeld() : null;
                         _inFrame = true;
                         _applying = msg[5];
                         try {
-                            if (msg[1]) applyOps(msg[1], !!msg[3]);
+                            if (msg[1]) applyOps(msg[1], !!msg[3], carry, takes === 'seen');
+                            if (msg[3]) rebuilt();
                             // Before the frame's effects, which may fetch again.
                             if (held) rehomeHeld(held);
                             // The first socket to open was a reconnect. Not at its
@@ -2784,7 +2954,7 @@ export function connect(endpoint, params = {}) {
                             _answeringOwn = null;
                         }
                         settleCtls(msg[5]);
-                        if (msg[3]) restoreFormState();
+                        if (carry) restoreFormState(takes === 'seen');
                         if (focus) restoreFocus(focus);
                         // Here, not after the dispatch below: a transition defers
                         // this, and a listener must see the remounted view.
@@ -2823,6 +2993,7 @@ export function connect(endpoint, params = {}) {
                     // [1, isReconnect]
                     _connected = true;
                     _mountProof = msg[1] ? 'resync' : 'frame';
+                    _socketOf = null;
                     document.documentElement.classList.add('az-connected');
                     document.documentElement.classList.remove('az-disconnected');
                     if (!msg[1]) {
@@ -3073,6 +3244,7 @@ export function connect(endpoint, params = {}) {
             // with evolved live state, so the server must resync it.
             _traverseByUser = false;
             if (e.persisted) {
+                _backFromCache = true;
                 _entryIsNew = false;
                 history.scrollRestoration = 'manual';
             }
@@ -3120,6 +3292,11 @@ export function connect(endpoint, params = {}) {
         _composing = null;
         _connectQs = '';
         _savedForms.clear();
+        _backFromCache = false;
+        _awaitsRebuild = false;
+        cancelAnotherLoad();
+        _viewOf = undefined;
+        _socketOf = null;
         closeAllPip();
         unbindDocuments();
         destroyAllHooks();
@@ -3175,5 +3352,6 @@ setHost({
     leavePage,
     newPage: () => {
         _navEpoch++;
+        rebuilt();
     },
 });

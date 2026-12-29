@@ -186,12 +186,13 @@ Every text frame from the server is a JSON object, but for the pong (`1`, the an
 | `"e"` | the effects, an array of commands, run after the ops | any frame |
 | `"r"` | the reply ref of the client frame it answers (step 7 below) | the answer to a frame sent with one |
 | `"i"` | the request's ID, a string, which every log line of the session names | the first frame of a socket |
+| `"u"` | a hash by which the web client knows whether what was typed before a reconnect is still the same user's, empty when nobody is signed in; of no use to a client that keeps no typed values, and never a proof of who it is | the first frame of a socket, if the server can tell |
 | `"a"` | attribute names the web client needs; no other client has a use for them | the first frame of a socket, and a later one that adds names |
 
 The first frame of `/json/counter`, its render cut short:
 
 ```json
-{"o":[[8,"json_counter",{"f":"1V78V0A","s":["..."],"d":["json_counter","0"]}]],"a":[],"i":"c6497b4dbe951f5a"}
+{"o":[[8,"json_counter",{"f":"1V78V0A","s":["..."],"d":["json_counter","0"]}]],"a":[],"i":"c6497b4dbe951f5a","u":""}
 ```
 
 The op codes are in `include/arizona_wire.hrl`. `Target` is `"ViewId:az"`, and the keys of

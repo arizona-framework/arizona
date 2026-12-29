@@ -10,7 +10,6 @@ a test.
 """.
 
 -export([init/0]).
--export([no_store/2]).
 -export([require_login/2]).
 -export([require_login_flash/2]).
 -export([ban_on_arrival/2]).
@@ -32,11 +31,6 @@ a test.
 init() ->
     ?TABLE = ets:new(?TABLE, [named_table, public, set]),
     ok.
-
-%% Middleware: Back to a page of a login that ended must ask the server again.
--spec no_store(arizona_req:request(), az:bindings()) -> arizona_middleware:middleware_result().
-no_store(Req, Bindings) ->
-    {cont, arizona_req:put_resp_header(Req, ~"cache-control", ~"no-store"), Bindings}.
 
 %% Middleware: the login the session names must still be valid on the server.
 -spec require_login(arizona_req:request(), az:bindings()) ->

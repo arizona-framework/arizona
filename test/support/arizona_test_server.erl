@@ -498,7 +498,6 @@ routes() ->
             layouts => Layouts,
             middlewares => [
                 {arizona_middleware, fetch_session},
-                {arizona_members_auth, no_store},
                 {arizona_members_auth, require_login}
             ],
             on_mount => [{arizona_members_auth, join_pages}]
@@ -508,7 +507,6 @@ routes() ->
             layouts => Layouts,
             middlewares => [
                 {arizona_middleware, fetch_session},
-                {arizona_members_auth, no_store},
                 {arizona_members_auth, require_login},
                 {arizona_members_auth, ban_on_arrival}
             ],
@@ -519,10 +517,18 @@ routes() ->
             layouts => Layouts,
             middlewares => [
                 {arizona_middleware, fetch_session},
-                {arizona_members_auth, no_store},
                 {arizona_members_auth, require_login_flash}
             ],
             on_mount => [{arizona_members_auth, join_pages}]
+        }},
+        %% What was typed stays over a reconnect of the same user, and of no other.
+        {live, <<"/typed-values">>, arizona_typed_values, #{
+            layouts => Layouts,
+            middlewares => [{arizona_session_gate_controller, require_session}]
+        }},
+        {live, <<"/typed-values/own-login">>, arizona_typed_values, #{
+            layouts => Layouts,
+            middlewares => [{arizona_typed_values, own_login}]
         }},
         {post, <<"/members/login">>, arizona_members_auth, #{action => login}},
         {post, <<"/members/logout">>, arizona_members_auth, #{

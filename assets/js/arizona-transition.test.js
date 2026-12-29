@@ -81,6 +81,8 @@ function setupMockWorker() {
         posted,
         simulateClose: (code = 1006) => worker.onmessage({ data: [2, code] }),
         simulateOpen: (reconnect = true) => worker.onmessage({ data: [1, reconnect] }),
+        /** Any message of the worker, as it is. */
+        post: (...data) => worker.onmessage({ data }),
         simulateMessage: (ops, effects = null, ref = null) =>
             worker.onmessage({ data: [0, ops, effects, false, null, ref] }),
         // The reply ref the last frame sent carries, or null when it carries none.
@@ -826,6 +828,35 @@ describe('view transitions -- frame order', () => {
     afterEach(() => {
         logSpy?.mockRestore();
         logSpy = null;
+    });
+
+    // The view the frame rebuilds was rendered for the user of its own socket, not of the
+    // one that is open by the time it is applied.
+    it('a held resync is judged by the socket it came on', () => {
+        const connectAs = (viewer) => {
+            _mock.simulateClose();
+            _mock.simulateOpen();
+            _mock.post(0, null, null, false, [], null, false, viewer);
+        };
+        const editor = (text) => `<p az-nodiff="TOK"><textarea>${text}</textarea></p>`;
+        const resync = (text) =>
+            _mock.post(
+                ...[0, [[OP.REPLACE, 'page', `<div id="page" az-view>${editor(text)}</div>`]]],
+                ...[null, true, null, null],
+            );
+        document.body.innerHTML = `<div id="page" az-view>${editor('')}<p az="0">x</p></div>`;
+        const text = () => document.querySelector('textarea').value;
+        _mock.post(0, null, null, false, [], null, false, 'A');
+        document.querySelector('textarea').value = 'draft of A';
+        const runPending = deferViewTransitions();
+        _mock.simulateMessage([[OP.TEXT, 'page:0', 'a']], null, wrappedEvent('a'));
+        connectAs('A');
+        resync('for A');
+        connectAs('B');
+        resync('for B');
+        expect(text()).toBe('draft of A');
+        runPending();
+        expect(text()).toBe('for B');
     });
 
     it('a later frame waits for a deferred earlier one', () => {

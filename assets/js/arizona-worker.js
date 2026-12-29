@@ -543,7 +543,12 @@ function readFrame(data) {
         if (shown) dialPage(target.path, target.qs);
     }
 
-    postMessage([0, ops, effects, firstAfterReconnect, msg.a ?? null, ref, shown]);
+    /** @type {Array<*>} */
+    const out = [0, ops, effects, firstAfterReconnect, msg.a ?? null, ref, shown];
+    // Whose page it is, on a socket's connect frame, which has its ID. Null when the server
+    // cannot tell, as one of an older version in a rolling deploy.
+    if (typeof msg.i === 'string') out.push(typeof msg.u === 'string' ? msg.u : null);
+    postMessage(out);
 }
 
 /**

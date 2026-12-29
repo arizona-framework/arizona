@@ -49,10 +49,18 @@
 -export([read_session_round_trips_and_does_not_clear/1]).
 -export([read_session_caches/1]).
 -export([read_session_absent_is_empty/1]).
+-export([viewer_mark_follows_the_session/1]).
+-export([viewer_mark_without_a_session/1]).
+-export([viewer_mark_of_the_app_wins/1]).
+-export([viewer_mark_outlives_a_key_rotation/1]).
+-export([viewer_mark_never_fails_a_request/1]).
+-export([put_viewer_fails_on_a_bad_key/1]).
+-export([session_without_room_for_a_mark_is_written/1]).
+-export([session_mark_never_reaches_the_app/1]).
 -export([call_resolve_route_dispatches_to_adapter/1]).
 
 all() ->
-    [{group, accessors}, {group, resolve_route}].
+    [{group, accessors}, {group, resolve_route}, {group, node_wide}].
 
 groups() ->
     [
@@ -99,7 +107,18 @@ groups() ->
             clear_session_clears_cookie,
             read_session_round_trips_and_does_not_clear,
             read_session_caches,
-            read_session_absent_is_empty
+            read_session_absent_is_empty,
+            viewer_mark_follows_the_session,
+            viewer_mark_without_a_session,
+            viewer_mark_of_the_app_wins,
+            session_without_room_for_a_mark_is_written,
+            session_mark_never_reaches_the_app
+        ]},
+        %% Sequential and last: these change the `secret_key` the others use.
+        {node_wide, [], [
+            viewer_mark_outlives_a_key_rotation,
+            viewer_mark_never_fails_a_request,
+            put_viewer_fails_on_a_bad_key
         ]},
         {resolve_route, [parallel], [
             call_resolve_route_dispatches_to_adapter
@@ -487,6 +506,149 @@ put_session_serializes_into_resp_cookies(Config) when is_list(Config) ->
     ?assertEqual(~"az_session", Name),
     ?assert(maps:get(max_age, Opts) > 0),
     ?assertEqual(#{~"user_id" => ~"42"}, arizona_session:decode(Value)).
+
+%% The cookie is another one after each write, the mark is the session's: kept by a write,
+%% new after a clear, and the same whether anything read the session or not.
+viewer_mark_follows_the_session(Config) when is_list(Config) ->
+    First = arizona_req:put_session(arizona_req_test_adapter:new(#{cookies => []}), user, 1),
+    %% Nobody until the client comes back with the cookie: one that keeps none starts another
+    %% session with every connect. So does a tab whose user signed out in another one.
+    ?assertEqual(<<>>, arizona_req:viewer_mark(First)),
+
+    Next = next_request(First),
+    Mark = arizona_req:viewer_mark(Next),
+    ?assertMatch(<<_:22/binary>>, Mark),
+    {#{~"user" := 1}, Read} = arizona_req:read_session(Next),
+    ?assertEqual(Mark, arizona_req:viewer_mark(Read)),
+
+    Written = arizona_req:put_session(Next, cart, 2),
+    ?assertEqual(Mark, arizona_req:viewer_mark(Written)),
+    ?assertEqual(Mark, arizona_req:viewer_mark(next_request(Written))),
+
+    Cleared = arizona_req:clear_session(Next),
+    ?assertEqual(<<>>, arizona_req:viewer_mark(Cleared)),
+    ?assertEqual(<<>>, arizona_req:viewer_mark(arizona_req:delete_session(Next, user))),
+    Other = arizona_req:put_session(Cleared, user, 2),
+    ?assertNotEqual(Mark, arizona_req:viewer_mark(Other)),
+    ?assertEqual(
+        arizona_req:viewer_mark(Other), arizona_req:viewer_mark(next_request(Other))
+    ).
+
+viewer_mark_without_a_session(Config) when is_list(Config) ->
+    Mark = fun(Cookies) ->
+        arizona_req:viewer_mark(arizona_req_test_adapter:new(#{cookies => Cookies}))
+    end,
+    ?assertEqual(<<>>, Mark([])),
+    ?assertEqual(<<>>, Mark([{~"az_session", ~"forged"}])),
+    %% Somebody, but nobody can tell who: a cookie from before there were marks, up to the
+    %% first request after its next write.
+    Old = arizona_req_test_adapter:new(#{
+        cookies => [{~"az_session", arizona_session:encode(#{~"user" => 1})}]
+    }),
+    ?assertEqual(undefined, arizona_req:viewer_mark(Old)),
+    {_, Read} = arizona_req:read_session(Old),
+    ?assertEqual(undefined, arizona_req:viewer_mark(Read)),
+    Written = arizona_req:put_session(Old, a, 1),
+    ?assertEqual(undefined, arizona_req:viewer_mark(Written)),
+    ?assertMatch(<<_:22/binary>>, arizona_req:viewer_mark(next_request(Written))).
+
+%% The largest session that fits must still be written: without a mark, then.
+session_without_room_for_a_mark_is_written(Config) when is_list(Config) ->
+    Empty = arizona_req_test_adapter:new(#{cookies => []}),
+    Fits = fun(Size) ->
+        try arizona_session:encode(#{~"v" => binary:copy(~"x", Size)}) of
+            _ -> true
+        catch
+            error:{session_too_large, _, _} -> false
+        end
+    end,
+    Largest = lists:last(lists:takewhile(Fits, lists:seq(2500, 4096))),
+    Value = binary:copy(~"x", Largest),
+    Next = next_request(arizona_req:put_session(Empty, v, Value)),
+    ?assertEqual(undefined, arizona_req:viewer_mark(Next)),
+    ?assertMatch({#{~"v" := Value}, _}, arizona_req:read_session(Next)).
+
+viewer_mark_of_the_app_wins(Config) when is_list(Config) ->
+    Req = arizona_req:put_session(arizona_req_test_adapter:new(#{cookies => []}), user, 1),
+    Mark = fun(Viewer) -> arizona_req:viewer_mark(arizona_req:put_viewer(Req, Viewer)) end,
+    ?assertEqual(Mark({login, 7}), Mark({login, 7})),
+    ?assertNotEqual(Mark({login, 7}), Mark({login, 8})),
+    ?assertNotEqual(arizona_req:viewer_mark(next_request(Req)), Mark({login, 7})),
+    %% As on a route without the call, where nobody has a session.
+    ?assertEqual(<<>>, Mark(undefined)),
+    %% The client learns nothing of it.
+    ?assertEqual(nomatch, binary:match(Mark(~"alice"), ~"alice")).
+
+viewer_mark_outlives_a_key_rotation(Config) when is_list(Config) ->
+    Next = next_request(
+        arizona_req:put_session(arizona_req_test_adapter:new(#{cookies => []}), user, 1)
+    ),
+    Mark = arizona_req:viewer_mark(Next),
+    with_env(
+        #{secret_key => binary:copy(~"n", 32), secret_key_previous => [arizona_crypto:secret()]},
+        fun() -> ?assertEqual(Mark, arizona_req:viewer_mark(Next)) end
+    ).
+
+%% A route may use neither sessions nor cookies, so nothing wrong with them may keep its
+%% page from connecting.
+viewer_mark_never_fails_a_request(Config) when is_list(Config) ->
+    None = arizona_req_test_adapter:new(#{cookies => []}),
+    Stray = arizona_req_test_adapter:new(#{cookies => [{~"az_session", ~"another app's"}]}),
+    Unreadable = arizona_req_test_adapter:new(#{cookies => unreadable}),
+    [
+        with_env(#{secret_key => Key}, fun() ->
+            ?assertEqual(<<>>, arizona_req:viewer_mark(None)),
+            ?assertEqual(undefined, arizona_req:viewer_mark(Stray)),
+            ?assertEqual(undefined, arizona_req:viewer_mark(Unreadable)),
+            [
+                ?assertMatch(
+                    {reply, _, _}, arizona_socket:init(arizona_root_counter, #{}, Req, #{})
+                )
+             || Req <- [None, Stray, Unreadable]
+            ]
+        end)
+     || Key <- [{env, "ARIZONA_TEST_KEY_THAT_IS_NOT_SET"}, ~""]
+    ].
+
+%% It fails the page's own request, where the app sees it, not every connect after it.
+put_viewer_fails_on_a_bad_key(Config) when is_list(Config) ->
+    Req = arizona_req_test_adapter:new(#{cookies => []}),
+    with_env(#{secret_key_previous => [<<>>]}, fun() ->
+        ?assertError({secret_key_previous_invalid, _}, arizona_req:put_viewer(Req, {login, 7}))
+    end).
+
+with_env(Env, Fun) ->
+    Before = [{Key, application:get_env(arizona, Key)} || Key <- maps:keys(Env)],
+    maps:foreach(fun(Key, Value) -> ok = application:set_env(arizona, Key, Value) end, Env),
+    try
+        Fun()
+    after
+        lists:foreach(
+            fun
+                ({Key, undefined}) -> ok = application:unset_env(arizona, Key);
+                ({Key, {ok, Value}}) -> ok = application:set_env(arizona, Key, Value)
+            end,
+            Before
+        )
+    end.
+
+session_mark_never_reaches_the_app(Config) when is_list(Config) ->
+    First = arizona_req:put_session(arizona_req_test_adapter:new(#{cookies => []}), user, 1),
+    {Session, Read} = arizona_req:read_session(next_request(First)),
+    ?assertEqual(#{~"user" => 1}, Session),
+    ?assertEqual(#{~"user" => 1}, arizona_req:session(Read)),
+    ?assertEqual(error, arizona_req:get_session(Read, '_az_sid')),
+    ?assertError({reserved_session_key, ~"_az_sid"}, arizona_req:put_session(Read, '_az_sid', 1)),
+    %% With its last own key gone nothing is left, so the cookie is cleared.
+    ?assertMatch(
+        [{~"az_session", <<>>, _}], arizona_req:resp_cookies(arizona_req:delete_session(Read, user))
+    ).
+
+%% The browser's next request, with the cookies `Req` was answered with.
+next_request(Req) ->
+    arizona_req_test_adapter:new(#{
+        cookies => [{Name, Value} || {Name, Value, _Opts} <- arizona_req:resp_cookies(Req)]
+    }).
 
 put_session_merges_onto_incoming(Config) when is_list(Config) ->
     %% A write merges onto the existing session even without the fetch_session
