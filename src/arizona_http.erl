@@ -29,6 +29,15 @@ transport's native reply shape.
    flush). `ContentType` is the rendered document's media type, answered by
    its render backend, so a `?json` route serves JSON and an HTML one HTML.
 
+## The page of a session
+
+A page whose request used the session is sent with `cache-control: no-store`: its session was
+read and held something, or was written or cleared, or could not be read from its store.
+Without it, Back after a logout shows the page from the browser's cache and no middleware is
+asked. A `cache-control` a middleware stashed (`arizona_req:put_resp_header/3`) is sent instead.
+It covers the pages of live routes: a controller, a halt and an app that keeps its logins
+without the session set their own.
+
 ## The 500
 
 A crash in a middleware, in the render, or in the flush that commits the
@@ -310,7 +319,7 @@ do_render(H, ArzReq, Bindings, Opts) ->
                         undefined -> 200;
                         Status -> Status
                     end,
-                {ok, OkStatus, Backend:content_type(), Page, ArzReq}
+                {ok, OkStatus, Backend:content_type(), Page, session_no_store(ArzReq)}
             catch
                 Class:Reason:Stacktrace ->
                     crashed(Class, Reason, Stacktrace, {H, Bindings, ArzReq}, Opts)
@@ -318,6 +327,19 @@ do_render(H, ArzReq, Bindings, Opts) ->
         Errors ->
             crashed(error, {compile_error, Errors}, [], {H, Bindings, ArzReq}, Opts)
     end.
+
+%% On the request, so an adapter framing its own reply from render/3 sends it too.
+session_no_store(ArzReq) ->
+    case arizona_req:has_used_session(ArzReq) andalso not has_cache_rule(ArzReq) of
+        true -> arizona_req:put_resp_header(ArzReq, ~"cache-control", ~"no-store");
+        false -> ArzReq
+    end.
+
+has_cache_rule(ArzReq) ->
+    lists:any(
+        fun(Header) -> arizona_req:is_header(Header, ~"cache-control") end,
+        arizona_req:resp_headers(ArzReq)
+    ).
 
 compile_errors(Opts) ->
     case reloader(Opts) andalso arizona_reloader:get_error() of

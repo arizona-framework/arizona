@@ -107,6 +107,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([read_session/1]).
 -export([session_id/1]).
 -export([session_error/1]).
+-export([has_used_session/1]).
 -export([format_error/2]).
 -export([carried_cookies/1]).
 -export([seed_cookies/2]).
@@ -1313,6 +1314,17 @@ session(#{session_dirty := true, session_out := Session}) -> Session;
 session(#{session_in := Session}) -> Session;
 session(_) -> #{}.
 
+%% Internal use only -- whether the answer may depend on who is signed in: a session that
+%% held something was read, one was written or cleared, or the store failed to read it. One
+%% read and empty has nothing to tell.
+-doc false.
+-spec has_used_session(Request) -> boolean() when
+    Request :: request().
+has_used_session(#{session_dirty := true}) -> true;
+has_used_session(#{session_error := _}) -> true;
+has_used_session(#{session_in := Session}) -> map_size(Session) > 0;
+has_used_session(_) -> false.
+
 -doc """
 Returns the opaque session id for this request in store mode (`session_store`
 configured), or `undefined` in cookie mode or when there is no session yet. Apps can
@@ -1375,6 +1387,10 @@ Reads, authenticates, and decodes the incoming session cookie into the request.
 Returns the session map (`#{}` when absent, tampered, malformed, or expired) and the
 updated request. Idempotent and **non-consuming**: unlike `consume_flash/1` it does not
 mark the session for clearing -- a durable session survives a read untouched.
+
+Go on with the request it returns, also when only the session is of interest: a page is kept
+out of the browser's cache (`cache-control: no-store`) when its request says that a session
+was read.
 
 Run by the `fetch_session` middleware (opt-in); apps normally use `session/1`,
 `get_session/2,3`, or the `session` binding rather than calling this directly.

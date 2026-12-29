@@ -2194,18 +2194,13 @@ subscribes the page:
 ```erlang
 {live, ~"/members", members_page, #{
     middlewares => [
-        {arizona_middleware, fetch_session}, {my_auth, no_store}, {my_auth, require_login}
+        {arizona_middleware, fetch_session}, {my_auth, require_login}
     ],
     on_mount => [{my_auth, join_pages}]
 }}
 ```
 
 ```erlang
-%% Middleware. Without it, Back after a logout can show the page from the browser's
-%% cache, with no request for require_login/2 to refuse.
-no_store(Req, Bindings) ->
-    {cont, arizona_req:put_resp_header(Req, ~"cache-control", ~"no-store"), Bindings}.
-
 %% Middleware. The session cookie carries a login id; `my_logins` is the app's
 %% server-side record of the ones still valid.
 require_login(Req, #{session := #{~"login" := Login}} = Bindings) ->
@@ -2550,7 +2545,8 @@ is flushed (a flash has its own in-process carry instead).
   absent session. A write to a session that was revoked meanwhile is dropped and sends no session
   cookie. One to a session that could not be read raises `{session_unread, Reason}` as the response
   is built, with the store untouched: read it first and check `session_error/1` before
-  writing
+  writing. A live route's page whose request used the session is sent with
+  `cache-control: no-store`, see [Session pages and the browser's cache](#session-pages-and-the-browsers-cache)
 
 ### Session and flash cookie security
 
@@ -2581,6 +2577,25 @@ last write, so a route that writes one for an anonymous visitor adds a row per r
 cookie: a crawler that keeps no cookies makes one per page, each held for 7 days by default. Write a
 session only once there is something to keep (a sign-in, a cart), or limit the rate of such requests
 ahead of the app, shorten `session_max_age`, or use a store with a bound of its own.
+
+### Session pages and the browser's cache
+
+A live route's page whose request used the session goes out with `cache-control: no-store`.
+Without it, Back after a logout shows the page from the browser's own cache: no request is made, so
+no middleware refuses it. `private, no-cache` is not enough, as Chromium and Firefox show the
+stored page on Back all the same.
+
+- **Used** means that the session was read and held something, that it was written or cleared, or
+  that its store failed. A visitor without a session keeps a page the browser may store, also on a
+  route with `fetch_session`.
+- **The app's own rule wins.** A `cache-control` a middleware stashes
+  (`arizona_req:put_resp_header/3`) is sent instead, for one route or, in a shared middleware, for
+  all.
+- **Not covered:** what a controller answers, a middleware's halt, and a page of an app that keeps
+  its logins in a cookie of its own. They set the header themselves. A page that shows a flash and
+  uses no session can show it again on Back.
+- **What it costs.** Back from another document loads the page from the server again. A `navigate` or
+  a `patch` inside the app stays in one document, so Back between its pages works as before.
 
 ## API -- `arizona_controller.erl`
 

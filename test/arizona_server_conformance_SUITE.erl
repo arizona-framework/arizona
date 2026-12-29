@@ -145,6 +145,7 @@ internal state.
 -export([mount_crash_is_500/1]).
 -export([crash_names_the_request_id_and_is_not_cached/1]).
 -export([crash_keeps_security_headers_and_framing/1]).
+-export([session_page_is_not_stored/1]).
 -export([request_id_is_server_generated_per_request/1]).
 -export([every_response_names_its_request_id/1]).
 -export([non_utf8_request_headers_fail_nothing/1]).
@@ -346,6 +347,7 @@ groups() ->
                 mount_crash_is_500,
                 crash_names_the_request_id_and_is_not_cached,
                 crash_keeps_security_headers_and_framing,
+                session_page_is_not_stored,
                 request_id_is_server_generated_per_request,
                 every_response_names_its_request_id,
                 non_utf8_request_headers_fail_nothing,
@@ -615,6 +617,12 @@ main_routes(AssetDir) ->
                     {cont, arizona_req:put_resp_cookie(Req1, ~"theme", ~"light", #{path => ~"/"}),
                         B}
                 end
+            ]
+        }},
+        {live, ~"/session_page", arizona_crashable, #{
+            middlewares => [
+                fun(Req, B) -> {cont, arizona_req:put_session(Req, ~"seen", ~"page"), B} end,
+                arizona_middleware:etag()
             ]
         }},
         {live, ~"/upgrade_session", arizona_crashable, #{
@@ -2068,6 +2076,17 @@ crash_names_the_request_id_and_is_not_cached(Config) ->
             )
         end
      || Path <- [~"/crash_on_mount", ~"/json_crash"]
+    ].
+
+%% A page that used the session, on HEAD as on GET, and beside the etag of the route.
+session_page_is_not_stored(Config) ->
+    [
+        begin
+            {200, Headers, _} = req(Config, Method, ~"/session_page", []),
+            ?assertEqual(~"no-store", header(~"cache-control", Headers)),
+            ?assertMatch(<<"W/", _/binary>>, header(~"etag", Headers))
+        end
+     || Method <- [~"GET", ~"HEAD"]
     ].
 
 %% A crash still passes through the route's response transforms, and the

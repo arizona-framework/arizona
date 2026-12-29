@@ -498,7 +498,6 @@ routes() ->
             layouts => Layouts,
             middlewares => [
                 {arizona_middleware, fetch_session},
-                {arizona_members_auth, no_store},
                 {arizona_members_auth, require_login}
             ],
             on_mount => [{arizona_members_auth, join_pages}]
@@ -508,7 +507,6 @@ routes() ->
             layouts => Layouts,
             middlewares => [
                 {arizona_middleware, fetch_session},
-                {arizona_members_auth, no_store},
                 {arizona_members_auth, require_login},
                 {arizona_members_auth, ban_on_arrival}
             ],
@@ -519,7 +517,6 @@ routes() ->
             layouts => Layouts,
             middlewares => [
                 {arizona_middleware, fetch_session},
-                {arizona_members_auth, no_store},
                 {arizona_members_auth, require_login_flash}
             ],
             on_mount => [{arizona_members_auth, join_pages}]

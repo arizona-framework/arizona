@@ -36,6 +36,9 @@
 -export([flush_crash_answers_a_bare_500/1]).
 -export([halt_flush_crash_answers_a_bare_500/1]).
 -export([render_crash_commits_the_middleware_session/1]).
+-export([page_that_used_the_session_is_not_stored/1]).
+-export([page_without_a_session_sets_no_cache_rule/1]).
+-export([page_keeps_the_cache_rule_of_the_app/1]).
 -export([crash_log_carries_the_request_id/1]).
 -export([format_error_names_a_unicode_template/1]).
 -export([reloader_is_per_listener/1]).
@@ -94,6 +97,9 @@ groups() ->
             crash_log_carries_the_request_id,
             reply_redirect_leaves_session_and_flash,
             render_crash_commits_the_middleware_session,
+            page_that_used_the_session_is_not_stored,
+            page_without_a_session_sets_no_cache_rule,
+            page_keeps_the_cache_rule_of_the_app,
             reloader_is_per_listener,
             compile_error_answers_only_on_a_reload_listener
         ]}
@@ -678,6 +684,75 @@ render_crash_commits_the_middleware_session(Config) when is_list(Config) ->
     after
         application:unset_env(arizona, secret_key)
     end.
+
+%% Back would show it from the browser's cache after a logout, asking no middleware.
+page_that_used_the_session_is_not_stored(Config) when is_list(Config) ->
+    with_secret_key(fun() ->
+        SignedIn = session_cookies(#{~"user" => 1}),
+        Fetch = {arizona_middleware, fetch_session},
+        Used = [
+            {read, SignedIn, [Fetch]},
+            {written, [], [fun(R, B) -> {cont, arizona_req:put_session(R, user, 1), B} end]},
+            {last_key_deleted, SignedIn, [
+                fun(R, B) -> {cont, arizona_req:delete_session(R, user), B} end
+            ]},
+            {cleared, SignedIn, [fun(R, B) -> {cont, arizona_req:clear_session(R), B} end]}
+        ],
+        [
+            ?assertEqual({How, [~"no-store"]}, {How, cache_rules(Cookies, Mw)})
+         || {How, Cookies, Mw} <- Used
+        ],
+        %% A session the store failed to read may hold a user all the same.
+        Unread = fun(R, B) -> {cont, R#{session_in => #{}, session_error => {error, down}}, B} end,
+        ?assertEqual([~"no-store"], cache_rules([], [Unread])),
+        %% An adapter that frames the reply of render/3 itself sends it too.
+        {ok, 200, _, _, Req} = arizona_http:render(
+            arizona_about, page_req(SignedIn), #{middlewares => [Fetch]}
+        ),
+        ?assertEqual([{~"cache-control", ~"no-store"}], arizona_req:resp_headers(Req))
+    end).
+
+%% Nobody is signed in, or nothing on the server looked: the browser may keep the page.
+page_without_a_session_sets_no_cache_rule(Config) when is_list(Config) ->
+    with_secret_key(fun() ->
+        Fetch = {arizona_middleware, fetch_session},
+        ?assertEqual([], cache_rules([], [Fetch])),
+        ?assertEqual([], cache_rules([{~"az_session", ~"forged"}], [Fetch])),
+        ?assertEqual([], cache_rules(session_cookies(#{~"user" => 1}), []))
+    end).
+
+page_keeps_the_cache_rule_of_the_app(Config) when is_list(Config) ->
+    with_secret_key(fun() ->
+        Own = fun(R, B) ->
+            {cont, arizona_req:put_resp_header(R, ~"Cache-Control", ~"private, max-age=60"), B}
+        end,
+        Fetch = {arizona_middleware, fetch_session},
+        SignedIn = session_cookies(#{~"user" => 1}),
+        [
+            ?assertEqual([~"private, max-age=60"], cache_rules(SignedIn, Mw))
+         || Mw <- [[Fetch, Own], [Own, Fetch]]
+        ]
+    end).
+
+with_secret_key(Fun) ->
+    ok = application:set_env(arizona, secret_key, ~"http-suite-secret-key-0123456789ab"),
+    try
+        Fun()
+    after
+        application:unset_env(arizona, secret_key)
+    end.
+
+session_cookies(Session) ->
+    [{~"az_session", arizona_session:encode(Session)}].
+
+page_req(Cookies) ->
+    arizona_req_test_adapter:new(#{cookies => Cookies}).
+
+cache_rules(Cookies, Middlewares) ->
+    {200, Headers, _, _} = reply(
+        arizona_about, page_req(Cookies), #{middlewares => Middlewares}
+    ),
+    [Value || {Name, Value} <- Headers, string:lowercase(Name) =:= ~"cache-control"].
 
 %% The crash line names the request ID in its text (a default formatter prints
 %% no metadata), flagged so for `arizona_log_formatter`, and the process carries it.
