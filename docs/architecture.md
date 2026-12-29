@@ -2309,6 +2309,26 @@ login is already revoked when it arrives, and the event is what ends its pages. 
 has no effects to raise the event with, so there only the timer ends the pages. End the pages of the
 login (`{login_pages, Login}`) for a logout, and of the user for a ban or "sign out everywhere".
 
+### Shared computers
+
+Where several people use one browser, a logout has to leave nothing for the next one:
+
+- **Keep signed-in pages out of the browser's cache.** A live route's page that used the session is
+  sent with `no-store` already (see
+  [Session pages and the browser's cache](#session-pages-and-the-browsers-cache)). Send the header
+  yourself with what a controller answers a signed-in user, and with the pages of an app that keeps
+  its logins in a cookie of its own.
+- **Call `arizona_req:clear_session/1` at the logout**, not `delete_session/2` for the user's key: that
+  leaves everything else the session holds to whoever signs in next. Call it at a sign-in too,
+  before `put_session/3`, so the new login starts with an empty session and, in store mode, a new id.
+- **End the login's open pages**, as [Logout](#logout) does. A tab left open keeps its user until it
+  reconnects, whoever has signed in in another tab.
+- **Closing the browser is no logout.** The session cookie lives for `session_max_age`, 7 days by
+  default, counted from the last write of the session. Set it shorter where people forget to sign out.
+- **In cookie mode a logout only removes the cookie from this browser.** A copy of it stays valid until
+  it expires. With a `session_store` the entry is deleted, so a copy resolves to nothing; so does a
+  record of the valid logins, as `my_logins` above.
+
 ## Event hooks
 
 Middlewares run at connect, navigate and patch, never on an ordinary event. A live route's
