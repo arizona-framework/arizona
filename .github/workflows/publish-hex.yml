@@ -1,0 +1,26 @@
+---
+name: Publish to Hex
+
+# A GitHub release, also a pre-release, hands its tag to Hex, where the package
+# waits until somebody approves it. By hand on a tag it does the same; on a
+# branch it is a rehearsal that publishes nothing. The package's workload
+# identity on hex.pm names this file.
+"on":
+  release:
+    types:
+      - published
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  publish-hex:
+    name: Publish to Hex
+
+    permissions:
+      contents: read
+      id-token: write
+
+    # yamllint disable-line rule:line-length
+    uses: arizona-framework/.github/.github/workflows/publish-hex.yml@1e53e246d29a9c33aa3cc0ad8a115437aaa94a98 # main
