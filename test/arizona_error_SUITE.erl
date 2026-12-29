@@ -39,6 +39,8 @@
     ]}
 ).
 -export([loggable_keeps_an_exit_the_socket_reads/1]).
+-export([loggable_is_cut_to_what_a_log_needs/1]).
+-export([rethrow_loggable_passes_return_values/1]).
 -export([clip_shortens_a_long_string/1]).
 
 %% Probe callbacks -- the failing "user callbacks" the retag tests crash on.
@@ -72,6 +74,8 @@ groups() ->
             loggable_keeps_a_setting,
             loggable_survives_any_reason,
             loggable_keeps_an_exit_the_socket_reads,
+            loggable_is_cut_to_what_a_log_needs,
+            rethrow_loggable_passes_return_values,
             clip_shortens_a_long_string
         ]},
         {format, [parallel], [
@@ -398,6 +402,80 @@ loggable_keeps_an_exit_the_socket_reads(Config) when is_list(Config) ->
     ?assertMatch(
         {{timeout, {my, call, _}}, []}, arizona_error:loggable({timeout, {my, call, [a | b]}}, [])
     ).
+
+%% As gen_server takes them.
+rethrow_loggable_passes_return_values(Config) when is_list(Config) ->
+    Thrown = fun(Callback, Value) ->
+        try
+            arizona_error:rethrow_loggable(Callback, Value)
+        catch
+            Class:Reason -> {Class, Reason}
+        end
+    end,
+    Actions = [
+        0,
+        5000,
+        infinity,
+        hibernate,
+        {continue, x},
+        {timeout, 5, m},
+        {timeout, 5, m, []},
+        {hibernate, 5, m},
+        {hibernate, 5, m, []}
+    ],
+    [
+        ?assertEqual({throw, Value}, Thrown(handle_call, Value))
+     || Value <-
+            [{noreply, s}, {reply, r, s}, {stop, normal, s}, {stop, {shutdown, x}, r, s}] ++
+                [{noreply, s, Action} || Action <- Actions] ++
+                [{reply, r, s, Action} || Action <- Actions]
+    ],
+    [
+        ?assertEqual({exit, {bad_return_value, Value}}, Thrown(Callback, Value))
+     || {Callback, Value} <- [
+            {handle_info, {reply, r, s}},
+            {handle_info, {stop, normal, r, s}},
+            {handle_call, {noreply, s, -1}},
+            {handle_call, {noreply, s, soon}},
+            {handle_call, {noreply, s, []}},
+            {handle_call, {stop, normal}},
+            {handle_call, []},
+            {handle_call, not_found}
+        ]
+    ].
+
+%% A page that fails to match on an event's payload has all of it in the reason. Printed
+%% whole, each level would be indented further than the one above it.
+-dialyzer({no_improper_lists, loggable_is_cut_to_what_a_log_needs/1}).
+loggable_is_cut_to_what_a_log_needs(Config) when is_list(Config) ->
+    Deep = lists:foldl(fun(_, Acc) -> #{~"a" => Acc} end, 1, lists:seq(1, 700)),
+    Rows = lists:duplicate(20000, [~"a", null]),
+    Long = binary:copy(~"x", 1000000),
+    Wide = #{integer_to_binary(N) => N || N <- lists:seq(1, 100000)},
+    Size = fun(Term) -> iolist_size(io_lib:format("~p", [Term])) end,
+    [
+        begin
+            ?assert(Size(arizona_error:loggable({badmatch, Term}, [])) < 100000),
+            ?assert(Size(arizona_error:shape(Term)) < 100000),
+            ?assert(Size(arizona_error:clip(Term)) < 100000)
+        end
+     || Term <- [Deep, Rows, Long, Wide, #{Long => Rows}, {Deep, [Rows | Deep]}, 1 bsl 1000000]
+    ],
+    %% What fits stays whole.
+    Small = {badmatch, #{~"name" => ~"Ada", ~"tags" => [~"a", [1, 2.5, {ok, nil}]]}},
+    ?assertEqual({Small, []}, arizona_error:loggable(Small, [])),
+    % The stack trace as well, with what OTP says of the value that did not fit.
+    Info = #{module => erl_erts_errors, function => format_bs_fail},
+    Frame = fun(ErrorInfo) -> {app, f, 3, [{line, 1}, {error_info, ErrorInfo}]} end,
+    ?assertEqual(
+        {badarg, [Frame(Info#{cause => {1, binary, type, '...'}}), Frame(Info#{cause => id})]},
+        arizona_error:loggable(badarg, [
+            Frame(Info#{cause => {1, binary, type, Deep}}), Frame(Info#{cause => id})
+        ])
+    ),
+    % A huge integer wherever it stands.
+    Nested = lists:foldl(fun(_, Acc) -> [Acc] end, 1 bsl 100000, lists:seq(1, 19)),
+    ?assert(Size(arizona_error:loggable({badmatch, Nested}, [])) < 1000).
 
 clip_shortens_a_long_string(Config) when is_list(Config) ->
     ?assertEqual(~"short", arizona_error:clip(~"short")),
