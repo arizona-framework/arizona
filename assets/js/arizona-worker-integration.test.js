@@ -507,6 +507,19 @@ describe('arizona-worker', () => {
         expect(slf.posted).toEqual([[2, 1001, false, '', 'sock-1']]);
     });
 
+    it("hands on whose page it is with a socket's connect frame alone", () => {
+        slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
+        ws.latest().simulateOpen();
+        slf.posted.length = 0;
+        ws.latest().simulateMessage(JSON.stringify({ a: [], i: 'sock-1', u: 'mark' }));
+        ws.latest().simulateMessage(JSON.stringify({ e: [] }));
+        ws.latest().simulateMessage(JSON.stringify({ a: [], i: 'sock-1', u: '' }));
+        // A server of an older version does not say, which is not the same as nobody.
+        ws.latest().simulateMessage(JSON.stringify({ a: [], i: 'sock-1' }));
+        const frames = slf.posted.filter((m) => m[0] === 0);
+        expect(frames.map((m) => m[7])).toEqual(['mark', undefined, '', null]);
+    });
+
     it('a reconnect names its own socket, and none before its connect frame', () => {
         slf.send([0, 'ws://host/ws?_az_path=%2Fstart']);
         ws.latest().simulateOpen();

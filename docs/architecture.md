@@ -2093,6 +2093,79 @@ Other internal functions: `encode_reply/3` (build the `#{<<"o">> => Ops, <<"e">>
 `close_mount_failed/1` (close tuples), `dispatch_event/4`, `handle_navigate/3` (drives SPA
 navigate by invoking the adapter's `resolve_route/3`).
 
+### Whose page it is
+
+An open page keeps what was typed into it over a reconnect: visible fields, hidden ones, a password,
+and it replays the form's `az-change`. When somebody else signed in meanwhile, in another tab, none
+of that may reach them. So the connect frame carries `u`, a hash that stays the same as long as the
+same user is looking, and the web client compares it with the last socket's:
+
+| `u`, of the view on screen and now | What happens |
+| --------------------------------- | ------------ |
+| the same, or empty both times (nobody is signed in) | the resync keeps what was typed, `az-nodiff` elements and a fetch in flight |
+| another one, or empty now: another user, or nobody any more | the page loads itself again |
+| empty before, a user now | the resync keeps only what one sees: it is mostly the same person, as a cart starts a session too |
+| missing once: the server cannot tell | the resync keeps only what one sees, as somebody else may have typed it |
+| missing both times | the resync keeps everything, as nobody can tell |
+
+The view on screen counts, not the last socket: one that drops before it rebuilt the view changes
+nothing. Where no socket was up before, a user now counts as "missing once" and nobody as the same.
+After a bfcache restore the two rows where nobody is named keep only what one sees too.
+
+**Only what one sees** means that a field for its user alone is as the server renders it: a hidden or
+a password field, also one shown as text by a button, and one whose `autocomplete` is
+`current-password`, `new-password`, `one-time-code` or a payment card's, such as `cc-number`. A code
+or a card number in a field without it counts as seen, so say what the field is for. No `az-change`
+is replayed, and an `az-nodiff` element that holds such a field is rendered afresh. A form whose
+hidden values are no longer the ones the server renders is left as rendered as a whole: a date picker
+that shows one date and sends another would be worse than an empty one. So a hidden value that
+differs with every render, such as a nonce, costs what was typed into its form when the browser goes
+Back. `arizona_req:put_viewer/2` avoids that for a signed-in user.
+
+**The page loads itself again** in place of its history entry, as a refused reconnect does. A resync
+renders the view and never the layout around it, where the first user's name mostly stands.
+`arizona:viewer-changed` is dispatched first (see [Connection events](#connection-events)). The load
+waits for a `fetch` in flight, up to 5 seconds, and longer when the tab has had ten loads within five
+minutes that nobody asked for. It does not come while the browser is leaving the page. Until it
+comes, the resync shows the view with nothing of the first user's in it, and the layout stays.
+
+Unless everything is kept, what was raised before is dropped as after a navigate: a debounced event,
+the answer to a `fetch`, a request queued behind one. So is an event of the old view between the
+connect frame and the resync. A request already on its way is not stopped.
+
+The hash is made of the session by itself: of its ID with a `session_store`, else of a random value
+in the encrypted cookie, made with the first write and new after `clear_session/1`. So **sign in with
+`clear_session/1` before `put_session/3`**: without it the session, and its hash, stay the first
+user's, and so does what was typed. An app that keeps its logins elsewhere names the login in a
+middleware:
+
+```erlang
+require_login(Req0, Bindings) ->
+    {Cookies, Req} = arizona_req:cookies(Req0),
+    case my_logins:find(Cookies) of
+        {ok, Login, User} -> {cont, arizona_req:put_viewer(Req, Login), Bindings#{user => User}};
+        error -> {halt, arizona_req:redirect(Req, ~"/login")}
+    end.
+```
+
+Name the login, not the user: a script on the page can see the hash, and one made of the user's ID
+would be the same on every visit and device. Do so on every live route a page can `navigate` to, when
+somebody is signed in: a page that connected on a route with it and reconnects on one without it
+finds nobody there, and loads itself again. `put_viewer(Req, undefined)` says that nobody is signed
+in, as leaving it out does.
+
+The same person counts as another user, whose open pages load themselves once, after:
+
+- **a sign-in with a new session**, or a password change that starts one, in another tab
+- **a new `secret_key`**, for `put_viewer/2` alone: the session's hash outlives a rotation
+- **an upgrade of OTP in a rolling deploy**, if `put_viewer/2` names the login by a tuple, a map or
+  a list: Erlang may write such a term down differently
+
+A session that the connect itself started is nobody's until the client comes back with its cookie.
+The server cannot tell, and leaves `u` out, when the session is from before 0.6 and not written
+since, when a mark would not have fitted into the cookie, and when the cookies cannot be read. The
+hash says nothing about who may do what: that stays with the middlewares and event hooks.
+
 ## SPA navigate / patch route resolution
 
 There are two SPA navigation modes, picked per-link by the client:
@@ -2313,16 +2386,16 @@ login (`{login_pages, Login}`) for a logout, and of the user for a ban or "sign 
 
 Where several people use one browser, a logout has to leave nothing for the next one:
 
-- **Keep signed-in pages out of the browser's cache.** A live route's page that used the session is
-  sent with `no-store` already (see
-  [Session pages and the browser's cache](#session-pages-and-the-browsers-cache)). Send the header
-  yourself with what a controller answers a signed-in user, and with the pages of an app that keeps
-  its logins in a cookie of its own.
+- **Keep signed-in pages out of the browser's cache.** A live route's page that used the session,
+  or whose user a middleware named with `arizona_req:put_viewer/2`, is sent with `no-store` already
+  (see [Session pages and the browser's cache](#session-pages-and-the-browsers-cache)). Send the
+  header yourself with what a controller answers a signed-in user.
 - **Call `arizona_req:clear_session/1` at the logout**, not `delete_session/2` for the user's key: that
   leaves everything else the session holds to whoever signs in next. Call it at a sign-in too,
   before `put_session/3`, so the new login starts with an empty session and, in store mode, a new id.
 - **End the login's open pages**, as [Logout](#logout) does. A tab left open keeps its user until it
-  reconnects, whoever has signed in in another tab.
+  reconnects, whoever has signed in in another tab. What was typed into it does not reach the next
+  user (see [Whose page it is](#whose-page-it-is)).
 - **Closing the browser is no logout.** The session cookie lives for `session_max_age`, 7 days by
   default, counted from the last write of the session. Set it shorter where people forget to sign out.
 - **In cookie mode a logout only removes the cookie from this browser.** A copy of it stays valid until
@@ -2611,11 +2684,17 @@ stored page on Back all the same.
 - **The app's own rule wins.** A `cache-control` a middleware stashes
   (`arizona_req:put_resp_header/3`) is sent instead, for one route or, in a shared middleware, for
   all.
-- **Not covered:** what a controller answers, a middleware's halt, and a page of an app that keeps
-  its logins in a cookie of its own. They set the header themselves. A page that shows a flash and
-  uses no session can show it again on Back.
-- **What it costs.** Back from another document loads the page from the server again. A `navigate` or
-  a `patch` inside the app stays in one document, so Back between its pages works as before.
+- **An app that keeps its logins without the session** gets the header with
+  `arizona_req:put_viewer/2`, which names the user of the page.
+- **Not covered:** what a controller answers, and a middleware's halt. They set the header
+  themselves. A page that shows a flash and uses no session can show it again on Back.
+- **What it costs.** Back from another document loads the page from the server again. A `navigate`
+  or a `patch` inside the app stays in one document, so Back between its pages works as before.
+  What was typed into a page is gone with it when Back loads it again from another site.
+- **A page reached by `navigate`** has the header of the document it was reached in. One loaded
+  from a public route without a session can be kept by the browser, and Back then shows the
+  signed-in page it ended on until the reconnect is answered. Read the session on such public
+  routes too, and load the page after a sign-in rather than `navigate` to it.
 
 ## API -- `arizona_controller.erl`
 
@@ -3579,8 +3658,8 @@ az-nodiff element the fresh state names. A navigate is a new page and keeps noth
 
 ## Connection events
 
-The client announces connection changes as two `CustomEvent`s on `document`, in the same style
-as `arizona:fetch-error`. They are for client code the server cannot reach while the socket is
+The client announces connection changes as `CustomEvent`s on `document`, in the same style as
+`arizona:fetch-error`. They are for client code the server cannot reach while the socket is
 down -- a hooked widget, an embedded component, a status badge:
 
 - **`arizona:disconnected`**, detail `{code, reloadInMs, willReconnect, requestId}` -- the page is
@@ -3619,6 +3698,10 @@ down -- a hooked widget, an embedded component, a status badge:
   A `1000` close with no outage announced (a deliberate end, which the client does not reconnect
   after), `disconnect()`, and `pagehide` fire nothing: the last two terminate the worker, so no
   close reaches the page.
+- **`arizona:viewer-changed`**, detail `{reloadInMs}` -- the page reconnected as another user, or as
+  nobody where there was one, and loads itself again (see [Whose page it is](#whose-page-it-is)):
+  `0` for at once, else about how many milliseconds it waits, `null` where no load comes. Keep
+  nothing of the first user's where the next one can read it, such as `sessionStorage`.
 - **`arizona:connected`**, detail `{reconnect}` -- a view mounted on a new socket, fired once the
   ops of the frame that proves it (the first frame of a first connect, the resync of a reconnect)
   have been applied -- after a view transition's deferred update when one wraps that frame, and

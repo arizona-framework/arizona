@@ -74,6 +74,7 @@ resolves to `[<<>>]` when the variable is unset, and is refused.
 -export([encrypt/3]).
 -export([decrypt/2]).
 -export([secret/0]).
+-export([fingerprint/2]).
 -export([format_error/2]).
 
 %% --------------------------------------------------------------------
@@ -216,6 +217,16 @@ secret() ->
                 {error_info, #{module => ?MODULE}}
             ])
     end.
+
+%% Internal use only -- a short keyed hash of `Payload`: equal for equal payloads under one
+%% `secret_key`, and telling nobody without the key anything about them. It is only ever
+%% compared with another one, never verified, so 128 bits of it do.
+-doc false.
+-spec fingerprint(Purpose, Payload) -> binary() when
+    Purpose :: purpose(),
+    Payload :: binary().
+fingerprint(Purpose, Payload) when is_binary(Purpose), is_binary(Payload) ->
+    b64(crypto:macN(hmac, sha256, signing_key(), mac_message(Purpose, Payload), 16)).
 
 %% --------------------------------------------------------------------
 %% Format error

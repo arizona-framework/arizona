@@ -108,6 +108,8 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([session_id/1]).
 -export([session_error/1]).
 -export([has_used_session/1]).
+-export([put_viewer/2]).
+-export([viewer_mark/1]).
 -export([format_error/2]).
 -export([carried_cookies/1]).
 -export([seed_cookies/2]).
@@ -154,6 +156,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -ignore_xref([get_session/3]).
 -ignore_xref([session_id/1]).
 -ignore_xref([session_error/1]).
+-ignore_xref([put_viewer/2]).
 -ignore_xref([format_error/2]).
 
 %% --------------------------------------------------------------------
@@ -218,7 +221,14 @@ Method = arizona_req:method(Req).          %% eager, no thread
     %% The id the client came with. `session_id` differs once this request minted
     %% its own (store mode).
     session_in_id => binary(),
-    session_error => {error, term()}
+    session_error => {error, term()},
+    %% What tells this session from another one (cookie mode, `arizona_session`).
+    session_mark => binary(),
+    %% This request made the session's mark: what the client had before, no session or one
+    %% without a mark.
+    session_before => nobody | unknown,
+    %% The mark of who the app says is looking (`put_viewer/2`).
+    viewer => binary()
 }.
 
 -nominal adapter() :: module().
@@ -832,7 +842,12 @@ session_resp_cookie(Req) ->
         undefined ->
             SessionOut = maps:get(session_out, Req, #{}),
             Dirty = maps:get(session_dirty, Req, false),
-            arizona_session:resp_cookie(SessionOut, Dirty);
+            case Req of
+                #{session_mark := Mark} when Dirty, map_size(SessionOut) > 0 ->
+                    arizona_session:set_marked_cookie(SessionOut, Mark);
+                #{} ->
+                    arizona_session:resp_cookie(SessionOut, Dirty)
+            end;
         _Store ->
             store_resp_cookie(Req)
     end.
@@ -1236,14 +1251,20 @@ cookie if not already read), so a write merges onto existing state even without 
 `fetch_session` middleware. Requires `secret_key` in the `arizona` application env
 (used to encrypt the cookie); errors if it is unset.
 
+A sign-in calls `clear_session/1` first. Without it the new user goes on in the session of
+the one before, with everything it holds and under the same id, and an open page of the
+earlier user cannot tell that it is somebody else's now (see `put_viewer/2`).
+
 In store mode, a write to a session the store failed to read makes the response fail; see
-`session_error/1`.
+`session_error/1`. The key `_az_sid` is the framework's: writing it raises
+`{reserved_session_key, Key}`.
 """.
 -spec put_session(Request, Key, Value) -> Request when
     Request :: request(),
     Key :: atom() | binary(),
     Value :: term().
 put_session(Req0, Key, Value) ->
+    ok = check_session_key(arizona_session:key(Key)),
     %% Fail fast at the call site if encryption is unconfigured, rather than later
     %% when the response serializes the cookie.
     _ = arizona_crypto:secret(),
@@ -1252,6 +1273,16 @@ put_session(Req0, Key, Value) ->
         session_out => Current#{arizona_session:key(Key) => Value},
         session_dirty => true
     }.
+
+check_session_key(Key) ->
+    case arizona_session:is_reserved(Key) of
+        false ->
+            ok;
+        true ->
+            erlang:error({reserved_session_key, Key}, none, [
+                {error_info, #{module => ?MODULE}}
+            ])
+    end.
 
 -doc """
 Removes `Key` from the session and marks it written. On the response the session
@@ -1314,16 +1345,68 @@ session(#{session_dirty := true, session_out := Session}) -> Session;
 session(#{session_in := Session}) -> Session;
 session(_) -> #{}.
 
-%% Internal use only -- whether the answer may depend on who is signed in: a session that
-%% held something was read, one was written or cleared, or the store failed to read it. One
-%% read and empty has nothing to tell.
+%% Internal use only -- whether the answer may depend on who is signed in: the app named
+%% one, a session that held something was read, one was written or cleared, or the store
+%% failed to read it. A session read and empty has nothing to tell.
 -doc false.
 -spec has_used_session(Request) -> boolean() when
     Request :: request().
+has_used_session(#{viewer := Mark}) when Mark =/= <<>> -> true;
 has_used_session(#{session_dirty := true}) -> true;
 has_used_session(#{session_error := _}) -> true;
 has_used_session(#{session_in := Session}) -> map_size(Session) > 0;
 has_used_session(_) -> false.
+
+-doc """
+Says who is looking at the page, for an app that keeps its logins without the session. Call
+it in a middleware of the live route, with what tells one login from another: the ID of the
+login, not the user's. A script on the page can see the hash made of it, and one made of a
+user's ID would be the same on every visit and every device of that user.
+
+An open page keeps what was typed into it over a reconnect. When somebody else signed in
+meanwhile, in another tab, that must not reach them: hidden fields, a password, a replayed
+`az-change`. So the server tells the page on each connect whose it is, by a keyed hash of
+`Viewer` that says nothing about it, and the page loads itself again when that changed. The
+page is sent with `cache-control: no-store` too, as one that used the session is.
+
+An app that signs its users in with the session needs none of this: the session itself is the
+mark, new after `clear_session/1`. `Viewer` wins over it, and `undefined` says that nobody is
+signed in. What was typed is lost once when the hash changes: with a new `secret_key`, and
+possibly between two OTP releases if `Viewer` is no binary, number or atom.
+
+It decides what a page keeps, never who may do what. Requires `secret_key` in the `arizona`
+application env; errors if it is unset.
+""".
+-spec put_viewer(Request, Viewer) -> Request when
+    Request :: request(),
+    Viewer :: term().
+put_viewer(Req, undefined) ->
+    Req#{viewer => <<>>};
+put_viewer(Req, Viewer) ->
+    %% Hashed here, so a bad key fails this call and not the socket's connect, and what
+    %% names the login stays in no request.
+    Mark = arizona_crypto:fingerprint(~"arizona.viewer", term_to_binary(Viewer, [deterministic])),
+    Req#{viewer => Mark}.
+
+%% Internal use only -- the mark of `put_viewer/2`, or of the session: the same as long as the
+%% same one is looking, empty when nobody is. `undefined` when that cannot be told, so the
+%% client leaves things as they are. For the client to compare, never to decide access by.
+-doc false.
+-spec viewer_mark(Request) -> binary() | undefined when
+    Request :: request().
+viewer_mark(#{viewer := Mark}) ->
+    Mark;
+viewer_mark(Req) ->
+    case session_ref(Req) of
+        {ok, Ref} ->
+            %% Random already, so without the key, whose rotation it then outlives.
+            <<Hash:16/binary, _/binary>> = crypto:hash(sha256, [~"arizona.session_mark", Ref]),
+            base64:encode(Hash, #{mode => urlsafe, padding => false});
+        nobody ->
+            <<>>;
+        unknown ->
+            undefined
+    end.
 
 -doc """
 Returns the opaque session id for this request in store mode (`session_store`
@@ -1424,8 +1507,10 @@ read_session(Req0) ->
 read_session_value(Value, Req) ->
     case session_store() of
         undefined ->
-            Session = arizona_session:decode(Value),
-            {Session, Req#{session_in => Session}};
+            case arizona_session:decode_marked(Value) of
+                {Session, undefined} -> {Session, Req#{session_in => Session}};
+                {Session, Mark} -> {Session, Req#{session_in => Session, session_mark => Mark}}
+            end;
         Store ->
             case arizona_session:decode_id(Value) of
                 {ok, Id} -> stored_session(Store:get(Id), Id, Req);
@@ -1475,19 +1560,71 @@ ensure_session_out(Req0) ->
 %% In store mode a write needs an id. A reset (clear_session) rotates to a fresh id
 %% at the first following write so the new session never lands under the incoming
 %% id, whose entry the flush drops. Otherwise reuse the id `read_session` resolved, else
-%% mint a fresh one. No-op in cookie mode, or when an unreset id is already present.
-ensure_session_id(#{session_reset := true} = Req0) ->
-    Req = maps:remove(session_reset, Req0),
-    case session_store() of
-        undefined -> Req;
-        _ -> Req#{session_id => arizona_session:new_id()}
-    end;
+%% mint a fresh one. No-op when an unreset id is already present. In cookie mode the same
+%% holds for the session's mark.
+ensure_session_id(#{session_reset := true} = Req) ->
+    new_session_id(maps:remove(session_reset, Req));
 ensure_session_id(#{session_id := _} = Req) ->
     Req;
-ensure_session_id(Req) ->
+ensure_session_id(#{session_mark := _} = Req) ->
+    Req;
+ensure_session_id(#{session_in := Session} = Req) ->
+    new_session_id(Req#{session_before => unmarked_session_ref(Session)}).
+
+new_session_id(Req) ->
     case session_store() of
-        undefined -> Req;
+        undefined -> Req#{session_mark => arizona_session:new_mark()};
         _ -> Req#{session_id => arizona_session:new_id()}
+    end.
+
+%% What tells the session of this request from another one: the store's ID or the cookie's
+%% mark, as the client holds it once this response is out.
+session_ref(Req) ->
+    case session_outcome(Req) of
+        clear -> nobody;
+        _WrittenOrUntouched -> session_ref_held(Req)
+    end.
+
+%% Of a mark made by this request, what was there before it: a client that keeps no cookies
+%% gets another one at each connect, and is nobody each time.
+session_ref_held(#{session_before := Before}) -> Before;
+session_ref_held(#{session_id := Id}) -> {ok, Id};
+session_ref_held(#{session_mark := Mark}) -> {ok, Mark};
+session_ref_held(#{session_in := Session}) -> unmarked_session_ref(Session);
+session_ref_held(#{stored := #{session_id := Id}}) -> {ok, Id};
+session_ref_held(#{stored := _}) -> unknown;
+session_ref_held(Req) -> cookie_session_ref(Req).
+
+%% One written before there were marks, or with no room for one.
+unmarked_session_ref(Session) when map_size(Session) > 0 -> unknown;
+unmarked_session_ref(_Session) -> nobody.
+
+%% Nothing read the session: from the cookie alone, without asking the store. The route
+%% may use neither cookies nor the `secret_key`, so what is wrong with them must not keep
+%% its page from connecting.
+cookie_session_ref(Req) ->
+    try
+        {Cookies, _Req} = cookies(Req),
+        case lists:keyfind(arizona_session:cookie_name(), 1, Cookies) of
+            {_, Value} -> session_value_ref(Value);
+            false -> nobody
+        end
+    catch
+        _:_ -> unknown
+    end.
+
+session_value_ref(Value) ->
+    case session_store() of
+        undefined ->
+            case arizona_session:decode_marked(Value) of
+                {Session, undefined} -> unmarked_session_ref(Session);
+                {_Session, Mark} -> {ok, Mark}
+            end;
+        _Store ->
+            case arizona_session:decode_id(Value) of
+                {ok, Id} -> {ok, Id};
+                error -> nobody
+            end
     end.
 
 %% `X-Forwarded-Proto` is a comma-separated chain when several proxies append to
@@ -1565,6 +1702,14 @@ format_error({missing_request_keys, Keys}, _ST) ->
             "which the server generates for each request. A request built by hand, in a test, "
             "takes any ID, `~~\"test\"` for instance.",
             [lists:join(~" and ", [io_lib:format("`~ts`", [Key]) || Key <- Keys])]
+        )
+    };
+format_error({reserved_session_key, Key}, _ST) ->
+    #{
+        general => io_lib:format(
+            "the session key ~0tp is the framework's own, which tells one session from "
+            "another by it. Write under another name.",
+            [Key]
         )
     };
 format_error({session_unread, Reason}, _ST) ->

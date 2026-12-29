@@ -35,8 +35,8 @@ A page whose request used the session is sent with `cache-control: no-store`: it
 read and held something, or was written or cleared, or could not be read from its store.
 Without it, Back after a logout shows the page from the browser's cache and no middleware is
 asked. A `cache-control` a middleware stashed (`arizona_req:put_resp_header/3`) is sent instead.
-It covers the pages of live routes: a controller, a halt and an app that keeps its logins
-without the session set their own.
+The same holds for a page whose user a middleware named (`arizona_req:put_viewer/2`). It covers
+the pages of live routes: a controller and a halt set their own.
 
 ## The 500
 

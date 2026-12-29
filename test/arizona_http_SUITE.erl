@@ -702,6 +702,11 @@ page_that_used_the_session_is_not_stored(Config) when is_list(Config) ->
             ?assertEqual({How, [~"no-store"]}, {How, cache_rules(Cookies, Mw)})
          || {How, Cookies, Mw} <- Used
         ],
+        Viewer = fun(V) ->
+            fun(R, B) -> {cont, arizona_req:put_viewer(R, V), B} end
+        end,
+        ?assertEqual([~"no-store"], cache_rules([], [Viewer({login, 7})])),
+        ?assertEqual([], cache_rules([], [Viewer(undefined)])),
         %% A session the store failed to read may hold a user all the same.
         Unread = fun(R, B) -> {cont, R#{session_in => #{}, session_error => {error, down}}, B} end,
         ?assertEqual([~"no-store"], cache_rules([], [Unread])),

@@ -48,7 +48,8 @@ parse_params(#{params := Params}) -> Params;
 %% A request resolve_route/3 returned: its query string, as a real adapter parses it.
 parse_params(#{resolved_qs := Qs}) -> uri_string:dissect_query(Qs).
 
-parse_cookies(#{cookies := Cookies}) -> Cookies.
+parse_cookies(#{cookies := Cookies}) -> Cookies;
+parse_cookies(#{}) -> [].
 
 parse_headers(#{headers := Headers}) -> Headers.
 

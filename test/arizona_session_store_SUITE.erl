@@ -34,6 +34,8 @@
 -export([req_emptying_a_revoked_session_sends_no_cookie/1]).
 -export([req_unread_write_error_names_the_remedy/1]).
 -export([req_rotation_stores_the_fresh_id/1]).
+-export([viewer_mark_is_the_stored_sessions/1]).
+-export([connect_frames_carry_the_viewer_mark/1]).
 -export([req_clear_session_deletes_from_store/1]).
 -export([req_clear_session_without_read_deletes_from_store/1]).
 -export([req_login_rotation_without_read_drops_incoming_entry/1]).
@@ -81,6 +83,8 @@ all() ->
         req_emptying_a_revoked_session_sends_no_cookie,
         req_unread_write_error_names_the_remedy,
         req_rotation_stores_the_fresh_id,
+        viewer_mark_is_the_stored_sessions,
+        connect_frames_carry_the_viewer_mark,
         req_clear_session_deletes_from_store,
         req_clear_session_without_read_deletes_from_store,
         req_login_rotation_without_read_drops_incoming_entry,
@@ -432,6 +436,50 @@ req_rotation_stores_the_fresh_id(Config) when is_list(Config) ->
     ?assertNotEqual(Id, FreshId),
     ?assertEqual({ok, #{~"user_id" => ~"8"}}, arizona_session_store_ets:get(FreshId)),
     ?assertEqual(no_session, arizona_session_store_ets:get(Id)).
+
+%% By the session's ID, which the client has in its signed cookie, so the store is not
+%% asked: an outage changes nothing about whose page it is.
+viewer_mark_is_the_stored_sessions(Config) when is_list(Config) ->
+    Id = stored_session(#{~"user_id" => ~"7"}),
+    Unread = req_with_session(Id),
+    Mark = arizona_req:viewer_mark(Unread),
+    ?assertMatch(<<_:22/binary>>, Mark),
+    ?assertEqual(nomatch, binary:match(Mark, Id)),
+    {_, Read} = arizona_req:read_session(Unread),
+    ?assertEqual(Mark, arizona_req:viewer_mark(Read)),
+    ?assertEqual(Mark, arizona_req:viewer_mark(arizona_req:put_session(Read, theme, 1))),
+    Rotated = arizona_req:put_session(arizona_req:clear_session(Read), user_id, ~"7"),
+    ?assertNotEqual(Mark, arizona_req:viewer_mark(Rotated)),
+    application:set_env(arizona, session_store, arizona_failing_session_store),
+    ?assertEqual(Mark, arizona_req:viewer_mark(Unread)),
+    {_, Failed} = arizona_req:read_session(Unread),
+    ?assertEqual(Mark, arizona_req:viewer_mark(Failed)).
+
+%% A first connect, a reconnect, a deferred resync: each names whose page it is, says that
+%% it is nobody's, or leaves the key out when that cannot be told.
+connect_frames_carry_the_viewer_mark(Config) when is_list(Config) ->
+    Req = arizona_req:put_viewer(arizona_req_test_adapter:new(#{}), {login, 7}),
+    Frames = fun(Of) ->
+        [
+            json:decode(iolist_to_binary(Frame))
+         || Opts <- [#{}, #{reconnect => true}, #{reconnect => true, fps_follow => true}],
+            {reply, Frame, _Socket} <- [arizona_socket:init(arizona_root_counter, #{}, Of, Opts)]
+        ]
+    end,
+    Mark = arizona_req:viewer_mark(Req),
+    ?assertMatch(
+        [
+            #{~"u" := Mark, ~"i" := _, ~"a" := _},
+            #{~"u" := Mark, ~"i" := _, ~"a" := _, ~"o" := [_ | _]},
+            #{~"u" := Mark, ~"i" := _, ~"a" := _}
+        ],
+        Frames(Req)
+    ),
+    Nobody = arizona_req_test_adapter:new(#{}),
+    [?assertMatch(#{~"u" := <<>>}, F) || F <- Frames(Nobody)],
+    %% A session that no mark could be read of: here the cookie cannot be.
+    Unreadable = arizona_req_test_adapter:new(#{cookies => unreadable}),
+    [?assertNot(is_map_key(~"u", F)) || F <- Frames(Unreadable)].
 
 req_clear_session_deletes_from_store(Config) when is_list(Config) ->
     Id = arizona_session:new_id(),

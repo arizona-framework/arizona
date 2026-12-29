@@ -2472,6 +2472,166 @@ describe('a reconnect that never opens', () => {
     });
 });
 
+// The page on screen is another user's, or nobody's any more: what stands around the view
+// is the first one's, so the page is loaded again.
+describe('a reconnect as another user', () => {
+    /** @type {any} */
+    let loads;
+    /** @type {Array<*>} */
+    let told;
+    const listen = (/** @type {any} */ e) => {
+        told.push([e.detail.reloadInMs, loads.replace.mock.calls.length]);
+    };
+    beforeEach(async () => {
+        sessionStorage.clear();
+        await down();
+        told = [];
+        document.addEventListener('arizona:viewer-changed', listen);
+        as('A');
+        mock.resync();
+    });
+    afterEach(() => {
+        document.removeEventListener('arizona:viewer-changed', listen);
+        sessionStorage.clear();
+    });
+
+    /** A socket whose connect frame names `viewer`. */
+    const as = (/** @type {string|null} */ viewer) => {
+        mock.close(1006);
+        mock.open(true);
+        mock.raw([0, null, null, false, [], null, false, viewer]);
+    };
+    /** Stub `location` around `fn`, and flush the microtasks a load starts in. */
+    async function during(/** @type {() => void} */ fn) {
+        loads = { assign: vi.fn(), replace: vi.fn(), reload: vi.fn() };
+        const { origin, href, pathname, search, hash } = window.location;
+        vi.stubGlobal('location', { ...loads, origin, href, pathname, search, hash });
+        try {
+            fn();
+            await Promise.resolve();
+            await Promise.resolve();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        return loads.replace.mock.calls.length + loads.reload.mock.calls.length;
+    }
+
+    it.each([
+        ['another user', 'B'],
+        ['nobody any more', ''],
+    ])('loads the page for %s, and says so first', async (_, viewer) => {
+        expect(await during(() => as(viewer))).toBe(1);
+        expect(loads.replace).toHaveBeenCalledWith('http://localhost:3000/start');
+        expect(told).toEqual([[0, 0]]);
+    });
+
+    it.each([
+        ['the same user', 'A'],
+        ['one nobody can tell', null],
+    ])('loads nothing for %s', async (_, viewer) => {
+        expect(await during(() => as(viewer))).toBe(0);
+        expect(told).toEqual([]);
+    });
+
+    it('loads nothing where a user appears and there was none', async () => {
+        await during(() => as(''));
+        mock.resync();
+        told = [];
+        expect(await during(() => as('A'))).toBe(0);
+        expect(told).toEqual([]);
+    });
+
+    it('waits when pages load each other for ever, and the resync serves meanwhile', async () => {
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            sessionStorage.setItem(
+                'arizona:nav-loads',
+                JSON.stringify(Array.from({ length: 10 }, () => ({ t: Date.now(), slow: false }))),
+            );
+            expect(await during(() => as('B'))).toBe(0);
+            expect(told).toEqual([[30000, 0]]);
+            mock.resync();
+            expect(document.querySelector('#page')).not.toBeNull();
+            // The mount takes nothing back: the layout is still the first user's.
+            expect(await during(() => vi.advanceTimersByTime(29000))).toBe(0);
+            expect(await during(() => vi.advanceTimersByTime(1500))).toBe(1);
+        } finally {
+            vi.useRealTimers();
+            error.mockRestore();
+        }
+    });
+
+    describe('with a fetch in flight', () => {
+        /** @type {() => void} */
+        let answer;
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+            vi.spyOn(globalThis, 'fetch').mockImplementation(
+                () =>
+                    new Promise((resolve) => {
+                        answer = () =>
+                            resolve(
+                                /** @type {any} */ ({
+                                    ok: true,
+                                    status: 200,
+                                    url: '',
+                                    text: async () => '',
+                                }),
+                            );
+                    }),
+            );
+            mod.applyEffects([[JS_FETCH, '/save', { method: 'post' }]]);
+        });
+        afterEach(() => {
+            vi.useRealTimers();
+            vi.restoreAllMocks();
+        });
+        const settle = async () => {
+            for (let i = 0; i < 10; i++) await Promise.resolve();
+        };
+
+        it('loads the page once it has its answer', async () => {
+            expect(await during(() => as('B'))).toBe(0);
+            expect(told).toEqual([[5000, 0]]);
+            mock.resync();
+            expect(await during(() => vi.advanceTimersByTime(1000))).toBe(0);
+            answer();
+            await settle();
+            expect(await during(() => vi.advanceTimersByTime(200))).toBe(1);
+            // Once.
+            expect(await during(() => vi.advanceTimersByTime(10000))).toBe(0);
+        });
+
+        it('lets a navigation of the new user have its reply first', async () => {
+            await during(() => as('B'));
+            mock.resync();
+            navigate('/next');
+            answer();
+            await settle();
+            const ref = mock.navs().at(-1).at(-1);
+            // The tick falls between the frame and its reply.
+            expect(await during(() => vi.advanceTimersByTime(200))).toBe(0);
+            mock.frame([[OP_REPLACE, 'page', NEXT]], null, false, ref);
+            expect(await during(() => vi.advanceTimersByTime(200))).toBe(1);
+            expect(loads.replace).toHaveBeenCalledWith('http://localhost:3000/next');
+        });
+
+        it('loads the page after five seconds without one', async () => {
+            await during(() => as('B'));
+            mock.resync();
+            expect(await during(() => vi.advanceTimersByTime(4800))).toBe(0);
+            expect(await during(() => vi.advanceTimersByTime(300))).toBe(1);
+        });
+    });
+
+    it('leaves a page alone that the browser is leaving', async () => {
+        window.dispatchEvent(new Event('beforeunload'));
+        expect(await during(() => as('B'))).toBe(0);
+        expect(told).toEqual([[null, 0]]);
+    });
+});
+
 // The server refuses the page on screen a reconnect asked for (the user signed out or
 // was banned meanwhile): a load of that page shows the refusal's own answer.
 describe('a refused reconnect (4502)', () => {

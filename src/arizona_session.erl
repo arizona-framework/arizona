@@ -59,6 +59,10 @@ server-side store is the place for large, long-lived, or instantly-revocable sta
 -export([encode_id/1]).
 -export([decode_id/1]).
 -export([set_cookie_id/1]).
+-export([new_mark/0]).
+-export([set_marked_cookie/2]).
+-export([decode_marked/1]).
+-export([is_reserved/1]).
 -export([format_error/2]).
 
 %% --------------------------------------------------------------------
@@ -96,6 +100,8 @@ server-side store is the place for large, long-lived, or instantly-revocable sta
 %% (`arizona_flash`).
 -define(PURPOSE, ~"arizona.session").
 -define(PURPOSE_ID, ~"arizona.session_id").
+%% The key beside the app's own in the cookie-store payload that holds the session's mark.
+-define(MARK, ~"_az_sid").
 %% Browsers cap a single cookie at ~4KB -- counted over at least name + value
 %% (Chrome), and RFC 6265's minimum is the whole name + value + attributes line
 %% -- and silently drop an oversized `Set-Cookie`, losing the session with no
@@ -160,22 +166,8 @@ the value is tampered, malformed, or its baked-in expiry has passed.
 -spec decode(Value) -> arizona_req:session() when
     Value :: binary().
 decode(Value) ->
-    case arizona_crypto:decrypt(?PURPOSE, Value) of
-        {ok, Payload} ->
-            %% `decrypt` owns the tamper and cross-purpose checks; the remaining
-            %% failure is a decrypted-but-non-JSON payload (this consumer's own
-            %% past encoding, or a hand-rolled value encrypted under the session
-            %% purpose), which `decode/1`'s total `#{}`-on-anything contract
-            %% must still swallow rather than crash on.
-            try json:decode(Payload) of
-                Session when is_map(Session) -> Session;
-                _ -> #{}
-            catch
-                _:_ -> #{}
-            end;
-        error ->
-            #{}
-    end.
+    {Session, _Mark} = decode_marked(Value),
+    Session.
 
 -doc "The `Set-Cookie` tuple that carries `Session` to the next request.".
 -spec set_cookie(Session) -> {binary(), binary(), arizona_req:resp_cookie_opts()} when
@@ -220,6 +212,49 @@ this value, so browser and server expiry agree.
 -spec max_age() -> non_neg_integer().
 max_age() ->
     arizona_config:get_env(session_max_age, ?DEFAULT_MAX_AGE).
+
+%% --- Cookie mode: the mark that tells one session from another ---
+%%
+%% The cookie changes with every write, so it cannot say whether a session is still the
+%% same. The mark can: random, made with the session's first write and kept until it is
+%% cleared. It never reaches the app: `arizona_req` keeps it beside the session.
+
+%% Internal use only.
+-doc false.
+-spec new_mark() -> binary().
+new_mark() ->
+    base64:encode(crypto:strong_rand_bytes(12), #{mode => urlsafe, padding => false}).
+
+%% Internal use only -- `set_cookie/1` of a session with its mark. One that only fits without
+%% goes without: the mark must not be what fails a write.
+-doc false.
+-spec set_marked_cookie(Session, Mark) ->
+    {binary(), binary(), arizona_req:resp_cookie_opts()}
+when
+    Session :: arizona_req:session(),
+    Mark :: binary().
+set_marked_cookie(Session, Mark) ->
+    try
+        set_cookie(Session#{?MARK => Mark})
+    catch
+        error:{session_too_large, _Size, _Limit} -> set_cookie(Session)
+    end.
+
+%% Internal use only -- `decode/1` and the mark, `undefined` in a cookie from before there
+%% was one.
+-doc false.
+-spec decode_marked(Value) -> {arizona_req:session(), binary() | undefined} when
+    Value :: binary().
+decode_marked(Value) ->
+    case decode_payload(Value) of
+        #{?MARK := Mark} = Session when is_binary(Mark) -> {maps:remove(?MARK, Session), Mark};
+        Session -> {maps:remove(?MARK, Session), undefined}
+    end.
+
+%% Internal use only -- whether the framework keeps the key for itself.
+-doc false.
+-spec is_reserved(binary()) -> boolean().
+is_reserved(Key) -> Key =:= ?MARK.
 
 %% --- Store mode: the cookie carries a signed opaque id, the data lives in a store ---
 
@@ -281,6 +316,24 @@ format_error({session_too_large, Size, Limit}, _ST) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+decode_payload(Value) ->
+    case arizona_crypto:decrypt(?PURPOSE, Value) of
+        {ok, Payload} ->
+            %% `decrypt` owns the tamper and cross-purpose checks; the remaining
+            %% failure is a decrypted-but-non-JSON payload (this consumer's own
+            %% past encoding, or a hand-rolled value encrypted under the session
+            %% purpose), which `decode/1`'s total `#{}`-on-anything contract
+            %% must still swallow rather than crash on.
+            try json:decode(Payload) of
+                Session when is_map(Session) -> Session;
+                _ -> #{}
+            catch
+                _:_ -> #{}
+            end;
+        error ->
+            #{}
+    end.
 
 %% Maximum serialized `Set-Cookie` line size in bytes (default 4096, the ~4KB
 %% browser cap; see `?DEFAULT_MAX_BYTES`).

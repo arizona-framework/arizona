@@ -105,6 +105,23 @@ const NO_KEPT = /** @type {ReadonlySet<Element>} */ (new Set());
 
 const NODIFF_ATTR = 'az-nodiff';
 
+/** The fields that are for their user alone. */
+const UNSEEN = [
+    'input[type=hidden]',
+    'input[type=password]',
+    // Passwords and codes a page shows as text, and what is on a payment card.
+    '[autocomplete~=current-password i]',
+    '[autocomplete~=new-password i]',
+    '[autocomplete~=one-time-code i]',
+    '[autocomplete*=cc- i]',
+].join();
+
+/**
+ * Whether a field holds what is for its user alone: not shown, or a secret by its kind.
+ * @param {Element} el
+ */
+export const isUnseen = (el) => el.matches(UNSEEN);
+
 /**
  * Cheap pre-check: can this markup name an az-nodiff element at all? Keeps the common
  * re-render on its original path.
@@ -125,17 +142,18 @@ function mayNameNodiff(html) {
  * @param {ArrayLike<Node>} oldNodes
  * @param {DocumentFragment} frag
  * @param {boolean} resync
+ * @param {boolean} [onlySeen] keep none with a hidden or a password field
  * @returns {ReadonlySet<Element>}
  */
-function keepNodiff(oldNodes, frag, resync) {
+function keepNodiff(oldNodes, frag, resync, onlySeen = false) {
     const tops = Array.from(oldNodes);
     // An empty old slot (a conditional switching from `<<>>` to an az-nodiff element)
     // holds nothing to keep, and has no node to find its parent from.
     if (tops.length === 0) return NO_KEPT;
     /** @type {Set<Element>} */
     const kept = new Set();
-    carryNodiff(tops, Array.from(frag.childNodes), frag, resync, kept);
-    if (_pipWindows.size !== 0) carryPoppedNodiff(frag, resync, kept);
+    carryNodiff(tops, Array.from(frag.childNodes), frag, resync, kept, onlySeen);
+    if (_pipWindows.size !== 0) carryPoppedNodiff(frag, resync, kept, onlySeen);
     return kept.size === 0 ? NO_KEPT : kept;
 }
 
@@ -147,8 +165,9 @@ function keepNodiff(oldNodes, frag, resync) {
  * @param {ParentNode} newParent
  * @param {boolean} resync
  * @param {Set<Element>} kept
+ * @param {boolean} onlySeen
  */
-function carryNodiff(oldTops, newTops, newParent, resync, kept) {
+function carryNodiff(oldTops, newTops, newParent, resync, kept, onlySeen) {
     const fresh = nodiffByIdentity(newTops, newParent);
     if (fresh.size === 0) return;
     const old = nodiffByIdentity(oldTops, /** @type {ParentNode} */ (oldTops[0].parentNode));
@@ -160,6 +179,9 @@ function carryNodiff(oldTops, newTops, newParent, resync, kept) {
         if (olds?.length !== 1 || news.length !== 1) continue;
         const o = olds[0];
         if (resync && (o.hasAttribute('az-view') || o.querySelector('[az-view]'))) continue;
+        // In either copy: a button that shows the password changes the old field's type.
+        if (onlySeen && [o, news[0]].some((el) => el.matches(UNSEEN) || el.querySelector(UNSEEN)))
+            continue;
         news[0].replaceWith(o);
         kept.add(o);
     }
@@ -173,8 +195,9 @@ function carryNodiff(oldTops, newTops, newParent, resync, kept) {
  * @param {DocumentFragment} frag
  * @param {boolean} resync
  * @param {Set<Element>} kept
+ * @param {boolean} onlySeen
  */
-function carryPoppedNodiff(frag, resync, kept) {
+function carryPoppedNodiff(frag, resync, kept, onlySeen) {
     for (const entry of _pipWindows.values()) {
         // A window an earlier op in the batch made stale had its copy retired,
         // widgets included: carrying from it would hand the fresh view dead
@@ -183,7 +206,14 @@ function carryPoppedNodiff(frag, resync, kept) {
         const fresh = viewIn(frag, entry.id);
         const stale = viewIn(entry.win.document, entry.id);
         if (!fresh?.hasAttribute('az-view') || !stale || stale === fresh) continue;
-        carryNodiff([stale], [fresh], /** @type {ParentNode} */ (fresh.parentNode), resync, kept);
+        carryNodiff(
+            [stale],
+            [fresh],
+            /** @type {ParentNode} */ (fresh.parentNode),
+            resync,
+            kept,
+            onlySeen,
+        );
     }
 }
 
@@ -393,11 +423,17 @@ function removeEl(el) {
  * `resync` marks the batch that resyncs a reconnected view (the first frame after
  * a reconnect): its `OP_REPLACE` keeps the az-nodiff elements the new render names
  * again (`keepNodiff`). A navigate's `OP_REPLACE` keeps none -- it is a new page,
- * and moves the epoch (`host.newPage`).
+ * and moves the epoch (`host.newPage`), as a resync does that may be for another user.
+ *
+ * `keep` is false when the resync is for another user than the one who left the view: an
+ * az-nodiff element holds what that user did in it, so none is kept. `onlySeen`: it cannot
+ * be told whether it is another one, so none with a hidden or a password field is kept.
  * @param {Array<Array<*>>} ops
  * @param {boolean} [resync]
+ * @param {boolean} [keep]
+ * @param {boolean} [onlySeen]
  */
-export function applyOps(ops, resync = false) {
+export function applyOps(ops, resync = false, keep = resync, onlySeen = false) {
     let didReplace = false;
     const outerChoices = choiceDocs;
     const outerChoosers = chooserDocs;
@@ -470,7 +506,7 @@ export function applyOps(ops, resync = false) {
                     const frag = parseFragmentIn(el.parentNode, op[2]);
                     // Kept az-nodiff elements move into the replacement first, so the teardown below
                     // no longer reaches them.
-                    const kept = resync ? keepNodiff([el], frag, true) : NO_KEPT;
+                    const kept = keep ? keepNodiff([el], frag, true, onlySeen) : NO_KEPT;
                     destroyHooks(el);
                     const added = Array.from(frag.children);
                     el.replaceWith(frag);
@@ -478,7 +514,7 @@ export function applyOps(ops, resync = false) {
                     // A new page (a navigate's, or a patch's the server degraded to a
                     // replace): what the old page's hooks raised as they went belongs
                     // to the old page, what the new page's raise as they mount to it.
-                    if (!resync) host.newPage();
+                    if (!resync || !keep || onlySeen) host.newPage();
                     for (const e of added) mountHooksOutside(e, kept);
                     didReplace = true;
                     break;
