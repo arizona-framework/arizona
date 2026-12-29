@@ -263,6 +263,11 @@ If hearing it means trapping exits, keep every other link's meaning: a linked pr
 client's response with it, on every protocol you serve (the MCP
 handler relies on a link to stop a streaming tool when its connection dies).
 
+A server that runs the requests of a connection in one process, one after the other, must not serve
+another one there after a loop, `HEAD` included, or after a refused WebSocket upgrade: close the
+connection. What a page or another reply subscribed to through `arizona_pubsub` core takes back
+itself, but not a plain timer or a `pg` group.
+
 ### Assets
 
 Serve `arizona_route:asset_dir/1` with your server's static handler, from the `*path` capture:
@@ -294,6 +299,38 @@ passes. What each does:
   nosniff`, `x-frame-options: SAMEORIGIN`, and `referrer-policy:
   strict-origin-when-cross-origin`; `Config` overrides or drops each one (`false`) and opts into
   `content-security-policy` and, over HTTPS only, `strict-transport-security` (`hsts`).
+
+### A crash of the app's code
+
+What an action or a middleware raises is the adapter's to answer (a 500) and mostly the server's to
+log, with the reason and the stack trace. Both can hold the request, its cookies and what the visitor
+typed. Around each call into the app, take them out before the server sees them:
+
+```erlang
+without_request(Fun) ->
+    try
+        Fun()
+    catch
+        Class:Reason0:Stacktrace0 ->
+            case arizona_error:shows_values() of
+                true ->
+                    erlang:raise(Class, Reason0, Stacktrace0);
+                false ->
+                    {Reason, Stacktrace} = arizona_crash:loggable(Class, Reason0, Stacktrace0, #{}),
+                    erlang:raise(Class, Reason, Stacktrace)
+            end
+    end.
+```
+
+- `arizona_crash:loggable/4` keeps an app's own words and the place, and says `redacted` for the rest.
+  With `#{server_hides => true}` it leaves the values of Erlang's own errors to a server that hides
+  them itself
+- **If the process ends with the crash, call `arizona_error:hide_values/0` before you raise again.**
+  `proc_lib` prints the mailbox of such a process and its dictionary, where a part of the body or the
+  request can be. The call drops what is in the mailbox, so not where the process goes on
+- A server's middleware that wraps the call may catch what is thrown, as a reply. If the server lets
+  you, put `without_request/1` outside of such middlewares too, and let a throw pass inside, but only
+  while they run. What a stream, a loop or a WebSocket throws after them has nobody to catch it
 
 ## The flush rule
 

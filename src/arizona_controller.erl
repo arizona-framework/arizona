@@ -57,6 +57,19 @@ adapter declares (`c:arizona_server:capabilities/0`): `dispatch/3` refuses one i
 lacks with `{unsupported_reply, Kind, Adapter}` before the session commits,
 rather than the reply degrading silently.
 
+The process of an action may serve another request after it (`arizona_roadrunner` does so
+over HTTP/1.1). So take back what your action or a middleware leaves there: a timer, a `pg`
+group, a monitor. What it subscribed to with `arizona_pubsub` ends with the answer by itself (a
+loop keeps it).
+
+```erlang
+handle(Req, _Ctx) ->
+    Timer = erlang:send_after(1000, self(), too_late),
+    Reply = answer_in_time(),
+    _ = erlang:cancel_timer(Timer),
+    {{200, [], Reply}, Req}.
+```
+
 A loop keeps the response open and hands every message the connection receives
 to `Handler:handle_info(Msg, Push, State)`, where `Push(Data)` writes one chunk;
 return `{ok, State}` to keep going or `{stop, State}` to end the response (the
@@ -173,30 +186,8 @@ for a loop it routes the connection's messages to
     Route :: route(),
     Request :: arizona_req:request(),
     Adapter :: module().
-dispatch(#{middlewares := Middlewares} = Route, ArzReq, Adapter) ->
-    %% A crashing action is not caught here: the adapter answers it, and its crash
-    %% report carries the ID through the process's logger metadata.
-    ok = logger:update_process_metadata(#{request_id => arizona_req:request_id(ArzReq)}),
-    case arizona_middleware:apply_middlewares(Middlewares, ArzReq, #{}) of
-        {halt, HaltReq} ->
-            {Status, Headers} = arizona_error:with_loggable_crash(fun() ->
-                arizona_req:halt_reply(HaltReq)
-            end),
-            {{Status, Headers, <<>>}, HaltReq};
-        {cont, ArzReq1, Bindings} ->
-            #{handler := Handler, action := Action, state := State} = Route,
-            Ctx = #{state => State, bindings => Bindings},
-            {Reply, ArzReq3} = dispatch_action(Handler, Action, ArzReq1, Ctx),
-            %% Checked before the flush, which commits a written session: a
-            %% reply the adapter cannot send must not leave a write behind.
-            ok = check_reply(Handler, Reply),
-            ok = check_supported(Reply, Adapter),
-            Own = without_request_id(Reply),
-            %% A session or a cookie that cannot be written holds what the user must not
-            %% find in the log, and the server logs a crash here.
-            Lines = arizona_error:with_loggable_crash(fun() -> arizona_req:flush(ArzReq3) end),
-            {with_flush(Own, Lines), ArzReq3}
-    end.
+dispatch(Route, ArzReq, Adapter) ->
+    arizona_request_scope:action(fun() -> run(Route, ArzReq, Adapter) end).
 
 -doc """
 Builds a `200 application/json` reply whose body is the `{"e": [...]}` effects wire
@@ -355,6 +346,31 @@ format_error({unsupported_reply, Kind, Adapter}, _ST) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+run(#{middlewares := Middlewares} = Route, ArzReq, Adapter) ->
+    %% A crashing action is not caught here: the adapter answers it, and its crash
+    %% report carries the ID through the process's logger metadata.
+    ok = logger:update_process_metadata(#{request_id => arizona_req:request_id(ArzReq)}),
+    case arizona_middleware:apply_middlewares(Middlewares, ArzReq, #{}) of
+        {halt, HaltReq} ->
+            {Status, Headers} = arizona_error:with_loggable_crash(fun() ->
+                arizona_req:halt_reply(HaltReq)
+            end),
+            {{Status, Headers, <<>>}, HaltReq};
+        {cont, ArzReq1, Bindings} ->
+            #{handler := Handler, action := Action, state := State} = Route,
+            Ctx = #{state => State, bindings => Bindings},
+            {Reply, ArzReq3} = dispatch_action(Handler, Action, ArzReq1, Ctx),
+            %% Checked before the flush, which commits a written session: a
+            %% reply the adapter cannot send must not leave a write behind.
+            ok = check_reply(Handler, Reply),
+            ok = check_supported(Reply, Adapter),
+            Own = without_request_id(Reply),
+            %% A session or a cookie that cannot be written holds what the user must not
+            %% find in the log, and the server logs a crash here.
+            Lines = arizona_error:with_loggable_crash(fun() -> arizona_req:flush(ArzReq3) end),
+            {with_flush(Own, Lines), ArzReq3}
+    end.
 
 %% Dispatch to the controller's action (Handler:Action/2, `action` defaulting to
 %% `handle` at compile time). A missing/unexported action is re-tagged into a clear

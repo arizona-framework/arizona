@@ -64,8 +64,11 @@ handle_info(arizona_connected, Bindings) ->
 
 The `?connected` guard is load-bearing. `?send` is `self() ! Msg`: inside a live
 process that self-delivers and reaches `handle_info/2`, but at SSR `self()` is
-the request process, whose mailbox nothing ever reads -- so an unguarded send is
-silently dropped, with no crash to point at it.
+the request process, which has no `handle_info/2` -- so an unguarded send, `?send_after` or
+`?subscribe` works only until the page is answered and is then taken back, with no crash to
+point at it.
+A timer of `erlang:send_after/3` or a `pg` group joined directly is not taken back, so
+guard those above all.
 
 This is also how a `navigate` gets a mount-time effect. A navigate remounts, and
 `mount/1` has no effects slot, so the effect arrives as its own pushed frame

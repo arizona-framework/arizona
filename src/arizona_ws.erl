@@ -180,26 +180,7 @@ script learns nothing.
     Adapter :: module(),
     AdapterState :: term().
 upgrade(QS, Adapter, AdapterState) ->
-    case prepare(QS, Adapter, AdapterState) of
-        {halt, HaltReq} ->
-            {Status, Headers} = arizona_error:with_loggable_crash(fun() ->
-                arizona_req:halt_reply(HaltReq)
-            end),
-            case asks_refusal(QS) andalso is_refusal(Status, HaltReq) of
-                true ->
-                    Lines = [Line || {Name, _} = Line <:- Headers, Name =/= ~"location"],
-                    {upgrade, Lines, #{refused => true, req => HaltReq}};
-                false ->
-                    {reply, Status, Headers, arizona_req:raw(HaltReq)}
-            end;
-        not_found ->
-            {reply, 404, [], AdapterState};
-        {cont, #{req := ArzReq} = State} ->
-            %% A session or a cookie that cannot be written holds what the user must not
-            %% find in the log, and the server logs a crash here.
-            Lines = arizona_error:with_loggable_crash(fun() -> arizona_req:flush(ArzReq) end),
-            {upgrade, Lines, State}
-    end.
+    arizona_request_scope:upgrade(fun() -> answer(QS, Adapter, AdapterState) end).
 
 -doc """
 Starts the Arizona socket for an upgraded connection, in the process that owns
@@ -223,6 +204,28 @@ init(#{handler := H, bindings := IB, on_mount := OM, req := ArzReq} = State) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+answer(QS, Adapter, AdapterState) ->
+    case prepare(QS, Adapter, AdapterState) of
+        {halt, HaltReq} ->
+            {Status, Headers} = arizona_error:with_loggable_crash(fun() ->
+                arizona_req:halt_reply(HaltReq)
+            end),
+            case asks_refusal(QS) andalso is_refusal(Status, HaltReq) of
+                true ->
+                    Lines = [Line || {Name, _} = Line <:- Headers, Name =/= ~"location"],
+                    {upgrade, Lines, #{refused => true, req => HaltReq}};
+                false ->
+                    {reply, Status, Headers, arizona_req:raw(HaltReq)}
+            end;
+        not_found ->
+            {reply, 404, [], AdapterState};
+        {cont, #{req := ArzReq} = State} ->
+            %% A session or a cookie that cannot be written holds what the user must not
+            %% find in the log, and the server logs a crash here.
+            Lines = arizona_error:with_loggable_crash(fun() -> arizona_req:flush(ArzReq) end),
+            {upgrade, Lines, State}
+    end.
 
 asks_refusal(QS) -> proplists:get_value(~"_az_refusal", QS, ~"0") =:= ~"1".
 
