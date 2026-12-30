@@ -143,6 +143,7 @@ internal state.
 -export([sendfile_reply_sends_the_range/1]).
 -export([loop_reply_pushes_until_it_stops/1]).
 -export([loop_hears_the_client_go_away/1]).
+-export([loop_gets_nothing_of_the_last_visitor/1]).
 -export([loop_keeps_a_linked_process_exit_meaning/1]).
 %% Render
 -export([mount_crash_is_500/1]).
@@ -347,6 +348,7 @@ groups() ->
                 sendfile_reply_sends_the_range,
                 loop_reply_pushes_until_it_stops,
                 loop_hears_the_client_go_away,
+                loop_gets_nothing_of_the_last_visitor,
                 loop_keeps_a_linked_process_exit_meaning
             ]},
             {render, [], [
@@ -710,6 +712,15 @@ main_routes(AssetDir) ->
             state => #{path => filename:join(AssetDir, "app.txt")}
         }},
         {get, ~"/reply/loop", arizona_loop_controller, #{}},
+        {live, ~"/shared/page", arizona_shared_connection, #{}},
+        {live, ~"/shared/crashed", arizona_shared_connection, #{bindings => #{crash => true}}},
+        {live, ~"/shared/refused", arizona_shared_connection, #{
+            middlewares => [{arizona_shared_connection, refuse}]
+        }},
+        {get, ~"/shared/answers", arizona_shared_connection, #{action => answers}},
+        {get, ~"/shared/crashes", arizona_shared_connection, #{action => crashes}},
+        {get, ~"/shared/streams", arizona_shared_connection, #{action => streams}},
+        {get, ~"/shared/bob", arizona_shared_connection, #{action => events}},
         {get, ~"/reply/loop_hold", arizona_loop_controller, #{
             action => hold, state => #{notify => ?LOOP_WATCHER}
         }},
@@ -2084,6 +2095,93 @@ loop_hears_the_client_go_away(Config) ->
             true = unregister(?LOOP_WATCHER)
         end
     end).
+
+%% A server may run one request after another in one process, behind a proxy those of different
+%% visitors. What the first one subscribed to, or set a timer for, is not the next one's. A server
+%% that closes the connection has no next one there.
+loop_gets_nothing_of_the_last_visitor(Config) ->
+    when_supported(loop, Config, fun() ->
+        [
+            ?assertEqual({Path, nothing}, {Path, next_visitor(Path, Answer, Config)})
+         || {Path, Answer} <- [
+                {~"/shared/page", ~"first seen"},
+                {~"/shared/crashed", ~"Internal Server Error"},
+                {~"/shared/answers", ~"at once"},
+                {~"/shared/streams", ~"streamed"},
+                {~"/shared/crashes", ~" 500 "},
+                {~"/ws?_az_path=/shared/refused", ~" 302 "}
+            ]
+        ]
+    end).
+
+%% What of Alice's Bob's event stream gets after her request on the same connection.
+next_visitor(Path, Answer, Config) ->
+    {ok, Sock} = gen_tcp:connect("localhost", ?config(port, Config), [binary, {active, false}]),
+    try
+        ok = gen_tcp:send(Sock, [
+            ~"GET ", Path, ~" HTTP/1.1\r\nhost: localhost\r\n", upgrade(Path), ~"\r\n"
+        ]),
+        First = read_for(Sock, 200, <<>>),
+        ?assertNotEqual({Path, nomatch}, {Path, binary:match(First, Answer)}),
+        case gen_tcp:recv(Sock, 0, 0) of
+            {error, timeout} -> events_after(Sock);
+            {error, _} -> nothing
+        end
+    after
+        gen_tcp:close(Sock)
+    end.
+
+upgrade(<<"/ws", _/binary>>) ->
+    [
+        ~"connection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\n",
+        ~"sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+    ];
+upgrade(_Path) ->
+    [].
+
+%% In a channel of its own each time: the stream before may not have left it yet.
+events_after(Sock) ->
+    Own = integer_to_binary(erlang:unique_integer([positive])),
+    ok = gen_tcp:send(Sock, [
+        ~"GET /shared/bob?", Own, ~" HTTP/1.1\r\nhost: localhost\r\n\r\n"
+    ]),
+    ok = await_subscriber({shared, bob, Own}, 100),
+    %% Alice's timer has fired by then.
+    timer:sleep(300),
+    [
+        ok = arizona_pubsub:broadcast(Channel, ~"alice's")
+     || Channel <- [{shared, alice}, {shared, alice, too}]
+    ],
+    ok = arizona_pubsub:broadcast({shared, bob, Own}, ~"last"),
+    Events = read_until(Sock, ~"last", <<>>),
+    case binary:match(Events, ~"alice") of
+        nomatch -> nothing;
+        _ -> Events
+    end.
+
+read_for(Sock, Time, Read) ->
+    case gen_tcp:recv(Sock, 0, Time) of
+        {ok, More} -> read_for(Sock, Time, <<Read/binary, More/binary>>);
+        {error, _} -> Read
+    end.
+
+read_until(Sock, Last, Read) ->
+    case binary:match(Read, Last) of
+        nomatch ->
+            {ok, More} = gen_tcp:recv(Sock, 0, 5000),
+            read_until(Sock, Last, <<Read/binary, More/binary>>);
+        _ ->
+            Read
+    end.
+
+await_subscriber(Channel, Tries) when Tries > 0 ->
+    case arizona_pubsub:subscribers(Channel) of
+        [] ->
+            timer:sleep(20),
+            await_subscriber(Channel, Tries - 1);
+        [_Pid] ->
+            ok
+    end.
 
 %% A loop's links mean what they mean to any process, however the adapter hears
 %% its client go: a linked process exiting `normal` is no event (the controller
