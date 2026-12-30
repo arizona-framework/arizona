@@ -66,9 +66,11 @@ The `?connected` guard is load-bearing. `?send` is `self() ! Msg`: inside a live
 process that self-delivers and reaches `handle_info/2`, but at SSR `self()` is
 the request process, which has no `handle_info/2` -- so an unguarded send, `?send_after` or
 `?subscribe` works only until the page is answered and is then taken back, with no crash to
-point at it.
-A timer of `erlang:send_after/3` or a `pg` group joined directly is not taken back, so
-guard those above all.
+point at it. A timer of `erlang:send_after/3` or a `pg` group joined directly is not taken
+back. Guard those above all: a server may run another visitor's request in the same process
+next, and an event stream there would get the message (GHSA-4289-p7xv-6ccx, an advisory of
+`arizona_roadrunner`, which since then renders a page in a process of its own if the listener
+has a controller route).
 
 This is also how a `navigate` gets a mount-time effect. A navigate remounts, and
 `mount/1` has no effects slot, so the effect arrives as its own pushed frame
