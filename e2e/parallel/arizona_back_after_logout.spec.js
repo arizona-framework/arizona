@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import { backAsksFor } from '../utils/back.js';
 
 // A page of a signed-in user must not come back from the browser's cache once the user
 // signed out: `/members` sets no cache rule of its own, the framework's `no-store` does it.
@@ -19,7 +20,7 @@ test('Back after a logout asks the server, which sends the visitor to the login 
 
     await page.goto('/login');
     expect(await post(page, '/members/logout')).toBe(200);
-    await page.goBack();
+    expect((await backAsksFor(page, '/members')).status()).toBe(302);
     await expect(page).toHaveURL('/login');
     await expect(page.locator('body')).not.toContainText(user);
 });
