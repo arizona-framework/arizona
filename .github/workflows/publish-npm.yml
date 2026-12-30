@@ -1,12 +1,13 @@
 ---
 name: Publish to npm
 
+# With each release of Arizona on GitHub, also a pre-release: the client goes out if npm
+# doesn't have the version in the tag's package.json yet. By hand on a tag it does the same.
+# A final version of the client waits for a final release of Arizona.
 "on":
-  push:
-    paths:
-      - "package.json"
-    branches:
-      - main
+  release:
+    types:
+      - published
   workflow_dispatch:
     inputs:
       version:
@@ -27,7 +28,7 @@ jobs:
     name: Build npm package
 
     # A manual run could otherwise start from any branch.
-    if: github.ref == 'refs/heads/main'
+    if: github.ref_type == 'tag'
 
     runs-on: ubuntu-26.04
 
@@ -70,6 +71,9 @@ jobs:
           CURRENT_VERSION=$(node -p "require('./package.json').version")
           if npm view "@arizona-framework/client@${CURRENT_VERSION}" version 2>/dev/null; then
             echo "Version ${CURRENT_VERSION} already published, skipping"
+            echo "should-publish=false" >> "${GITHUB_OUTPUT}"
+          elif [[ "${GITHUB_REF_NAME}" == *-* && "${CURRENT_VERSION}" != *-* ]]; then
+            echo "::warning::${CURRENT_VERSION} is final, but ${GITHUB_REF_NAME} is a pre-release: not published"
             echo "should-publish=false" >> "${GITHUB_OUTPUT}"
           else
             echo "Version ${CURRENT_VERSION} not published, proceeding"
@@ -138,7 +142,12 @@ jobs:
           npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/committed"
           diff --recursive "${RUNNER_TEMP}/committed" "${RUNNER_TEMP}/built"
 
+      # `npm install` takes what `latest` names, so a pre-release goes under `next`. For a
+      # final npm sets `latest` itself, and refuses one lower than what is published.
       - name: Publish to npm
         run: |
-          npm publish "${RUNNER_TEMP}"/committed/*.tgz \
-            --ignore-scripts --provenance --access public
+          args=(--ignore-scripts --provenance --access public)
+          if [[ "$(node -p "require('./package.json').version")" == *-* ]]; then
+            args+=(--tag next)
+          fi
+          npm publish "${RUNNER_TEMP}"/committed/*.tgz "${args[@]}"
