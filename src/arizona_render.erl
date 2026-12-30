@@ -44,7 +44,6 @@ while it holds the same az-nodiff element), so `undefined` Az values never reach
 op-code targets.
 """.
 
--compile({nowarn_redefined_builtin_type, [{dynamic, 0}]}).
 %% render_view/2 is render_view/3 with no template fun: inlined with the literal
 %% `none`, the compiler folds page_template/2 away, so production pays no call
 %% for the shared sequence.
@@ -109,7 +108,7 @@ op-code targets.
 
 -export_type([layout/0]).
 -export_type([static/0]).
--export_type([dynamic/0]).
+-export_type([dyn/0]).
 -export_type([each_list/0]).
 -export_type([each_stream/0]).
 
@@ -134,7 +133,7 @@ op-code targets.
     template := arizona_template:template()
 }.
 
--nominal dynamic() ::
+-nominal dyn() ::
     each_list()
     | each_stream()
     | arizona_template:snapshot()
@@ -342,7 +341,7 @@ streams) recursively.
 """.
 -spec zip(Statics, Dynamics) -> iolist() when
     Statics :: [static()],
-    Dynamics :: [dynamic()].
+    Dynamics :: [dyn()].
 zip(Statics, Dynamics) ->
     zip(undefined, Statics, Dynamics).
 
@@ -355,7 +354,7 @@ zip(Statics, Dynamics) ->
 -spec zip(Backend, Statics, Dynamics) -> iolist() when
     Backend :: module() | undefined,
     Statics :: [static()],
-    Dynamics :: [dynamic()].
+    Dynamics :: [dyn()].
 zip(_Backend, [S], []) ->
     [S];
 zip(Backend, [S | Statics], [D | Dynamics]) ->

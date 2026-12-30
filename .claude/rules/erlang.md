@@ -6,10 +6,10 @@ description: Erlang template format, parse transform conventions, and descriptor
 
 ## Template format
 
-Templates are plain maps: `#{s => [binary()], d => [dynamic()], f => binary()}`.
+Templates are plain maps: `#{s => [binary()], d => [dyn()], f => binary()}`.
 
 ```erlang
-%% dynamic() = {Az, fun(() -> term()), Loc}         -- text with location
+%% dyn() = {Az, fun(() -> term()), Loc}         -- text with location
 %%           | {Az, {attr, Name, fun(() -> term())}, Loc} -- attribute with location
 %%           | {Az, #{s => ..., d => ...}, Loc}      -- nested template with location
 %%           | {Az, term(), Loc}                     -- static value with location

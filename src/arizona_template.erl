@@ -28,8 +28,6 @@ render(Bindings) ->
 ```
 """.
 
--compile({nowarn_redefined_builtin_type, [{dynamic, 0}]}).
-
 -include("arizona.hrl").
 
 %% The html/json/target (+ each) stubs are intentionally identical: each
@@ -139,7 +137,7 @@ render(Bindings) ->
 -export_type([bindings/0]).
 -export_type([deps/0]).
 -export_type([loc/0]).
--export_type([dynamic/0]).
+-export_type([dyn/0]).
 -export_type([template/0]).
 -export_type([each_template/0]).
 -export_type([each_container/0]).
@@ -159,7 +157,7 @@ render(Bindings) ->
 -nominal deps() :: #{term() => true}.
 -nominal loc() :: {module(), pos_integer()}.
 
--nominal dynamic() ::
+-nominal dyn() ::
     {az(), fun(() -> term()), loc()}
     | {az(), {attr, binary(), fun(() -> term())}, loc()}
     | {az(), template(), loc()}
@@ -171,7 +169,7 @@ render(Bindings) ->
 
 -nominal template() :: #{
     s := [binary()],
-    d := [dynamic()],
+    d := [dyn()],
     f := binary(),
     diff => false,
     %% An az-nodiff template's identity beside its fingerprint: the conditional
@@ -187,7 +185,7 @@ render(Bindings) ->
 -nominal each_template() :: #{
     t := 0,
     s := [binary()],
-    d := fun((term()) -> [dynamic()]) | fun((term(), term()) -> [dynamic()]),
+    d := fun((term()) -> [dyn()]) | fun((term(), term()) -> [dyn()]),
     f := binary(),
     %% An item element carrying az-nodiff compiles its per-item template nodiff.
     diff => false,
@@ -731,10 +729,10 @@ chardata_to_binary(Chardata) ->
     end.
 
 -doc """
-Extracts the `t:az/0` index from a 2- or 3-tuple `t:dynamic/0`.
+Extracts the `t:az/0` index from a 2- or 3-tuple `t:dyn/0`.
 """.
 -spec dyn_az(Dynamic) -> az() when
-    Dynamic :: dynamic().
+    Dynamic :: dyn().
 dyn_az({Az, _}) -> Az;
 dyn_az({Az, _, _}) -> Az.
 
