@@ -73,7 +73,7 @@ jobs:
             echo "Version ${CURRENT_VERSION} already published, skipping"
             echo "should-publish=false" >> "${GITHUB_OUTPUT}"
           elif [[ "${GITHUB_REF_NAME}" == *-* && "${CURRENT_VERSION}" != *-* ]]; then
-            echo "::warning::${CURRENT_VERSION} is final, but ${GITHUB_REF_NAME} is a pre-release: not published"
+            echo "::warning::${CURRENT_VERSION} waits for a final release of Arizona"
             echo "should-publish=false" >> "${GITHUB_OUTPUT}"
           else
             echo "Version ${CURRENT_VERSION} not published, proceeding"
