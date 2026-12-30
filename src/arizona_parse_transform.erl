@@ -64,8 +64,6 @@ render(Bindings) ->
 ```
 """.
 
--compile({nowarn_redefined_builtin_type, [{dynamic, 0}]}).
-
 %% --------------------------------------------------------------------
 %% API function exports
 %% --------------------------------------------------------------------
@@ -99,7 +97,7 @@ render(Bindings) ->
 %% --------------------------------------------------------------------
 
 -export_type([static/0]).
--export_type([dynamic/0]).
+-export_type([dyn/0]).
 -export_type([az/0]).
 
 %% --------------------------------------------------------------------
@@ -107,7 +105,9 @@ render(Bindings) ->
 %% --------------------------------------------------------------------
 
 -nominal static() :: binary().
--nominal dynamic() :: erl_parse:abstract_form().
+%% The expression of one dynamic, `{Az, Spec, Loc}`. Built here with a bare line, which
+%% `erl_parse:abstract_expr()` does not take: its annotation is opaque.
+-type dyn() :: {tuple, Line :: non_neg_integer(), [tuple(), ...]}.
 -nominal az() :: non_neg_integer().
 
 %% One piece of a static under construction. Plain bytes are literal output;
@@ -210,7 +210,7 @@ render(Bindings) ->
     %% Segments of the static under construction, newest first.
     buf = [] :: [segment()],
     statics = [] :: [[segment()]],
-    dynamics = [] :: [dynamic()],
+    dynamics = [] :: [dyn()],
     az = 0 :: az(),
     nodiff = false :: boolean(),
     %% Raw-text context of the enclosing element while compiling its children

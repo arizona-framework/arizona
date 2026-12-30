@@ -111,7 +111,7 @@ No view tracking, no dependency capture. Used for SSR-style renders
 where there is no diff state to maintain.
 """.
 -spec eval_dynamics(Dynamics) -> EvaledDynamics when
-    Dynamics :: [arizona_template:dynamic()],
+    Dynamics :: [arizona_template:dyn()],
     EvaledDynamics :: [{arizona_template:az(), term()}].
 eval_dynamics(Dynamics) ->
     [eval_one(D) || D <- Dynamics].
@@ -124,7 +124,7 @@ Returns `{Triples, Views1}` where each triple is `{Az, Value, Deps}`.
 the `$arizona_deps` process dictionary entry.
 """.
 -spec eval_dynamics_v(Dynamics, Views) -> {Triples, Views1} when
-    Dynamics :: [arizona_template:dynamic()],
+    Dynamics :: [arizona_template:dyn()],
     Views :: {map(), map()},
     Triples :: [{arizona_template:az(), term(), map()}],
     Views1 :: {map(), map()}.
@@ -136,7 +136,7 @@ Convenience wrapper around `eval_one_v/2` that flattens the return shape
 from `{{Az, Val, Deps}, Views}` to `{Az, Val, Deps, Views}`.
 """.
 -spec eval_one_v_flat(Dynamic, Views) -> {Az, Value, Deps, Views1} when
-    Dynamic :: arizona_template:dynamic(),
+    Dynamic :: arizona_template:dyn(),
     Views :: {map(), map()},
     Az :: arizona_template:az(),
     Value :: term(),
@@ -159,7 +159,7 @@ az-nodiff element per change. Anything else is evaluated from the value already 
 (the closure is not called twice) and answered `{changed, Az, Value, Deps, Views1}`.
 """.
 -spec eval_unless_same_nodiff(Dynamic, Old, Views) -> Result when
-    Dynamic :: arizona_template:dynamic(),
+    Dynamic :: arizona_template:dyn(),
     Old :: arizona_template:snapshot(),
     Views :: {map(), map()},
     Result ::
@@ -232,7 +232,7 @@ evaluated from the value already produced, answered
 `{changed, Az, Value, Deps, Views1}` as `eval_unless_same_nodiff/3` does.
 """.
 -spec eval_each_def(Dynamic, Views) -> Result when
-    Dynamic :: arizona_template:dynamic(),
+    Dynamic :: arizona_template:dyn(),
     Views :: {map(), map()},
     Result ::
         {each, arizona_template:az(), map(), map()}
@@ -705,7 +705,7 @@ format_error(restricted_key_modified, [{_M, _F, [Key, Handler, Callback], _Info}
 %% --------------------------------------------------------------------
 
 -spec eval_one(Dynamic) -> {arizona_template:az(), term()} when
-    Dynamic :: arizona_template:dynamic().
+    Dynamic :: arizona_template:dyn().
 eval_one({Az, _Spec, _Loc} = Dyn) ->
     {Az, dyn_value(Dyn)};
 eval_one({Az, _Spec} = Dyn) ->
@@ -715,7 +715,7 @@ eval_one({Az, _Spec} = Dyn) ->
 %% per-item snapshot paths (render_list_items_simple, render_map_items_simple,
 %% render_stream_item_simple), which track no deps, so the empty map is shared.
 -spec eval_one_triple(Dynamic) -> {arizona_template:az(), term(), #{}} when
-    Dynamic :: arizona_template:dynamic().
+    Dynamic :: arizona_template:dyn().
 eval_one_triple({Az, _Spec, _Loc} = Dyn) ->
     {Az, dyn_value(Dyn), #{}};
 eval_one_triple({Az, _Spec} = Dyn) ->
@@ -723,7 +723,7 @@ eval_one_triple({Az, _Spec} = Dyn) ->
 
 %% The value a dynamic evaluates to; eval_one/1 and eval_one_triple/1 add the address.
 -spec dyn_value(Dynamic) -> term() when
-    Dynamic :: arizona_template:dynamic().
+    Dynamic :: arizona_template:dyn().
 dyn_value({_Az, {attr, Name, Fun}, Loc}) when is_function(Fun, 0) ->
     try
         {attr, Name, attr_val(Name, eval_attr(Fun()))}
