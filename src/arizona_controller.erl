@@ -57,10 +57,12 @@ adapter declares (`c:arizona_server:capabilities/0`): `dispatch/3` refuses one i
 lacks with `{unsupported_reply, Kind, Adapter}` before the session commits,
 rather than the reply degrading silently.
 
-The process of an action may serve another request after it (`arizona_roadrunner` does so
-over HTTP/1.1). So take back what your action or a middleware leaves there: a timer, a `pg`
-group, a monitor. What it subscribed to with `arizona_pubsub` ends with the answer by itself (a
-loop keeps it).
+A server may run the requests of a connection in one process, one after the other
+(`arizona_roadrunner` does over HTTP/1.1), and behind a proxy they come from different
+visitors. A `{loop, ...}` or `{stream, ...}` reply that waits for messages then gets what an
+earlier action or its middlewares left there (GHSA-4289-p7xv-6ccx, an advisory of
+`arizona_roadrunner`). So take it back before you return: a timer, a `pg` group, a monitor.
+What you subscribed to with `arizona_pubsub` ends with the answer by itself (a loop keeps it).
 
 ```erlang
 handle(Req, _Ctx) ->

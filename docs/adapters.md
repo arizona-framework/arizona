@@ -265,8 +265,11 @@ handler relies on a link to stop a streaming tool when its connection dies).
 
 A server that runs the requests of a connection in one process, one after the other, must not serve
 another one there after a loop, `HEAD` included, or after a refused WebSocket upgrade: close the
-connection. What a page or another reply subscribed to through `arizona_pubsub` core takes back
-itself, but not a plain timer or a `pg` group.
+connection. Behind a proxy the next request is another visitor's, and an event stream would get the
+messages of the last one ([GHSA-4289-p7xv-6ccx](https://github.com/arizona-framework/arizona_roadrunner/security/advisories/GHSA-4289-p7xv-6ccx)).
+What a page or another reply subscribed to through `arizona_pubsub` core takes back itself, but not
+a plain timer or a `pg` group: render a page in a process of its own, as `arizona_roadrunner` does
+beside a controller route.
 
 ### Assets
 
