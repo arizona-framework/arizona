@@ -342,7 +342,11 @@ jobs:
 
     runs-on: ubuntu-26.04
 
-    # The same specs, one Playwright project per browser.
+    # The slowest takes about 9 minutes.
+    timeout-minutes: 20
+
+    # The same specs, one Playwright project per browser, and one that speaks each
+    # version of HTTP over TLS in Chromium.
     strategy:
       fail-fast: false
       matrix:
@@ -353,6 +357,8 @@ jobs:
             project: firefox
           - name: WebKit
             project: webkit
+          - name: HTTP versions
+            project: protocols
 
     # Set ImageOS for erlef/setup-beam to work in containers
     # Set HOME=/root for Firefox to work when running as root
@@ -420,7 +426,7 @@ jobs:
       - name: Compile Arizona for test # make compile-test
         run: rebar3 as test compile
 
-      - name: Run E2E tests # make test-e2e-chromium / -firefox / -webkit
+      - name: Run E2E tests # make test-e2e-chromium / -firefox / -webkit / -protocols
         run: npx playwright test --project ${{ matrix.project }}
 
       - name: Upload Playwright report

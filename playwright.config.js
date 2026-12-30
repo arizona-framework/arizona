@@ -2,6 +2,8 @@
 import { defineConfig } from '@playwright/test';
 
 const PORT = process.env.PORT || '4041';
+// One TLS listener per HTTP version, on this port and the two after it (e2e/protocols).
+const TLS_PORT = process.env.TLS_PORT || String(Number(PORT) + 1);
 const BASE_URL = `http://localhost:${PORT}`;
 
 export default defineConfig({
@@ -52,13 +54,21 @@ export default defineConfig({
             testDir: './e2e/sequential',
             fullyParallel: false,
             workers: 1,
-            dependencies: ['chromium', 'firefox', 'webkit', 'json'],
+            dependencies: ['chromium', 'firefox', 'webkit', 'json', 'protocols'],
         },
         {
             // Native (JSON) wire e2e: a real WebSocket client (no browser),
             // exercising the ?json render target end-to-end.
             name: 'json',
             testDir: './e2e/json',
+        },
+        {
+            // The same walk over TLS with HTTP/1.1, HTTP/2 and HTTP/3. Chromium only: it
+            // can be told to speak HTTP/3 to an origin, and which certificate to take.
+            name: 'protocols',
+            testDir: './e2e/protocols',
+            timeout: 60000,
+            metadata: { tlsPort: Number(TLS_PORT) },
         },
     ],
     webServer: {
@@ -71,6 +81,7 @@ export default defineConfig({
         env: {
             ERLANG_EXTRA_ARGS: '-noshell',
             PORT,
+            TLS_PORT,
         },
     },
 });
