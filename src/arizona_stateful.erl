@@ -87,6 +87,9 @@ export it, the framework defaults to exiting the live process with reason
 away). The JS client auto-reconnects (preserving any form state)
 and the new live process mounts against the new server version.
 
+At a stop of the node, your application's processes are gone by then unless it drains in
+its own `prep_stop/1`: see `m:arizona_app`.
+
 To push a client-side indicator before closing:
 
 ```erlang

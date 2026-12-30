@@ -1978,7 +1978,9 @@ stopping it, so a restart or deploy closes every live socket 1001 and its client
 to the new node once it is up. The
 listen socket closes first, each view gets `handle_drain/2`, and the stop waits up to the
 `server` config's `drain_timeout` (milliseconds, default 5000) for the sessions before killing
-what is left.
+what is left. The application that depends on Arizona has stopped by then, and so have the
+processes it supervises: an application whose requests need them drains in its own
+`prep_stop/1` (see `arizona_app`).
 
 A dev reload closes the same way. While the node can broadcast a code reload
 (`arizona_reloader:enabled/0`: the `reloader` app env holds `enabled => true` and a `rules`

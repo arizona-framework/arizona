@@ -16,6 +16,25 @@ come back: each live view gets `handle_drain/2` and closes `1001`, which
 web and native clients reconnect from, where a plain stop closes `1000`,
 which they take as a deliberate end of session.
 
+## A stop and your application
+
+OTP stops your application before Arizona, as it depends on it, and its processes with it.
+So a request under way when the node stops, or what `handle_drain/2` saves, finds the
+processes that your application supervises gone, such as its database pool. Drain in your own
+application, before they stop:
+
+```erlang
+prep_stop(State) ->
+    _ = arizona_roadrunner_server:drain(arizona_http, 5000),
+    State.
+```
+
+The module is your adapter's (`c:arizona_server:drain/2`), and `arizona_http` the listener of
+the `server` config: one that you start yourself is drained by the name you gave it, and only
+by you. The call returns once the last request and session are done, at the latest after that
+time. Drains one after the other add up, and together they have to be shorter than what your
+platform gives a node to stop. Arizona's own drain then finds nothing to do.
+
 ## Server config
 
 ```erlang
