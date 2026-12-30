@@ -549,8 +549,14 @@ test.describe('before the page is here', () => {
         const release = holdBack(host, '/a/');
         await clickBoth(site, 'nav-a', 'near');
         await expect.poll(() => path(site)).toBe('/b/#deep');
-        await site.evaluate(() => {
+        // Back once the browser has told of the click: of two in one task, WebKit may tell of
+        // Back first, and then the click is the one that wins.
+        await site.evaluate(async () => {
+            const told = new Promise((done) =>
+                navigation.addEventListener('navigate', done, { once: true }),
+            );
             document.getElementById('nav-a').click();
+            await told;
             history.back();
         });
         await expect.poll(() => path(site)).toBe('/b/');
