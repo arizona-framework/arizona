@@ -67,7 +67,9 @@ streaming POST are controller `loop` replies, fed by `handle_info/3`.
     caps := arizona_mcp:capabilities(),
     page_size := pos_integer(),
     log_min_severity := 0..7,
-    stateless => true
+    stateless => true,
+    %% The session's own process, set as it starts.
+    pid => pid()
 }.
 
 %% An optional per-route auth hook, run after the Origin check and before any
@@ -758,7 +760,7 @@ serve_streaming(#{name := Name, args := Args, token := Token, id := Id} = Call, 
             %% dropping the socket.
             try open_session(Mod, #{}, ?DEFAULT_PAGE_SIZE) of
                 {_ServerInfo, Session} ->
-                    Ctx = #{token => Token, to => ConnPid},
+                    Ctx = #{token => Token, to => ConnPid, session => undefined},
                     %% Linked, so the worker dies with the connection it serves:
                     %% the clean disconnect below kills it explicitly, but a conn
                     %% that dies without running that path (the
@@ -1076,7 +1078,7 @@ call_tool(Params, Id, #{mod := Mod, state := State} = Session) ->
         fun(Name) ->
             case call_arguments(Params) of
                 {ok, Args} ->
-                    tool_reply(Mod:handle_tool(Name, Args, inert_ctx(), State), Id, Session);
+                    tool_reply(Mod:handle_tool(Name, Args, inert_ctx(Session), State), Id, Session);
                 error ->
                     {{error, invalid_arguments(Id)}, Session}
             end
@@ -1102,8 +1104,8 @@ invalid_arguments(Id) ->
 %% The progress context for a buffered (non-streaming) `tools/call`: inert, so
 %% `arizona_mcp:progress/2,3` is a no-op. Streaming calls build a live context
 %% in `serve_streaming/3` instead.
-inert_ctx() ->
-    #{token => undefined, to => undefined}.
+inert_ctx(Session) ->
+    #{token => undefined, to => undefined, session => maps:get(pid, Session, undefined)}.
 
 read_resource(Params, Id, #{mod := Mod, state := State} = Session) ->
     with_member(

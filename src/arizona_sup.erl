@@ -2,9 +2,10 @@
 -moduledoc """
 Top-level supervisor for the Arizona application.
 
-Always supervises `arizona_pubsub` (the `pg`-based pubsub scope) and
+Always supervises `arizona_pubsub` (the `pg`-based pubsub scope),
 `arizona_mcp_sup` (the MCP session supervisor, which owns the session
-registry and starts per-session processes on demand), and owns the hot
+registry and starts per-session processes on demand) and `arizona_dev_trace`
+(idle until the dev MCP's `trace_view` is called), and owns the hot
 reloader's beam-facts cache table (`arizona_reloader_consistency:create_table/0`,
 created in `init/1` so the cache outlives the short-lived processes that read
 it) and the dev MCP's log ring table (`arizona_dev_log:create_table/0`, for the
@@ -94,7 +95,8 @@ init(#{}) ->
             false -> ok
         end,
     Children =
-        [pubsub_spec(), mcp_sup_spec()] ++ store_specs() ++ reloader_specs(RuleSpecs),
+        [pubsub_spec(), mcp_sup_spec(), dev_trace_spec()] ++ store_specs() ++
+            reloader_specs(RuleSpecs),
     {ok, {#{strategy => one_for_one}, Children}}.
 
 %% --------------------------------------------------------------------
@@ -146,6 +148,14 @@ mcp_sup_spec() ->
         id => arizona_mcp_sup,
         start => {arizona_mcp_sup, start_link, []},
         type => supervisor
+    }.
+
+%% Idle until the dev MCP's `trace_view` is called.
+dev_trace_spec() ->
+    #{
+        id => arizona_dev_trace,
+        start => {arizona_dev_trace, start_link, []},
+        type => worker
     }.
 
 %% When a server-side session store is configured (`session_store` app env), supervise

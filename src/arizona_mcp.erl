@@ -257,7 +257,10 @@ over TLS). The endpoint is verified against the official MCP SDK client.
 %% `undefined`) makes `progress/2,3` a no-op for non-streaming calls.
 -nominal progress_ctx() :: #{
     token := binary() | integer() | undefined,
-    to := pid() | undefined
+    to := pid() | undefined,
+    %% The session's process, none or `undefined` without sessions. A tool runs in a worker that
+    %% ends with the call, so what has to outlive it belongs to this one: monitor it.
+    session => pid() | undefined
 }.
 
 -nominal progress_opts() :: #{

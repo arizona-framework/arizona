@@ -132,6 +132,18 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
   registry: a live process is spawned per WebSocket and linked to it, never registered by id, and
   a dev-only scan avoids adding bookkeeping to every connection for a tool used a handful of
   times. A view exists only while a page holds its socket.
+- `trace_view` -- what each event did to a live page, by `view_id`. The first call starts the
+  trace, the next ones read it, `stop` ends it, and `since` takes the cursor each reply ends with.
+  For an event it shows the payload, what the process died of, the bindings that changed, the
+  effects, the ops the diff made, and the slots of the view with their template line and what each
+  reads: the ones that read a changed binding, then the others. So it answers what `view_state`
+  can't: the state changed, and no slot reads it. At most 10 effects of the hooks, 10 of the
+  handler, 10 ops and 20 slots of each kind are listed, and long values are cut. Not shown are
+  slots inside a conditional branch, a component or a list item, a component that its page gave
+  new props, and an event for a view id the page doesn't have (`get_logs` has that warning). It
+  needs session mode, keeps the last 50 events, and ends after five minutes without a read or with
+  the session. It is an OTP trace session on that one process: without a trace nothing is added to
+  any page, during one the node's other pages pay a few microseconds an event.
 - `app_info` -- `application:get_key/2`, `erlang:system_info/1`.
 - `render_component` -- render a view/component module to HTML with given bindings. A render that
   fails answers the reason and the stack, with file and line where a frame has them.

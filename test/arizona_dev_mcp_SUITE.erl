@@ -198,6 +198,7 @@ tools_list(_Config) ->
         ~"reloader_status",
         ~"get_logs",
         ~"view_state",
+        ~"trace_view",
         ~"app_info",
         ~"render_component",
         ~"eval",

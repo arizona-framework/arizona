@@ -31,6 +31,9 @@ Tools:
   `get_logs`: that answers what happened, this answers what the view thinks now,
   which is how a slot rendering a stale value gets separated from a slot with no
   dependency.
+- `trace_view` -- what each event did to a live page: the bindings it changed, the
+  slots that read them, the ops the diff made, and what the process died of. The first call
+  starts the trace, the next ones read it. See `arizona_dev_tracer`.
 - `app_info` -- Arizona version, OTP release, node, process count.
 - `render_component` -- render a component to HTML with given bindings; a failure
   answers the reason and the stack, with file and line where a frame has them.
@@ -248,6 +251,27 @@ base_tools() ->
             }
         },
         #{
+            name => ~"trace_view",
+            description =>
+                ~"What each event did to a live page: changed bindings, slots, ops, crash",
+            input_schema => #{
+                type => ~"object",
+                properties => #{
+                    view_id => #{type => ~"string"},
+                    pid => #{
+                        type => ~"string",
+                        description => ~"Which process, when several hold the view_id"
+                    },
+                    since => #{
+                        type => ~"integer",
+                        description => ~"The cursor of the reply before, for newer events only"
+                    },
+                    stop => #{type => ~"boolean", description => ~"End the trace"}
+                },
+                required => [~"view_id"]
+            }
+        },
+        #{
             name => ~"app_info",
             description => ~"Arizona version, OTP release, node, and process count",
             input_schema => #{type => ~"object", properties => #{}}
@@ -296,6 +320,9 @@ eval_tools() ->
 %% skipped by the log ring, and `get_logs` shows the app's behaviour rather than
 %% the agent's own. Marking here rather than per-clause is what makes that
 %% unmissable when a tool is added.
+handle_tool(~"trace_view", Args, Ctx, State) ->
+    ok = arizona_dev_log:mark_self(),
+    outcome(trace_view(Args, maps:get(session, Ctx, undefined)), State);
 handle_tool(Tool, Args, _Ctx, State) ->
     ok = arizona_dev_log:mark_self(),
     dispatch_tool(Tool, Args, State).
@@ -546,10 +573,16 @@ logs_level_opt(#{}, Opts) ->
 %% a tool that runs a handful of times in a session.
 view_state(Args) ->
     maybe
-        {ok, ViewId} ?= arg(~"view_id", string, undefined, Args),
-        {ok, PidText} ?= arg(~"pid", string, undefined, Args),
+        {ok, ViewId, PidText} ?= view_args(undefined, Args),
         {ok, Key} ?= arg(~"key", string, undefined, Args),
         view_state(ViewId, PidText, Key)
+    end.
+
+view_args(NoViewId, Args) ->
+    maybe
+        {ok, ViewId} ?= arg(~"view_id", string, NoViewId, Args),
+        {ok, PidText} ?= arg(~"pid", string, undefined, Args),
+        {ok, ViewId, PidText}
     end.
 
 view_state(undefined, undefined, undefined) ->
@@ -566,29 +599,95 @@ view_state(undefined, undefined, _Key) ->
 view_state(undefined, _PidText, _Key) ->
     {error, ~"pid needs a view_id"};
 view_state(ViewId, PidText, Key) ->
+    maybe
+        {ok, Found} ?= find_view(ViewId, PidText),
+        #{pid_text := Text, view := View, note := Note} = Found,
+        read_view(Text, View, Key, Note)
+    end.
+
+%% The one live page that holds the view, or an error that says what to ask instead.
+find_view(ViewId, PidText) ->
     {Pages, Silent} = live_pages(PidText),
     Note = silent_note(Silent),
     %% The first in each process: two ids there may read the same, one that is no text
     %% included, and no `pid` would tell them apart.
     Found = [
-        {Pid, View}
-     || {Pid, Views} <- Pages, {_, _, _} = View <- [lists:keyfind(ViewId, 1, Views)]
+        #{page => Page, pid_text => Text, view => View, note => Note}
+     || {Text, Page, Views} <- Pages, {_, _, _} = View <- [lists:keyfind(ViewId, 1, Views)]
     ],
     case Found of
         [] ->
-            {error,
-                fmt("no live view ~ts; call view_state with no arguments to list them~ts", [
-                    describe_target(ViewId, PidText), Note
-                ])};
-        [{Pid, View}] ->
-            read_view(Pid, View, Key, Note);
+            {error, no_view_text(ViewId, PidText, Note)};
+        [One] ->
+            {ok, One};
         _ ->
             %% Two tabs on one page. Either answer alone would pass for the only one.
-            {error,
-                fmt("several processes hold view ~tp: ~ts; pass one as \"pid\"~ts", [
-                    ViewId, lists:join(", ", [Pid || {Pid, _} <:- Found]), Note
-                ])}
+            {error, several_text(ViewId, [Text || #{pid_text := Text} <:- Found], Note)}
     end.
+
+%% The first call starts the trace, the next ones read it, `stop` ends it. The trace is
+%% asked for before the living pages: after a crash the view's id leads to the process
+%% that replaced the one whose end is worth reading.
+trace_view(_Args, undefined) ->
+    {error, ~"trace_view needs a session: mount the route with sessions => true"};
+trace_view(Args, Session) ->
+    maybe
+        {ok, ViewId, PidText} ?= view_args(required, Args),
+        {ok, Since} ?= arg(~"since", integer, 0, Args),
+        {ok, Stop} ?= arg(~"stop", boolean, false, Args),
+        case arizona_dev_trace:find(Session, ViewId, PidText) of
+            {ok, Page} when Stop ->
+                ok = arizona_dev_trace:stop(Session, Page),
+                {ok, ~"trace ended"};
+            none when Stop -> {error, ~"no trace of that view"};
+            {ok, Page} ->
+                read_trace(Session, Page, Since);
+            {several, Pids} ->
+                {error, several_text(ViewId, Pids, ~"")};
+            none ->
+                start_trace(Session, ViewId, PidText)
+        end
+    end.
+
+read_trace(Session, Page, Since) ->
+    case arizona_dev_trace:read(Session, Page, Since) of
+        {ok, Text, false} ->
+            {ok, Text};
+        {ok, Text, true} ->
+            {ok,
+                <<Text/binary,
+                    "\nThat page is gone. Call again to trace the one that replaced it.">>};
+        {lost, idle} ->
+            {ok, ~"The trace ended after five minutes without a read. Call again to start one."};
+        {lost, read} ->
+            {ok, ~"The page has ended and another call read its trace. Call again to start one."};
+        {lost, Reason} ->
+            {error, fmt("The trace was lost (~0tP). Call again to start one.", [Reason, 20])}
+    end.
+
+start_trace(Session, ViewId, PidText) ->
+    maybe
+        {ok, #{page := Page, pid_text := Text}} ?= find_view(ViewId, PidText),
+        ok ?= arizona_dev_trace:start(Session, ViewId, Page),
+        Target = describe_target(ViewId, Text),
+        {ok,
+            <<"tracing ", Target/binary, ". Raise an event, then call again to read it.\n",
+                "[cursor: 0 -- pass as \"since\" to read only newer events]">>}
+    else
+        {error, page_ended} -> {error, no_view_text(ViewId, PidText, ~"")};
+        {error, Message} when is_binary(Message) -> {error, Message};
+        {error, Reason} -> {error, fmt("can't trace: ~0tP", [Reason, 40])}
+    end.
+
+no_view_text(ViewId, PidText, Note) ->
+    fmt("no live view ~ts; call view_state with no arguments to list them~ts", [
+        describe_target(ViewId, PidText), Note
+    ]).
+
+several_text(ViewId, Pids, Note) ->
+    fmt("several processes hold view ~tp: ~ts; pass one as \"pid\"~ts", [
+        ViewId, lists:join(", ", Pids), Note
+    ]).
 
 describe_target(ViewId, undefined) -> fmt("~tp", [ViewId]);
 describe_target(ViewId, PidText) -> fmt("~tp in process ~ts", [ViewId, PidText]).
@@ -597,7 +696,7 @@ describe_target(ViewId, PidText) -> fmt("~tp in process ~ts", [ViewId, PidText])
 silent_note([]) -> ~"";
 silent_note(Silent) -> fmt("~n[busy, did not answer: ~ts]", [lists:join(", ", Silent)]).
 
-summarize_page({Pid, [{Id, Handler, _} | Children]}) ->
+summarize_page({Pid, _, [{Id, Handler, _} | Children]}) ->
     fmt("~ts (~ts) in process ~ts~ts~n", [Id, Handler, Pid, summarize_child_views(Children)]).
 
 summarize_child_views([]) ->
@@ -647,7 +746,7 @@ term_text(Term) -> fmt("~0tp", [Term]).
 view_id_text(ViewId) when is_binary(ViewId) -> ViewId;
 view_id_text(ViewId) -> term_text(ViewId).
 
-%% The live pages as `{Pid, [Root | Children]}`, and the live processes that gave no
+%% The live pages as `{PidText, Pid, [Root | Children]}`, and the live processes that gave no
 %% answer. With a pid only that process is asked. It is compared as text, so one that
 %% names no process simply matches none.
 live_pages(PidText) ->
@@ -660,19 +759,22 @@ live_pages(PidText) ->
     ],
     %% All at once, as each busy one takes the call's whole timeout.
     Asked = [
-        {Text, spawn_monitor(fun() -> exit({views, ask_views(Pid)}) end)}
+        {Text, Pid, spawn_monitor(fun() -> exit({views, ask_views(Pid)}) end)}
      || {Text, Pid} <:- Pids
     ],
     Answers = [
-        {Text,
+        {Text, Pid,
             receive
                 {'DOWN', Ref, process, Asker, {views, Answer}} -> Answer;
                 {'DOWN', Ref, process, Asker, _Killed} -> gone
             after infinity -> gone
             end}
-     || {Text, {Asker, Ref}} <:- Asked
+     || {Text, Pid, {Asker, Ref}} <:- Asked
     ],
-    {[{Text, Views} || {Text, {ok, Views}} <- Answers], [Text || {Text, silent} <- Answers]}.
+    {
+        [{Text, Pid, Views} || {Text, Pid, {ok, Views}} <- Answers],
+        [Text || {Text, _, silent} <- Answers]
+    }.
 
 is_live(Pid) ->
     case erlang:process_info(Pid, dictionary) of
@@ -808,10 +910,14 @@ arg(Key, Type, IfAbsent, Args) ->
     end.
 
 is_type(string, Value) -> is_binary(Value);
-is_type(object, Value) -> is_map(Value).
+is_type(object, Value) -> is_map(Value);
+is_type(integer, Value) -> is_integer(Value) andalso Value >= 0;
+is_type(boolean, Value) -> is_boolean(Value).
 
 type_name(string) -> ~"a string";
-type_name(object) -> ~"an object".
+type_name(object) -> ~"an object";
+type_name(integer) -> ~"a non-negative integer";
+type_name(boolean) -> ~"a boolean".
 
 %% Resolve a binary to an already-known atom. Returns `error` for an unknown name
 %% rather than minting an atom from agent input (atom-table safety).
