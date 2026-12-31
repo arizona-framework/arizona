@@ -121,15 +121,20 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
   the primary level before any handler, so capturing below it would mean raising the app's level --
   changing the system in order to observe it. Crash reports are `error`, so the case this exists
   for is unaffected.
-- `view_state` -- a live view's current bindings, by `view_id`; omit it to list the live views
-  and their child views. Where `get_logs` answers "what happened", this answers "what does
-  this view believe now", which is what separates a slot rendering a stale value from a slot that
-  has no dependency at all (see "The invariant" in [architecture.md](architecture.md)). Live views
-  are found by scanning processes, not through a registry: a live process is spawned per WebSocket
-  and linked to it, never registered by id, and a dev-only scan avoids adding bookkeeping to every
-  connection for a tool used a handful of times. A view exists only while a page holds its socket.
+- `view_state` -- a live view's current bindings, by `view_id`; omit it to list the live views,
+  the process of each and their child views. Two tabs on one page hold the same id in two
+  processes: the reply then names both, and `pid` picks one. Long state is cut, so the reply ends
+  with the binding keys; `key` reads one binding with more room. A process too busy to answer
+  within 5 seconds is named rather than left out. Where `get_logs` answers "what happened", this
+  answers "what does this view believe now", which is what separates a slot rendering a stale
+  value from a slot that has no dependency at all (see "The invariant" in
+  [architecture.md](architecture.md)). Live views are found by scanning processes, not through a
+  registry: a live process is spawned per WebSocket and linked to it, never registered by id, and
+  a dev-only scan avoids adding bookkeeping to every connection for a tool used a handful of
+  times. A view exists only while a page holds its socket.
 - `app_info` -- `application:get_key/2`, `erlang:system_info/1`.
-- `render_component` -- render a view/component module to HTML with given bindings.
+- `render_component` -- render a view/component module to HTML with given bindings. A render that
+  fails answers the reason and the stack, with file and line where a frame has them.
 - `reload` -- **force a compile+reload sync now**: recompile the project (via `rebar_agent` under
   `rebar3 shell`) and reload every module whose beam on disk differs from the loaded code, except
   modules of an app listed in rebar3's `app_reload_blacklist` -- reloading purges the old code,
