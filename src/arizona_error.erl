@@ -235,8 +235,8 @@ format_title(Class, Reason, Stacktrace) ->
     format_title_generic(Class, Reason, Stacktrace).
 
 %% A compile failed but no diagnostics survived: `arizona_reloader` recovers
-%% structured errors by recompiling the files the watcher reported, so a failure
-%% anywhere else -- a dependency, or a file outside this wave -- collects nothing.
+%% structured errors by recompiling the project's `.erl` files, so a failure
+%% anywhere else, in a dependency for instance, collects nothing.
 %% rebar's own return is `{throw, rebar_abort}`, which carries no diagnostics
 %% either, and the real output went to the console. Say that, rather than render
 %% an empty box that reads as a bug in the error page.
@@ -251,11 +251,10 @@ an `{arizona_loc, Loc, Reason}` wrapper stripped first.
     Stacktrace :: erlang:stacktrace().
 format_reason(_Class, {compile_error, []}, []) ->
     unicode:characters_to_binary([
-        "The compile failed, but none of the files that changed reproduce the error,\n",
-        "so there is nothing to show here.\n\n",
-        "The failure is in a file this reload did not compile -- a dependency, or a\n",
-        "file the watcher did not report. Its diagnostics went to the console running\n",
-        "the server; read them there."
+        "The compile failed, but no .erl file of the project shows the error, so there is\n",
+        "nothing to show here.\n\n",
+        "It may be in a dependency, in a .yrl, .xrl or .app.src file, or in rebar.config.\n",
+        "Its diagnostics went to the console running the server; read them there."
     ]);
 format_reason(_Class, {compile_error, Errors}, []) ->
     unicode:characters_to_binary(

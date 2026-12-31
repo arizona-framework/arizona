@@ -124,9 +124,12 @@ name):
 {shell, [
     {config, "config/sys.config"},
     {apps, [todo]},
-    {app_reload_blacklist, [roadrunner]}
+    {app_reload_blacklist, [roadrunner, arizona_roadrunner, arizona]}
 ]}.
 ```
+
+The last line keeps rebar3 from loading these again at each compile, which kills the processes that
+run them: the listener, and the development tools below in the middle of an answer.
 
 And in your `.app.src`, `arizona_roadrunner` and `arizona`, in this order, in `applications`. Then
 `rebar3 shell` serves the page at <http://localhost:4040>.
@@ -832,7 +835,7 @@ For the running app, mount the development MCP server (**never in production**, 
 
 | Question | Tool |
 | --- | --- |
-| Is my change running? | `reload`: it compiles and loads, and says when the compile failed. File and line of the error are in the output of `rebar3 shell`; `rebar3 compile` shows them too. `reloader_status` doesn't see an edit that isn't compiled |
+| Is my change running? | `reload`: it compiles and loads, and answers a compile error in the project's Erlang files with file and line. For any other it says to read the console running the server. `reloader_status` doesn't see an edit that isn't compiled |
 | What does the open page hold? | `view_state` |
 | Does the component render? | `render_component` |
 | Why did it crash? | `get_logs`, from the first MCP session on. Not there? Connect, then do it again |

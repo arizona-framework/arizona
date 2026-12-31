@@ -142,7 +142,11 @@ routes_compile(Config) ->
     ?assertMatch([{deps, [arizona, arizona_roadrunner]}, {shell, [_ | _]}], Rebar),
     [_, {shell, Shell}] = Rebar,
     ?assertMatch(
-        #{config := "config/sys.config", apps := [todo], app_reload_blacklist := [roadrunner]},
+        #{
+            config := "config/sys.config",
+            apps := [todo],
+            app_reload_blacklist := [roadrunner, arizona_roadrunner, arizona]
+        },
         maps:from_list(Shell)
     ),
     [Login] = [Block || [[{live, _, login_page, _} | _] = Block] <- terms(Config)],
