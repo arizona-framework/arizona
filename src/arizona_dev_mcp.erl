@@ -37,6 +37,8 @@ Tools:
 - `reload` -- **force a compile+reload sync now** (recompile via `rebar_agent`
   under `rebar3 shell`, then reload any module whose beam on disk differs from
   the loaded code) -- the action to take when `reloader_status` reports drift.
+  A compile that fails is answered with file, line and message, and
+  `reloader_status` keeps them until one succeeds.
 - `eval` -- **run Erlang in the live node**, with bindings that persist across
   calls. Always available (see the safety note below).
 
@@ -391,7 +393,7 @@ get_source_location(Module, FnBin) ->
 reloader_status() ->
     case arizona_reloader:get_error() of
         undefined -> drift_status();
-        Error -> fmt("compile error: ~tp", [Error])
+        #{errors := Errors} -> compile_error_text(Errors)
     end.
 
 %% No compile error: also check for loaded-vs-disk drift. A node serving stale
@@ -422,9 +424,13 @@ reload() ->
     case arizona_reloader:sync() of
         {ok, #{agent := AgentUsed, reloaded := Reloaded}} ->
             {ok, format_sync(AgentUsed, Reloaded)};
-        {error, Reason} ->
-            {error, fmt("compile error: ~tp", [Reason])}
+        {error, #{errors := Errors}} ->
+            {error, compile_error_text(Errors)}
     end.
+
+%% File, line and message, as the error page has them.
+compile_error_text(Errors) ->
+    <<"compile error\n", (arizona_error:format_reason(error, {compile_error, Errors}, []))/binary>>.
 
 format_sync(AgentUsed, []) ->
     fmt("ok (~ts; nothing else to reload -- loaded code matches the beams on disk)", [

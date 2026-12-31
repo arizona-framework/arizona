@@ -59,7 +59,15 @@
     agent_failure_unreproduced_is_unattributed/1,
     agent_failure_keeps_other_file_errors/1,
     agent_failure_skips_deleted_file/1,
-    agent_failure_reports_warnings_as_errors/1
+    agent_failure_reports_warnings_as_errors/1,
+    sync_failure_names_the_broken_file/1,
+    sync_failure_leaves_built_files_alone/1,
+    sync_failure_follows_a_changed_header/1,
+    sync_failure_finds_an_umbrella_app/1,
+    sync_failure_drops_what_is_mended/1,
+    sync_failure_unreproduced_is_unattributed/1,
+    sync_failure_without_rebar_state/1,
+    sync_failure_reads_well_over_mcp/1
 ]).
 
 %% blacklist group tests
@@ -139,7 +147,15 @@ groups() ->
             agent_failure_unreproduced_is_unattributed,
             agent_failure_keeps_other_file_errors,
             agent_failure_skips_deleted_file,
-            agent_failure_reports_warnings_as_errors
+            agent_failure_reports_warnings_as_errors,
+            sync_failure_names_the_broken_file,
+            sync_failure_leaves_built_files_alone,
+            sync_failure_follows_a_changed_header,
+            sync_failure_finds_an_umbrella_app,
+            sync_failure_drops_what_is_mended,
+            sync_failure_unreproduced_is_unattributed,
+            sync_failure_without_rebar_state,
+            sync_failure_reads_well_over_mcp
         ]},
         {blacklist, [sequence], [
             blacklisted_app_module_not_reloaded,
@@ -606,6 +622,118 @@ agent_failure_reports_warnings_as_errors(Config) ->
         arizona_reloader:compile([File])
     ).
 
+%% A forced sync has no list of changed files. It looks for them: rebar3's own answer,
+%% `{throw, rebar_abort}`, names nothing. The error is kept as a wave's is, so asking
+%% for the status afterwards does not answer that all is well.
+sync_failure_names_the_broken_file(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        Bad = write(AppDir, "src/deep/arizona_dev_ct_bad.erl", bad_module_src()),
+        _ = write(AppDir, "src/arizona_dev_ct_alive.erl", alive_module_src()),
+        {error, #{errors := Errors}} = arizona_reloader:sync(),
+        %% The compiler answers one file in several entries.
+        ?assertEqual([Bad], lists:usort([File || {File, [_ | _]} <:- Errors])),
+        ?assertEqual(#{errors => Errors}, arizona_reloader:get_error()),
+        ok = set_agent_result(ok),
+        {ok, #{agent := true}} = arizona_reloader:sync(),
+        ?assertEqual(undefined, arizona_reloader:get_error())
+    end).
+
+%% Only what is newer than its beam can be what broke the build.
+sync_failure_leaves_built_files_alone(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        Old = write(AppDir, "src/arizona_dev_ct_old.erl", "-module(arizona_dev_ct_old).\nbroken"),
+        ok = set_age(Old, 100),
+        _ = write(AppDir, "ebin/arizona_dev_ct_old.beam", ""),
+        Bad = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
+        %% Nor does a new header outside the project's own folders bring it back.
+        ok = filelib:ensure_path(filename:join(AppDir, "_build/default/lib/dep/include")),
+        _ = write(AppDir, "_build/default/lib/dep/include/dep.hrl", ""),
+        {error, #{errors := Errors}} = arizona_reloader:sync(),
+        ?assertEqual([Bad], lists:usort([File || {File, _} <:- Errors]))
+    end).
+
+%% A header breaks modules that nobody touched. The module finds it through the
+%% application's `include`, as it does for rebar3.
+sync_failure_follows_a_changed_header(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        Src =
+            "-module(arizona_dev_ct_hrl).\n-export([a/0]).\n"
+            "-include(\"arizona_dev_ct.hrl\").\na() -> ?ANSWER.\n",
+        User = write(AppDir, "src/arizona_dev_ct_hrl.erl", Src),
+        ok = set_age(User, 100),
+        Beam = write(AppDir, "ebin/arizona_dev_ct_hrl.beam", ""),
+        ok = set_age(Beam, 50),
+        _ = write(AppDir, "include/arizona_dev_ct.hrl", "-define(ANSWER, Unbound).\n"),
+        ?assertMatch(
+            {error, #{errors := [{User, [{_, erl_lint, {unbound_var, 'Unbound'}}]}]}},
+            arizona_reloader:sync()
+        )
+    end).
+
+%% Several applications under one root, as rebar3 lays them out. A folder that is no
+%% application, a dependency's under `_build` for one, is not looked at.
+sync_failure_finds_an_umbrella_app(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(Root) ->
+        [
+            ok = filelib:ensure_path(filename:join(Root, Dir))
+         || Dir <- ["apps/one/src", "apps/none/src", "_build/default/lib/dep/src"]
+        ],
+        _ = write(Root, "apps/one/src/one.app.src", ""),
+        _ = write(Root, "_build/default/lib/dep/src/dep.app.src", ""),
+        Bad = write(Root, "apps/one/src/arizona_dev_ct_bad.erl", bad_module_src()),
+        _ = write(Root, "apps/none/src/arizona_dev_ct_bad2.erl", bad_module_src2()),
+        _ = write(Root, "_build/default/lib/dep/src/arizona_dev_ct_bad2.erl", bad_module_src2()),
+        {error, #{errors := Errors}} = arizona_reloader:sync(),
+        ?assertEqual([Bad], lists:usort([File || {File, _} <:- Errors]))
+    end).
+
+%% rebar3 stops at the first module that fails, so one mended since is built, and is no
+%% error any more, though the compile fails on another.
+sync_failure_drops_what_is_mended(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        First = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
+        {error, #{errors := [{First, _} | _]}} = arizona_reloader:sync(),
+        ok = set_age(First, 100),
+        _ = write(AppDir, "ebin/arizona_dev_ct_bad.beam", ""),
+        Second = write(AppDir, "src/arizona_dev_ct_bad2.erl", bad_module_src2()),
+        {error, _} = arizona_reloader:sync(),
+        #{errors := Errors} = arizona_reloader:get_error(),
+        ?assertEqual([Second], lists:usort([File || {File, _} <:- Errors]))
+    end).
+
+sync_failure_unreproduced_is_unattributed(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        _ = write(AppDir, "src/arizona_dev_ct_alive.erl", alive_module_src()),
+        ?assertEqual({error, #{errors => []}}, arizona_reloader:sync()),
+        ?assertEqual(#{errors => []}, arizona_reloader:get_error())
+    end).
+
+%% The project's folders come from rebar3's own state. Another shape finds no file, and
+%% the failure is still told.
+sync_failure_without_rebar_state(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        _ = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
+        _ = persistent_term:erase(arizona_reloader_suite_agent_state),
+        ?assertEqual({error, #{errors => []}}, arizona_reloader:sync())
+    end).
+
+%% What an agent gets: the file and the line, from both tools.
+sync_failure_reads_well_over_mcp(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        Bad = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
+        Call = fun(Tool) -> arizona_dev_mcp:handle_tool(Tool, #{}, #{}, #{}) end,
+        {error, Reload, _} = Call(~"reload"),
+        {reply, Status, _} = Call(~"reloader_status"),
+        [
+            begin
+                ?assertMatch({_, _}, binary:match(Text, ~"compile error")),
+                ?assertMatch({_, _}, binary:match(Text, list_to_binary(Bad))),
+                ?assertMatch({match, _}, re:run(Text, ~"line [0-9]+: "))
+            end
+         || Text <- [Reload, Status]
+        ]
+    end).
+
 %% ============================================================================
 %% consistency group tests (arizona_reloader_consistency)
 %% ============================================================================
@@ -993,7 +1121,7 @@ install_fake_agent() ->
     {ok, rebar_agent, Bin} = compile:forms(Forms),
     _ = code:purge(rebar_agent),
     {module, rebar_agent} = code:load_binary(rebar_agent, "rebar_agent.erl", Bin),
-    Agent = spawn(fun() -> timer:sleep(infinity) end),
+    Agent = spawn(fun fake_agent_loop/0),
     true = register(rebar_agent, Agent),
     [{fake_agent, {Agent, Original}}].
 
@@ -1001,6 +1129,7 @@ remove_fake_agent(Config) ->
     {Agent, Original} = proplists:get_value(fake_agent, Config),
     true = exit(Agent, kill),
     _ = persistent_term:erase(arizona_reloader_suite_agent_result),
+    _ = persistent_term:erase(arizona_reloader_suite_agent_state),
     _ = code:purge(rebar_agent),
     true = code:delete(rebar_agent),
     _ = code:purge(rebar_agent),
@@ -1016,6 +1145,51 @@ parse_form(Src) ->
     {ok, Tokens, _} = erl_scan:string(Src),
     {ok, Form} = erl_parse:parse_form(Tokens),
     Form.
+
+%% Answers `sys:get_state/1` with what `set_agent_root/1` stored, in the shape the real
+%% agent keeps its state in.
+fake_agent_loop() ->
+    receive
+        {system, From, get_state} ->
+            State = persistent_term:get(arizona_reloader_suite_agent_state, no_rebar_state),
+            gen_server:reply(From, {ok, State}),
+            fake_agent_loop()
+    after infinity -> ok
+    end.
+
+%% The project's root is `Root`. Its state lists no application, as the real one's after
+%% a compile that succeeded. `rebar3 ct` runs in rebar3's own node, so the state is
+%% built with its own functions.
+set_agent_root(Root) ->
+    RebarState = rebar_state:dir(rebar_state:new(), Root),
+    persistent_term:put(
+        arizona_reloader_suite_agent_state, {state, RebarState, Root, false}
+    ).
+
+%% An application's folder with a `src` and an `include`, its `ebin` on the code path.
+with_app(TC, Config, Fun) ->
+    AppDir = filename:join(proplists:get_value(tmp_dir, Config), atom_to_list(TC)),
+    [ok = filelib:ensure_path(filename:join(AppDir, D)) || D <- ["src/deep", "include", "ebin"]],
+    Ebin = filename:join(AppDir, "ebin"),
+    true = code:add_patha(Ebin),
+    _ = write(AppDir, "src/arizona_dev_ct_app.app.src", ""),
+    ok = set_agent_root(AppDir),
+    ok = set_agent_result({error, {throw, rebar_abort}}),
+    try
+        Fun(AppDir)
+    after
+        true = code:del_path(Ebin)
+    end.
+
+write(AppDir, File, Text) ->
+    Path = filename:join(AppDir, File),
+    ok = file:write_file(Path, Text),
+    Path.
+
+%% Whole seconds, so a file is made older or newer by setting its time, never by waiting.
+set_age(Path, SecondsAgo) ->
+    Now = calendar:datetime_to_gregorian_seconds(calendar:local_time()),
+    ok = file:change_time(Path, calendar:gregorian_seconds_to_datetime(Now - SecondsAgo)).
 
 set_agent_result(Result) ->
     persistent_term:put(arizona_reloader_suite_agent_result, Result).

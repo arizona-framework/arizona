@@ -139,8 +139,11 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
   `rebar3 shell`) and reload every module whose beam on disk differs from the loaded code, except
   modules of an app listed in rebar3's `app_reload_blacklist` -- reloading purges the old code,
   which kills any process still lingering in it. This is the action to take when `reloader_status`
-  reports drift. It **swaps running code** in the live node, so it sits behind the same
-  localhost-only gate as `eval` (see below), not the read-only introspection tools.
+  reports drift. A compile that fails is answered with the file, line and message of each error in
+  the project's sources, and `reloader_status` keeps them until a compile succeeds. A failure
+  those sources don't show, in a dependency for instance, stands only in the output of `rebar3
+  shell`, and the reply says so. It **swaps running code** in the live node, so it sits behind the
+  same localhost-only gate as `eval` (see below), not the read-only introspection tools.
 - `eval` -- run Erlang in the live node (see below).
 
 It also serves one resource, `arizona://guide`: [Building an app with Arizona](../priv/agents.md),

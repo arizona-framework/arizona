@@ -188,12 +188,13 @@ reloaded from that beam. Refreshes routes and broadcasts a reload on success,
 mirroring `reload_erl/1`. Called by the dev MCP's `reload` tool.
 
 Returns `{ok, #{agent := AgentUsed, reloaded := Mods}}` on success, or
-`{error, Reason}` when the `rebar_agent` compile fails. The failure is
-reported to the caller only -- the watcher wave owns the crash report's
-stash, and a forced sync has no changed-file list to collect structured
-errors from.
+`{error, #{errors := [...]}}` when the `rebar_agent` compile fails. A forced sync
+has no list of changed files, so the errors are collected from the project's
+sources that are newer than their beam, and stashed as a wave's are: `get_error/0`
+reads them until a compile succeeds. The list is empty when none of them
+reproduces the failure, which then stands only in rebar3's own output.
 """.
--spec sync() -> {ok, Info} | {error, term()} when
+-spec sync() -> {ok, Info} | {error, map()} when
     Info :: #{agent := boolean(), reloaded := [module()]}.
 sync() ->
     maybe
@@ -330,9 +331,47 @@ agent_compile() ->
                 ok ->
                     clear_error(),
                     {ok, true};
-                {error, Reason} ->
-                    {error, Reason}
+                {error, _Reason} ->
+                    %% The reason names nothing (`{throw, rebar_abort}`).
+                    Files = unbuilt_sources(),
+                    %% These are all that can be broken, so what an earlier wave
+                    %% found elsewhere is mended.
+                    ok = clear_error(),
+                    stash_wave(Files, collect_errors(Files), true)
             end
+    end.
+
+%% The project's sources that can have broken the build: those newer than their beam,
+%% or with none. A header reaches modules nobody touched, so one newer than a beam
+%% counts for every module.
+unbuilt_sources() ->
+    {IncludeDirs, SrcDirs} = project_dirs(),
+    Headers = [mtime(H) || Dir <- IncludeDirs ++ SrcDirs, H <- wildcard(Dir, "**/*.hrl")],
+    Newest = lists:max([0 | Headers]),
+    [
+        File
+     || Dir <- SrcDirs,
+        File <- wildcard(Dir, "**/*.erl"),
+        max(mtime(File), Newest) >= beam_mtime(File)
+    ].
+
+wildcard(Dir, Pattern) ->
+    [filename:join(Dir, File) || File <- filelib:wildcard(Pattern, Dir)].
+
+beam_mtime(File) ->
+    case code:where_is_file(filename:basename(File, ".erl") ++ ".beam") of
+        non_existing -> 0;
+        Beam -> mtime(Beam)
+    end.
+
+%% Seconds, 0 for a file that is gone.
+mtime(File) ->
+    calendar:datetime_to_gregorian_seconds(last_modified(File)).
+
+last_modified(File) ->
+    case filelib:last_modified(File) of
+        0 -> {{0, 1, 1}, {0, 0, 0}};
+        DateTime -> DateTime
     end.
 
 %% Reload every module whose loaded code differs from its beam on disk, from
@@ -389,14 +428,49 @@ shell_blacklist() ->
             [];
         _Pid ->
             try
-                {state, RState, _Cwd, _ShowWarning} = sys:get_state(rebar_agent),
-                ShellOpts = erlang:apply(rebar_state, get, [RState, shell, []]),
+                ShellOpts = erlang:apply(rebar_state, get, [rebar_state(), shell, []]),
                 proplists:get_value(app_reload_blacklist, ShellOpts, [])
             catch
                 _Class:_Reason ->
                     []
             end
     end.
+
+%% The `include` folders and the source folders of the project's applications, its
+%% dependencies left out. From the same state, and as forgiving: its root and options, as
+%% its list of applications is empty once the agent has compiled.
+project_dirs() ->
+    try
+        RState = rebar_state(),
+        Root = erlang:apply(rebar_state, dir, [RState]),
+        SrcDirs = erlang:apply(rebar_dir, src_dirs, [
+            erlang:apply(rebar_state, opts, [RState]), ["src"]
+        ]),
+        AppDirs = [
+            AppDir
+         || Pattern <- erlang:apply(rebar_dir, lib_dirs, [RState]),
+            AppDir <- app_dirs(Root, Pattern)
+        ],
+        {
+            [filename:join(AppDir, "include") || AppDir <- AppDirs],
+            [filename:join(AppDir, Src) || AppDir <- AppDirs, Src <- SrcDirs]
+        }
+    catch
+        _Class:_Reason ->
+            {[], []}
+    end.
+
+app_dirs(Root, ".") ->
+    [Root || is_app_dir(Root)];
+app_dirs(Root, Pattern) ->
+    [Dir || Dir <- wildcard(Root, Pattern), is_app_dir(Dir)].
+
+is_app_dir(Dir) ->
+    filelib:wildcard("src/*.app.src*", Dir) =/= [].
+
+rebar_state() ->
+    {state, RState, _Cwd, _ShowWarning} = sys:get_state(rebar_agent),
+    RState.
 
 blacklisted(_Mod, []) ->
     false;
@@ -490,17 +564,25 @@ load_errors(File, {error, Reason}) ->
     [{File, [{none, ?MODULE, Reason}]}].
 
 %% The basename is only a guess at the module, used to look up the options it
-%% was last compiled with before the compiler reports the real name.
+%% was last compiled with before the compiler reports the real name. One never
+%% compiled has none, and gets the `include` folder of its application.
 compile_opts(File) ->
-    get_compile_opts(list_to_atom(filename:basename(File, ".erl"))).
-
-get_compile_opts(Mod) ->
     try
+        Mod = list_to_atom(filename:basename(File, ".erl")),
         Info = Mod:module_info(compile),
         RawOpts = proplists:get_value(options, Info, []),
         filter_opts(RawOpts)
     catch
-        _:_ -> [debug_info]
+        _:_ -> [debug_info | include_opts(filename:dirname(File))]
+    end.
+
+%% The nearest folder above that has an `include`.
+include_opts(Dir) ->
+    Include = filename:join(Dir, "include"),
+    case {filelib:is_dir(Include), filename:dirname(Dir)} of
+        {true, _} -> [{i, Include}];
+        {false, Dir} -> [];
+        {false, Parent} -> include_opts(Parent)
     end.
 
 filter_opts(Opts) ->
