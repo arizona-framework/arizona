@@ -192,7 +192,8 @@ handle_event(~"inc", _Payload, #{count := Count} = Bindings) ->
 
 - It runs for the HTTP answer and again for the WebSocket. Subscribe or start a timer only when
   `?connected` is true. For what must not happen again on a reconnect, ask
-  `?connected andalso not ?reconnected`.
+  `?connected andalso not ?reconnected`. It can also be skipped, when the first connection fails,
+  so don't use it for what must happen.
 - It runs again after every reconnect: a lost network, a deploy, a crash in a callback. The
   bindings start anew. What has to last, the todos above too, belongs in a database or a process
   of your own, started by your application's supervisor, and `mount/1` reads it from there.
@@ -414,7 +415,8 @@ handle_event(~"save", #{~"plan" := Plan, ~"days[]" := Days, ~"about" := About} =
 - A name ending in `[]` is a list in the event, an empty one too. So are several checkboxes with
   one name, and a `select` with `multiple`.
 - An `az_change` on a single field sends `value`, and `checked` for a checkbox or a radio button.
-  On the form it sends the same fields as the submit.
+  On the form it sends the form's fields, as the submit does. Only the submit adds the `name` and
+  `value` of the button that was clicked.
 - File uploads aren't part of Arizona yet.
 
 ### Several users on one page
@@ -505,8 +507,9 @@ render(Bindings) ->
     ).
 ```
 
-The server doesn't see the value, and rendering never changes it. A handler can set it with
-`arizona_js:set/3`. When the server needs to know it, it is a binding.
+The server doesn't see the value, and an ordinary update leaves it alone. It starts again from its
+first value after a reconnect, or when the part around it is rendered anew. A handler can set it
+with `arizona_js:set/3`. When the server needs to know it, it is a binding.
 
 ### A JavaScript library in a page
 
@@ -728,8 +731,8 @@ the route `{reload, ~"/dev/reload", #{}}`, and this next to `server`:
 
 The browser listens with a script that is there only while the reloader is on or the development
 MCP server is mounted (see "Checking your work"). Give both the `reload` route, or the browser
-logs a
-404. Put `?stateless(dev_script, render, #{})` at the end of the layout's `body`:
+logs that `/dev/reload` wasn't found. Put `?stateless(dev_script, render, #{})` at the end of the
+layout's `body`:
 
 ```erlang
 -module(dev_script).
@@ -833,9 +836,9 @@ For the running app, mount the development MCP server (**never in production**, 
 | Why did it crash? | `get_logs`, from the first MCP session on. Not there? Connect, then do it again |
 | How is this function used? | `get_docs` |
 
-`view_state` shows the new value and the page an old one? Then most often the slot doesn't read
-it: see "A slot updates only when it reads the binding itself". Or it is the layout, which renders
-once, an `az-nodiff` element, or a field the user is typing in.
+`view_state` shows the new value and the page an old one? Then the slot may not read it: see "A
+slot updates only when it reads the binding itself". Or it is the layout, which renders once, an
+`az-nodiff` element, or a field the user is typing in.
 
 The server can't see layout, colours, the browser's console or what a user typed and didn't send.
 Use a browser tool beside it.
