@@ -1,6 +1,7 @@
 -module(arizona_reloader_SUITE).
 -include_lib("stdlib/include/assert.hrl").
 -include_lib("kernel/include/file.hrl").
+-export([parse_transform/2]).
 -export([
     all/0,
     groups/0,
@@ -68,6 +69,7 @@
     sync_failure_finds_an_umbrella_app/1,
     sync_failure_drops_what_is_mended/1,
     sync_failure_drops_what_is_deleted/1,
+    sync_failure_never_reads_as_mended/1,
     sync_failure_leaves_out_what_is_not_compiled/1,
     sync_failure_unreproduced_is_unattributed/1,
     sync_failure_without_rebar_state/1,
@@ -160,6 +162,7 @@ groups() ->
             sync_failure_finds_an_umbrella_app,
             sync_failure_drops_what_is_mended,
             sync_failure_drops_what_is_deleted,
+            sync_failure_never_reads_as_mended,
             sync_failure_leaves_out_what_is_not_compiled,
             sync_failure_unreproduced_is_unattributed,
             sync_failure_without_rebar_state,
@@ -732,6 +735,32 @@ sync_failure_drops_what_is_mended(Config) ->
         #{errors := Errors} = arizona_reloader:get_error(),
         ?assertEqual([Second], lists:usort([File || {File, _} <:- Errors]))
     end).
+
+%% A page or a tool that asks while the errors are collected again must not hear that all
+%% is well. The compile of a file with a parse transform tells when that is.
+sync_failure_never_reads_as_mended(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        _ = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
+        {error, #{errors := [_ | _]}} = arizona_reloader:sync(),
+        _ = write(
+            AppDir,
+            "src/arizona_dev_ct_asks.erl",
+            "-module(arizona_dev_ct_asks).\n"
+            "-compile({parse_transform, arizona_reloader_SUITE}).\n"
+        ),
+        persistent_term:put(arizona_reloader_suite_asker, self()),
+        {error, _} = arizona_reloader:sync(),
+        true = persistent_term:erase(arizona_reloader_suite_asker),
+        receive
+            {asked, Error} -> ?assertMatch(#{errors := [_ | _]}, Error)
+        after 0 -> ct:fail(never_asked)
+        end
+    end).
+
+%% The parse transform of the case above: asks in the middle of the collecting.
+parse_transform(Forms, _Options) ->
+    persistent_term:get(arizona_reloader_suite_asker) ! {asked, arizona_reloader:get_error()},
+    Forms.
 
 %% A renamed file leaves no error under its old name.
 sync_failure_drops_what_is_deleted(Config) ->

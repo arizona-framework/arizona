@@ -306,7 +306,12 @@ reloader_env_enabled() ->
 %% project is broken even when no file reproduces it, and the error page must say
 %% so (an empty error list, which it explains) rather than show no error at all.
 stash_wave(Wave, WaveErrors, ProjectFailed) ->
-    Kept = maps:without([unattributed | Wave], stashed_errors()),
+    replace_stash(
+        maps:without([unattributed | Wave], stashed_errors()), WaveErrors, ProjectFailed
+    ).
+
+%% One write, so that no reader finds the stash empty while the project is broken.
+replace_stash(Kept, WaveErrors, ProjectFailed) ->
     Stash0 = maps:merge(Kept, WaveErrors),
     Stash =
         case ProjectFailed andalso map_size(Stash0) =:= 0 of
@@ -359,8 +364,7 @@ build_failed(Wave) ->
     Sources = project_sources(),
     Unbuilt = [F || F := _ <- Sources, mtime(F) >= beam_mtime(F)],
     Files = lists:usort([filename:absname(F) || F <- Wave] ++ Unbuilt),
-    ok = clear_error(),
-    stash_wave(Files, collect_errors(Files, Sources), true).
+    replace_stash(#{}, collect_errors(Files, Sources), true).
 
 beam_mtime(File) ->
     case code:where_is_file(filename:basename(File, ".erl") ++ ".beam") of
