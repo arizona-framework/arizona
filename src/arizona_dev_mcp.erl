@@ -149,7 +149,7 @@ init(_InitParams) ->
     {ok, #{name => ~"arizona_dev", version => ~"0.1.0", instructions => instructions()},
         #{tools => #{}, resources => #{}}, #{bindings => erl_eval:new_bindings()}}.
 
-%% The file's path beside the resource: a client may keep resources from its agent.
+%% The file's path beside the resource, for an agent whose client offers no resources.
 instructions() ->
     fmt(
         "The running node of an app built with Arizona. Before writing Arizona code, read the "

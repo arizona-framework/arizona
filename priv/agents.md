@@ -115,8 +115,9 @@ And the routes, in `config/sys.config`:
 That file holds terms only, so no function call can stand in it. There a middleware step is a
 `{Module, Function}` pair.
 
-Three more things, or the shell starts and nothing listens, without an error. In `rebar.config`
-(`todo` is your application's name):
+Two more files. Without `config`, `apps` or the two names in `applications` below, the shell
+starts and nothing listens, without an error. In `rebar.config` (`todo` is your application's
+name):
 
 ```erlang
 {deps, [arizona, arizona_roadrunner]}.
@@ -130,8 +131,8 @@ Three more things, or the shell starts and nothing listens, without an error. In
 And in your `.app.src`, `arizona_roadrunner` and `arizona`, in this order, in `applications`. Then
 `rebar3 shell` serves the page at <http://localhost:4040>.
 
-Your own files, a stylesheet for instance, go into `priv/static` of your application. They need the
-route `{asset, ~"/static", {priv_dir, todo, "static"}}`, and in the layout's `head`:
+Your own files, a stylesheet for instance, go into `priv/static` of your application. They need
+the route `{asset, ~"/static", {priv_dir, todo, "static"}}`, and in the layout's `head`:
 `{link, [{rel, ~"stylesheet"}, {href, ~"/static/app.css"}]}`.
 
 `mount/1` gets nothing of the request by itself. For a route `/users/:id`, name a step in its
@@ -154,7 +155,8 @@ under `params`.
 
 Each value in a template is a slot. It is computed again when a binding changes that it read
 **inside itself**, through `?get`. A slot that reads nothing shows its first value for ever, while
-the parts around it update.
+the parts around it update. Inside an `?each` row the row's own item needs no `?get`: a changed
+item updates its row.
 
 ```erlang
 -module(guide_frozen).
@@ -188,8 +190,9 @@ handle_event(~"inc", _Payload, #{count := Count} = Bindings) ->
 
 ### `mount/1` runs more than once, and gets keys that are not yours
 
-- It runs for the HTTP answer and again for the WebSocket. Subscribe, start a timer or count a
-  visit only when `?connected` is true.
+- It runs for the HTTP answer and again for the WebSocket. Subscribe or start a timer only when
+  `?connected` is true. For what must not happen again on a reconnect, ask
+  `?connected andalso not ?reconnected`.
 - It runs again after every reconnect: a lost network, a deploy, a crash in a callback. The
   bindings start anew. What has to last, the todos above too, belongs in a database or a process
   of your own, started by your application's supervisor, and `mount/1` reads it from there.
@@ -228,7 +231,8 @@ A layout renders once, so the title of the page before stays. `mount/1` can't re
 
 ### A patch doesn't run `mount/1`
 
-`az_patch` keeps the page and its state. The new path values and query reach
+`az_patch` keeps the page and its state. What the route's `middlewares` put into the bindings,
+such as the path values and the query from `todo_steps`, reaches
 `handle_update(Given, Bindings, Effects)`, which returns `{Bindings, Resets, Effects}`. Set again
 there what `mount/1` made of them, or the page shows the old record under the new address.
 
@@ -358,8 +362,9 @@ problem(Email) ->
     end.
 ```
 
-Check again in the submit: a client can send it without a change before. `on_repeat => drop` keeps
-a double click from sending the form twice.
+Check again in the submit: a client can send it without a change before. `on_repeat => drop` sends
+no second one while the first waits for its answer. A click after the answer sends again, so the
+server must bear a repeat.
 
 ### Every kind of field
 
@@ -404,12 +409,12 @@ handle_event(~"save", #{~"plan" := Plan, ~"days[]" := Days, ~"about" := About} =
 ```
 
 - A `select` takes the `value` of the option to show.
-- A checkbox that is off isn't in the event at all. One that is on sends its `value`, `on` without
-  one.
+- A single checkbox that is off isn't in the form's event. One that is on sends its `value`, `on`
+  without one.
 - A name ending in `[]` is a list in the event, an empty one too. So are several checkboxes with
   one name, and a `select` with `multiple`.
 - An `az_change` on a single field sends `value`, and `checked` for a checkbox or a radio button.
-  On the form it sends every field.
+  On the form it sends the same fields as the submit.
 - File uploads aren't part of Arizona yet.
 
 ### Several users on one page
@@ -446,6 +451,8 @@ handle_info({said, Text}, Bindings) ->
 
 - `broadcast/2` reaches the sender too, so the page changes in one place. `broadcast_from/3`
   leaves the sender out.
+- `?subscribe` answers `{error, already_joined}` for a process that is in already, so don't match
+  it against `ok`.
 - Unsubscribe in `unmount/1`. A navigation keeps the process, so the next page would go on getting
   the messages, and crash in a `handle_info/2` that doesn't know them.
 
@@ -498,7 +505,8 @@ render(Bindings) ->
     ).
 ```
 
-The server never sees the value and never changes it. When the server needs it, it is a binding.
+The server doesn't see the value, and rendering never changes it. A handler can set it with
+`arizona_js:set/3`. When the server needs to know it, it is a binding.
 
 ### A JavaScript library in a page
 
@@ -652,8 +660,8 @@ Their routes:
 - **Return the request** that holds the session. A write kept in a variable is lost.
 - **Clear before you write**: a login starts with an empty session.
 - **The session needs `secret_key`**, in development too:
-  `{secret_key, ~"any text of at least 32 characters"}` next to `server`. Without it a login
-  answers `500` and the page shows nothing.
+  `{secret_key, ~"any text of at least 32 characters"}` next to `server`. Without it a login with
+  the right password answers `500`, and the page shows nothing.
 - **A page that is already open stays open** after a logout in another tab. Ending it takes
   `arizona_live:disconnect/2`, see [Ending live
   pages](https://hexdocs.pm/arizona/architecture.html#ending-live-pages).
@@ -677,8 +685,8 @@ Their routes:
 
 `{env, "NAME"}` reads an environment variable, and `{env, "NAME", Default}` falls back. Inside
 `server` a missing one stops the start. **`secret_key` is read only when it is first needed**:
-without its variable the server starts, and every login answers `500`. So try a login after a
-deploy. Make a key with `openssl rand -base64 32`.
+without its variable the server starts, and every login that succeeds answers `500`. So log in
+with a real account after a deploy. Make a key with `openssl rand -base64 32`.
 
 The two `secure` settings keep the cookies of the session and of a flash, a message for the next
 page, to HTTPS. On plain HTTP a login then has no effect. On `localhost` a browser may keep the
@@ -718,8 +726,9 @@ the route `{reload, ~"/dev/reload", #{}}`, and this next to `server`:
 }}.
 ```
 
-The browser listens with a script that is there only while the reloader is on or the development MCP
-server is mounted (see "Checking your work"). Give both the `reload` route, or the browser logs a
+The browser listens with a script that is there only while the reloader is on or the development
+MCP server is mounted (see "Checking your work"). Give both the `reload` route, or the browser
+logs a
 404. Put `?stateless(dev_script, render, #{})` at the end of the layout's `body`:
 
 ```erlang
@@ -743,7 +752,8 @@ render(_Bindings) ->
     ]).
 ```
 
-Start it with `rebar3 as dev shell`.
+Start it with `rebar3 as dev shell`. On Linux the watcher needs `inotifywait`, from the package
+`inotify-tools`. After a compile error, load the page again yourself.
 
 ## Compile errors and what they ask for
 
@@ -770,7 +780,7 @@ Start it with `rebar3 as dev shell`.
 | Open or close something in the browser only | `?local` and `arizona_js:set/2`, or `arizona_js:toggle/1` |
 | Another page | `{a, [{href, ~"/about"}, az_navigate], [~"About"]}`, or `arizona_js:navigate/1` as an effect. The address goes in `href`, never in `az_navigate` |
 | The same page with other parameters, state kept | the same link with `az_patch`, or `arizona_js:patch/1`, and `handle_update/3` |
-| A cookie or the session changed (login, logout) | a `post` route and `arizona_js:fetch/2`: a WebSocket can't set cookies |
+| A cookie or the session changed (login, logout) | a `post` route and `arizona_js:fetch/2`: an open WebSocket can't set cookies |
 | Other views or users told | `?subscribe(Topic)`, `arizona_pubsub:broadcast/2` and `handle_info/2`, in the page's own module |
 | A part with its own state and events | `?stateful(Module, #{id => ...})` |
 | A part with markup only | a local function returning an element, or `?stateless` |
@@ -781,7 +791,7 @@ Start it with `rebar3 as dev shell`.
   exception is `?raw(json:encode(Data))` inside a `script`.
 - Escaping doesn't check a URL. Before a user's link goes into `href`, `src` or a redirect, look
   at `arizona_req:location_kind/1`: it answers `local`, `external` or `unsafe` (`javascript:`, and
-  `mailto:` and `tel:` too).
+  `mailto:` and `tel:` too). Refuse `unsafe`. For a redirect take only `local`.
 - Every event can be forged: name, payload and view. Check in `handle_event/3` that this user may
   do this to this record. A hidden button protects nothing.
 - Guard a page with `middlewares` on **its** route. They run for the page, the WebSocket and each
@@ -803,8 +813,9 @@ adds_a_todo_test() ->
     ?assertMatch([#{text := ~"Milk"}], arizona_stream:to_list(Todos)).
 ```
 
-`rebar3 eunit` runs only functions whose name ends in `_test`, and says nothing about the others.
-`arizona_test:request/1` builds a request for testing middlewares and controllers.
+`rebar3 eunit` runs only exported functions whose name ends in `_test`, or in `_test_` for a
+generator, and says nothing about the others. `arizona_test:request/1` builds a request for
+testing middlewares and controllers.
 
 For the running app, mount the development MCP server (**never in production**, it runs any code):
 
@@ -816,14 +827,15 @@ For the running app, mount the development MCP server (**never in production**, 
 
 | Question | Tool |
 | --- | --- |
-| Is my change running? | `reload`: it compiles, loads and names a compile error. `reloader_status` doesn't see an edit that isn't compiled |
+| Is my change running? | `reload`: it compiles and loads, and says when the compile failed. File and line of the error are in the output of `rebar3 shell`; `rebar3 compile` shows them too. `reloader_status` doesn't see an edit that isn't compiled |
 | What does the open page hold? | `view_state` |
 | Does the component render? | `render_component` |
-| Why did it crash? | `get_logs` |
+| Why did it crash? | `get_logs`, from the first MCP session on. Not there? Connect, then do it again |
 | How is this function used? | `get_docs` |
 
-`view_state` shows the new value and the page an old one? Then the slot doesn't read it: see "A
-slot updates only when it reads the binding itself".
+`view_state` shows the new value and the page an old one? Then most often the slot doesn't read
+it: see "A slot updates only when it reads the binding itself". Or it is the layout, which renders
+once, an `az-nodiff` element, or a field the user is typing in.
 
 The server can't see layout, colours, the browser's console or what a user typed and didn't send.
 Use a browser tool beside it.
@@ -834,6 +846,6 @@ Use a browser tool beside it.
 | --- | --- |
 | Everything in detail | <https://hexdocs.pm/arizona/architecture.html> |
 | Pages written to files, without a server | the module docs of `arizona_static` |
-| Android and iOS from the same code | <https://hexdocs.pm/arizona/json.html> |
+| Android and iOS apps from the same server, with `?json` views | <https://hexdocs.pm/arizona/json.html> |
 | A desktop window around the page | <https://hexdocs.pm/arizona/os.html> |
 | MCP servers, also one of your own | <https://hexdocs.pm/arizona/mcp.html> |

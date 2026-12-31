@@ -347,7 +347,16 @@ location_kinds_are_as_told(Config) ->
     Kinds = [arizona_req:location_kind(Url) || Url <- Urls],
     ?assertEqual([local, external, unsafe, unsafe, unsafe], Kinds),
     ?assertEqual(
-        [~"local", ~"external", ~"unsafe", ~"javascript:", ~"mailto:", ~"tel:"],
+        [
+            ~"local",
+            ~"external",
+            ~"unsafe",
+            ~"javascript:",
+            ~"mailto:",
+            ~"tel:",
+            ~"unsafe",
+            ~"local"
+        ],
         code_spans(Sentence)
     ).
 
@@ -393,7 +402,8 @@ named_functions_exist(Config) ->
 named_tools_exist(Config) ->
     [_, Section] = binary:split(guide(Config), ~"| Question | Tool |"),
     [Table, _] = binary:split(Section, ~"\n\n"),
-    Named = code_spans(Table),
+    %% A span with a space is a shell command.
+    Named = [Span || Span <- code_spans(Table), binary:match(Span, ~" ") =:= nomatch],
     ?assert(length(Named) > 4),
     {ok, _, _, State} = arizona_dev_mcp:init(#{}),
     Tools = [Name || #{name := Name} <- arizona_dev_mcp:tools(State)],

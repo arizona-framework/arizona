@@ -320,8 +320,8 @@ pushes minimal diffs over WebSocket as the count changes.
 See [docs/architecture.md](docs/architecture.md) for the full architecture reference -- module
 breakdown, op codes, dev-mode file watchers, custom schemes/proto_opts, and imperative startup.
 
-Writing an app with a coding agent? Point it at [priv/agents.md](priv/agents.md), a short guide to
-what is easy to get wrong. It ships in the package (with rebar3 it is
+Writing an app with a coding agent? Point it at [priv/agents.md](priv/agents.md), a guide to how things
+are built and what is easy to get wrong. It ships in the package (with rebar3 it is
 `_build/default/lib/arizona/priv/agents.md`), and the [development MCP server](docs/mcp.md) serves
 it too.
 
