@@ -589,11 +589,10 @@ view_state_names_a_busy_process(_Config) ->
         with_live_view(fun(Busy) ->
             ok = sys:suspend(Busy),
             Page = #{~"view_id" => ~"page"},
-            [{reply, Listing, _}, {reply, View, _}, {error, ByPid, _}, {error, NoKey, _}] = call_all(
-                [
-                    #{}, Page, Page#{~"pid" => pid_text(Busy)}, Page#{~"key" => ~"none"}
-                ]
-            ),
+            Answers = call_all([
+                #{}, Page, Page#{~"pid" => pid_text(Busy)}, Page#{~"key" => ~"none"}
+            ]),
+            [{reply, Listing, _}, {reply, View, _}, {error, ByPid, _}, {error, NoKey, _}] = Answers,
             [
                 ?assertMatch({_, _}, binary:match(Text, <<"did not answer: ", Pid/binary>>))
              || Pid <- [pid_text(Busy)], Text <- [Listing, View, ByPid, NoKey]
