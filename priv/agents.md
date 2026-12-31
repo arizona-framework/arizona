@@ -111,8 +111,8 @@ And the routes, in `config/sys.config`:
 ].
 ```
 
-That file holds terms only, so no function call can stand in it. A middleware is a `{Module,
-Function}` pair there.
+That file holds terms only, so no function call can stand in it. There a middleware step is a
+`{Module, Function}` pair.
 
 ## What fails without an error
 
@@ -192,7 +192,8 @@ hold a `?stateful` component, belong in an `arizona_stream`, with a two-argument
 
 | Error | Do this |
 | --- | --- |
-| `each_body_not_element`, `each_stream_body_not_element` | Return an element from the `?each` callback: `{li, [], [Value]}` |
+| `each_body_not_element` | Return an element from the `?each` callback: `{li, [], [Value]}` |
+| `each_stream_body_not_element` | The same, with the key: `{li, [{az_key, Key}], [Value]}` |
 | `each_stream_body_control_flow` | Put the `case` inside the row's element |
 | `element_in_comprehension` | Use `?each` where a list comprehension builds elements |
 | `computed_element_tag` | Tags are literal. Choose between whole elements with a `case` |

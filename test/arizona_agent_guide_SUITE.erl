@@ -72,7 +72,7 @@ page_renders_in_its_layout(Config) when is_list(Config) ->
     ].
 
 own_test_example_passes(Config) when is_list(Config) ->
-    ok = apply(todo_page_tests, adds_a_todo, []).
+    ok = call_guide(todo_page_tests, adds_a_todo, []).
 
 %% The guide's first warning, on both sides: the two wrong slots stay, the right
 %% one is the only op.
@@ -83,7 +83,7 @@ slot_without_a_read_never_updates(Config) when is_list(Config) ->
     end).
 
 clock_ticks_only_when_connected(Config) when is_list(Config) ->
-    {#{ticks := 0, zone := ~"UTC"}, #{}} = apply(guide_clock, mount, [#{foreign => 1}]),
+    {#{ticks := 0, zone := ~"UTC"}, #{}} = call_guide(guide_clock, mount, [#{foreign => 1}]),
     receive
         Message -> ct:fail({armed_while_not_connected, Message})
     after 0 -> ok
@@ -141,6 +141,10 @@ named_tools_exist(Config) ->
 %% --------------------------------------------------------------------
 %% Helpers
 %% --------------------------------------------------------------------
+
+%% The modules exist only once the suite has compiled them.
+call_guide(Module, Function, Args) ->
+    apply(Module, Function, Args).
 
 guide(Config) ->
     proplists:get_value(guide, Config).

@@ -203,8 +203,7 @@ tools_list(_Config) ->
 %% memory by looping `initialize`, and keeps session mode on; an explicit
 %% override wins.
 serves_the_agent_guide(_Config) ->
-    {ok, _, Caps, State} = arizona_dev_mcp:init(#{}),
-    ?assertEqual(#{tools => #{}, resources => #{}}, Caps),
+    {ok, _, _, State} = arizona_dev_mcp:init(#{}),
     [#{uri := Uri, mime_type := ~"text/markdown"}] = arizona_dev_mcp:resources(State),
     {ok, Guide} = file:read_file(filename:join(code:priv_dir(arizona), "agents.md")),
     ?assertMatch({reply, Guide, State}, arizona_dev_mcp:read_resource(Uri, State)).
@@ -223,7 +222,7 @@ instructions_lead_to_the_guide(_Config) ->
     %% The answer to `initialize` holds them beside `serverInfo`, not in it.
     Request = #{method => ~"initialize", params => #{}, id => 1},
     {reply, #{~"result" := Result}} = arizona_mcp_handler:dispatch(arizona_dev_mcp, Request, #{}),
-    ?assertMatch(#{~"instructions" := Text}, Result),
+    ?assertMatch(#{~"instructions" := Text, ~"capabilities" := #{resources := _}}, Result),
     ?assertNot(is_map_key(~"instructions", maps:get(~"serverInfo", Result))).
 
 route_bounds_sessions(_Config) ->
