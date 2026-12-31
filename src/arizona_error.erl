@@ -188,7 +188,8 @@ format_text(Class, Reason, Stacktrace) ->
 %%
 %% Strategy:
 %%
-%% 1. `compile_error` -- always "Compilation Error".
+%% 1. `compile_error` -- "Compilation Error". The reloader's comes without a
+%%    stacktrace; with one, it is an app's own reason, of any shape.
 %% 2. Otherwise, walk the stacktrace for the deepest user frame --
 %%    skipping `arizona_*` (framework) and any OTP/stdlib module.
 %%    That's the user's nearest call site, the line they actually want
@@ -208,7 +209,7 @@ at (`Module:Line`), or `Compilation Error` for a hot-reload compile failure.
     Class :: error | exit | throw,
     Reason :: term(),
     Stacktrace :: erlang:stacktrace().
-format_title(_Class, {compile_error, _Errors}, _Stacktrace) ->
+format_title(_Class, {compile_error, _Errors}, []) ->
     ~"Compilation Error";
 format_title(Class, {arizona_loc, {LocMod, _}, _} = Reason, Stacktrace) ->
     %% `arizona_loc` names the template module by construction, so prefer a frame
@@ -248,7 +249,7 @@ an `{arizona_loc, Loc, Reason}` wrapper stripped first.
     Class :: error | exit | throw,
     Reason :: term(),
     Stacktrace :: erlang:stacktrace().
-format_reason(_Class, {compile_error, []}, _Stacktrace) ->
+format_reason(_Class, {compile_error, []}, []) ->
     unicode:characters_to_binary([
         "The compile failed, but none of the files that changed reproduce the error,\n",
         "so there is nothing to show here.\n\n",
@@ -256,7 +257,7 @@ format_reason(_Class, {compile_error, []}, _Stacktrace) ->
         "file the watcher did not report. Its diagnostics went to the console running\n",
         "the server; read them there."
     ]);
-format_reason(_Class, {compile_error, Errors}, _Stacktrace) ->
+format_reason(_Class, {compile_error, Errors}, []) ->
     unicode:characters_to_binary(
         lists:join("\n\n", [format_file_errors(F, Es) || {F, Es} <:- Errors])
     );

@@ -26,7 +26,10 @@
 -export([format_reason_compile_error_empty/1]).
 -export([format_reason_arizona_loc/1]).
 -export([format_text_names_reason_and_frames/1]).
--export([format_text_compile_error/1]).
+-export([
+    format_text_compile_error/1,
+    app_raised_compile_error/1
+]).
 -export([loggable_shapes_what_arizona_raised/1]).
 -export([loggable_keeps_the_apps_reason/1]).
 -export([loggable_keeps_a_setting/1]).
@@ -111,7 +114,8 @@ groups() ->
             format_reason_compile_error_empty,
             format_reason_arizona_loc,
             format_text_names_reason_and_frames,
-            format_text_compile_error
+            format_text_compile_error,
+            app_raised_compile_error
         ]}
     ].
 
@@ -194,6 +198,19 @@ raise_or_propagate_propagates_inner_failure(Config) when is_list(Config) ->
     ?assertEqual({undef, ST}, retag(ST, {?MODULE, probe_inner_undef, 1})).
 
 %% --- Crash formatting ------------------------------------------------------
+
+%% `{compile_error, _}` is the reloader's only without a stacktrace. An app may raise
+%% the same tag with anything beside it, and reporting that must not crash.
+app_raised_compile_error(Config) when is_list(Config) ->
+    Stacktrace = [{my_mod, go, 0, [{file, "src/my_mod.erl"}, {line, 7}]}],
+    [
+        begin
+            Text = arizona_error:format_text(error, {compile_error, What}, Stacktrace),
+            ?assertMatch({_, _}, binary:match(Text, ~"my_mod:7")),
+            ?assertMatch({_, _}, binary:match(Text, ~"compile_error"))
+        end
+     || What <- [foo, [], [{"a", ~"x"}]]
+    ].
 
 format_title_compile_error(Config) when is_list(Config) ->
     ?assertEqual(~"Compilation Error", arizona_error:format_title(error, {compile_error, []}, [])).

@@ -28,7 +28,10 @@
     view_state_same_id_in_two_processes/1,
     view_state_reads_by_pid/1,
     view_state_rejects_unknown_pid/1,
+    view_state_names_a_busy_process/1,
     view_state_names_the_keys/1,
+    view_state_bounds_the_keys/1,
+    view_state_lists_an_id_that_is_no_text/1,
     view_state_reads_one_key/1,
     view_state_reads_a_key_as_listed/1,
     view_state_reports_unknown_key/1,
@@ -99,7 +102,10 @@ all() ->
         view_state_same_id_in_two_processes,
         view_state_reads_by_pid,
         view_state_rejects_unknown_pid,
+        view_state_names_a_busy_process,
         view_state_names_the_keys,
+        view_state_bounds_the_keys,
+        view_state_lists_an_id_that_is_no_text,
         view_state_reads_one_key,
         view_state_reads_a_key_as_listed,
         view_state_reports_unknown_key,
@@ -573,6 +579,30 @@ view_state_rejects_unknown_pid(_Config) ->
         ]
     end).
 
+%% A view stuck in a callback is the one an agent looks for, so a reply that could
+%% not ask it says so instead of passing for complete. Read side by side, since each
+%% waits for the call's timeout.
+view_state_names_a_busy_process(_Config) ->
+    with_live_view(#{title => ~"Free tab"}, fun(Free) ->
+        with_live_view(fun(Busy) ->
+            ok = sys:suspend(Busy),
+            Page = #{~"view_id" => ~"page"},
+            [{reply, Listing, _}, {reply, View, _}, {error, ByPid, _}] = call_all([
+                #{}, Page, Page#{~"pid" => pid_text(Busy)}
+            ]),
+            [
+                ?assertMatch({_, _}, binary:match(Text, <<"did not answer: ", Pid/binary>>))
+             || Pid <- [pid_text(Busy)], Text <- [Listing, View, ByPid]
+            ],
+            ?assertMatch({_, _}, binary:match(View, ~"Free tab")),
+            %% Only the process asked for is waited for.
+            FreeArgs = Page#{~"pid" => pid_text(Free)},
+            {reply, Alone, _} = call(~"view_state", FreeArgs),
+            ?assertEqual(nomatch, binary:match(Alone, ~"did not answer")),
+            ok = sys:resume(Busy)
+        end)
+    end).
+
 %% The reply is the only place an agent can learn that a key can be read alone.
 view_state_names_the_keys(_Config) ->
     with_live_view(#{title => binary:copy(~"x", 10_000)}, fun(_Pid) ->
@@ -583,6 +613,22 @@ view_state_names_the_keys(_Config) ->
         <<_:Start/binary, Keys/binary>> = Text,
         ?assertMatch({_, _}, binary:match(Keys, ~"title")),
         ?assertMatch({_, _}, binary:match(Keys, ~"\"key\""))
+    end).
+
+view_state_bounds_the_keys(_Config) ->
+    Many = maps:from_keys([integer_to_binary(N) || N <- lists:seq(1, 10_000)], ~"v"),
+    with_live_view(arizona_many_keys, Many, fun(_Pid) ->
+        {reply, Text, _} = call(~"view_state", #{~"view_id" => ~"many"}),
+        ?assert(string:length(Text) < 10_000),
+        Args = #{~"view_id" => ~"many", ~"key" => ~"none"},
+        ?assert(string:length(error_message(call(~"view_state", Args))) < 10_000)
+    end).
+
+view_state_lists_an_id_that_is_no_text(_Config) ->
+    with_live_view(arizona_many_keys, #{id => 7}, fun(_Pid) ->
+        {reply, Text, _} = call(~"view_state", #{}),
+        ?assertMatch({_, _}, binary:match(Text, ~"7 (arizona_many_keys)")),
+        ?assertMatch({reply, _, _}, call(~"view_state", #{~"view_id" => ~"7"}))
     end).
 
 view_state_reads_one_key(_Config) ->
@@ -728,7 +774,8 @@ render_component_failure_names_the_line(_Config) ->
     ?assertMatch({match, _}, re:run(Message, ~"arizona_crashable\\.erl:[0-9]+")).
 
 %% A slot that fails outside its template's code has no frame there: only the
-%% reason names the template line, and the missing key.
+%% reason names the template line, and the missing key. A guard: the report must not
+%% take the reason's place.
 render_component_failure_names_the_template_line(_Config) ->
     Args = #{~"module" => ~"arizona_layout", ~"bindings" => #{~"title" => ~"Hi"}},
     {error, Message, _} = call(~"render_component", Args),
@@ -828,6 +875,15 @@ call(Tool, Args) ->
 
 call(Tool, Args, State) ->
     arizona_dev_mcp:handle_tool(Tool, Args, ctx(), State).
+
+call_all(ArgsList) ->
+    Calls = [spawn_monitor(fun() -> exit({done, call(~"view_state", A)}) end) || A <- ArgsList],
+    [
+        receive
+            {'DOWN', Ref, process, Pid, {done, Answer}} -> Answer
+        end
+     || {Pid, Ref} <- Calls
+    ].
 
 %% The exact step the response path takes with a tool's reply, and the one that
 %% used to raise -- taking the connection with it -- on a latin1 binary.

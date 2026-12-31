@@ -27,12 +27,12 @@ Tools:
 - `view_state` -- what a live view currently believes: its bindings, by view id
   (omit the id to list the live views, their processes and their child views;
   `pid` picks one when several tabs hold the same id, `key` reads one binding
-  with more room). The counterpart to `get_logs`: that answers what happened,
+  with more room; a process too busy to answer is named). The counterpart to `get_logs`: that answers what happened,
   this answers what the view thinks now, which is how a slot rendering a stale
   value gets separated from a slot with no dependency.
 - `app_info` -- Arizona version, OTP release, node, process count.
 - `render_component` -- render a component to HTML with given bindings; a failure
-  answers the crash report, with the file and line of each stack frame.
+  answers the reason and the stack, with file and line where a frame has them.
 - `reload` -- **force a compile+reload sync now** (recompile via `rebar_agent`
   under `rebar3 shell`, then reload any module whose beam on disk differs from
   the loaded code) -- the action to take when `reloader_status` reports drift.
@@ -507,79 +507,68 @@ view_state(Args) ->
     end.
 
 view_state(undefined, undefined, undefined) ->
-    case live_infos() of
-        [] ->
+    case live_pages(undefined) of
+        {[], []} ->
             %% Distinguish "nothing mounted" from a broken tool: a live view
             %% exists only while a browser holds the WebSocket open.
             {ok, ~"(no live views -- a view exists only while a page holds its WebSocket)"};
-        Infos ->
-            {ok, fmt("~ts", [[summarize_view(Info) || Info <- Infos]])}
+        {Pages, Silent} ->
+            {ok, fmt("~ts~ts", [[summarize_page(Page) || Page <- Pages], silent_note(Silent)])}
     end;
 view_state(undefined, undefined, _Key) ->
     {error, ~"key needs a view_id"};
 view_state(undefined, _PidText, _Key) ->
     {error, ~"pid needs a view_id"};
 view_state(ViewId, PidText, Key) ->
-    case [Info || Info <- live_infos(), holds_view(Info, ViewId), in_process(Info, PidText)] of
+    {Pages, Silent} = live_pages(PidText),
+    Note = silent_note(Silent),
+    case [{Pid, View} || {Pid, Views} <- Pages, {Id, _, _} = View <- Views, Id =:= ViewId] of
         [] ->
             {error,
-                fmt("no live view ~ts; call view_state with no arguments to list them", [
-                    describe_target(ViewId, PidText)
+                fmt("no live view ~ts; call view_state with no arguments to list them~n~ts", [
+                    describe_target(ViewId, PidText), Note
                 ])};
-        [Info] ->
-            read_view(Info, ViewId, Key);
-        Infos ->
+        [{Pid, View}] ->
+            read_view(Pid, View, Key, Note);
+        Found ->
             %% Two tabs on one page. Either answer alone would pass for the only one.
             {error,
-                fmt("several processes hold view ~tp: ~ts; pass one as \"pid\"", [
-                    ViewId, lists:join(", ", [Pid || #{pid := Pid} <:- Infos])
+                fmt("several processes hold view ~tp: ~ts; pass one as \"pid\"~n~ts", [
+                    ViewId, lists:join(", ", [Pid || {Pid, _} <:- Found]), Note
                 ])}
     end.
 
 describe_target(ViewId, undefined) -> fmt("~tp", [ViewId]);
 describe_target(ViewId, PidText) -> fmt("~tp in process ~ts", [ViewId, PidText]).
 
-summarize_view(#{pid := Pid, id := Id, handler := Handler, views := Views}) ->
-    fmt("~ts (~ts) in process ~ts~ts~n", [Id, Handler, Pid, summarize_child_views(Views)]).
+%% A view stuck in a callback may be the very one looked for.
+silent_note([]) -> ~"";
+silent_note(Silent) -> fmt("[busy, did not answer: ~ts]", [lists:join(", ", Silent)]).
 
-summarize_child_views(Views) when map_size(Views) =:= 0 ->
+summarize_page({Pid, [{Id, Handler, _} | Children]}) ->
+    fmt("~ts (~ts) in process ~ts~ts~n", [Id, Handler, Pid, summarize_child_views(Children)]).
+
+summarize_child_views([]) ->
     ~"";
-summarize_child_views(Views) ->
-    fmt(" -- child views: ~ts", [lists:join(", ", maps:keys(Views))]).
-
-holds_view(#{id := Id}, Id) ->
-    true;
-holds_view(#{views := Views}, ViewId) ->
-    is_map_key(ViewId, Views).
-
-%% Compared as text, so an argument that names no process simply matches none.
-in_process(_Info, undefined) -> true;
-in_process(#{pid := Pid}, PidText) -> Pid =:= PidText.
-
-read_view(#{pid := Pid, id := Id, handler := Handler, bindings := Bindings}, Id, Key) ->
-    format_view(Id, Handler, Pid, Bindings, Key);
-read_view(#{pid := Pid, views := Views}, ViewId, Key) ->
-    #{ViewId := #{handler := Handler, bindings := Bindings}} = Views,
-    format_view(ViewId, Handler, Pid, Bindings, Key).
+summarize_child_views(Children) ->
+    fmt(" -- child views: ~ts", [lists:join(", ", [Id || {Id, _, _} <:- Children])]).
 
 %% Bounded: a binding can hold a whole stream or a large map, and an agent pays
 %% for every character of it. The cut falls anywhere in the term, so the keys
 %% trail it, naming the argument that reads one of them with more room.
-format_view(ViewId, Handler, Pid, Bindings, undefined) ->
+read_view(Pid, {ViewId, Handler, Bindings}, undefined, Note) ->
     {ok,
-        fmt("view ~ts (~ts) in process ~ts bindings:~n~ts~n[keys: ~ts -- pass one as \"key\"]", [
-            ViewId,
-            Handler,
-            Pid,
-            fmt("~tp", [Bindings], [{chars_limit, 4_000}]),
-            format_keys(Bindings)
-        ])};
-format_view(ViewId, Handler, Pid, Bindings, Key) ->
-    case [Value || K := Value <- Bindings, key_text(K) =:= Key] of
+        fmt(
+            "view ~ts (~ts) in process ~ts bindings:~n~ts~n"
+            "[keys: ~ts -- pass one as \"key\"]~n~ts",
+            [ViewId, Handler, Pid, format_term(Bindings, 4_000), format_keys(Bindings), Note]
+        )};
+read_view(Pid, {ViewId, Handler, Bindings}, Key, Note) ->
+    case [Value || K := Value <- Bindings, term_text(K) =:= Key] of
         [Value | _] ->
             {ok,
-                fmt("view ~ts (~ts) in process ~ts binding ~ts:~n~ts", [
-                    ViewId, Handler, Pid, Key, fmt("~tp", [Value], [{chars_limit, 20_000}])
+                fmt("view ~ts (~ts) in process ~ts binding ~ts:~n~ts~n~ts", [
+                    ViewId, Handler, Pid, Key, format_term(Value, 20_000), Note
                 ])};
         [] ->
             {error,
@@ -588,40 +577,64 @@ format_view(ViewId, Handler, Pid, Bindings, Key) ->
                 ])}
     end.
 
+format_term(Term, Limit) ->
+    fmt("~tp", [Term], [{chars_limit, Limit}]).
+
 format_keys(Bindings) ->
-    lists:join(", ", lists:sort([key_text(K) || K := _ <- Bindings])).
-
-%% What the keys are listed as is what `key` takes, for a key that is no atom too.
-key_text(Key) when is_atom(Key) -> atom_to_binary(Key);
-key_text(Key) -> fmt("~0tp", [Key]).
-
-live_infos() ->
-    [Info || Pid <- erlang:processes(), {ok, Info} <- [live_info(Pid)]].
-
-%% A scan races every process it inspects: one can exit between `processes/0` and
-%% the read, and a view busy in a long callback will not answer within the call's
-%% timeout. Neither is a bug in the view being looked at, so skip it rather than
-%% failing the whole listing -- the other views are still worth reporting.
-live_info(Pid) ->
-    case erlang:process_info(Pid, dictionary) of
-        {dictionary, Dict} -> live_info_if_live(Pid, Dict);
-        undefined -> error
+    Keys = fmt("~ts", [lists:join(", ", lists:sort([term_text(K) || K := _ <- Bindings]))]),
+    case string:slice(Keys, 0, 2_000) of
+        Keys -> Keys;
+        Start -> fmt("~ts... (~b in all)", [Start, map_size(Bindings)])
     end.
 
-live_info_if_live(Pid, Dict) ->
-    case lists:keyfind('$initial_call', 1, Dict) of
-        {'$initial_call', {arizona_live, init, 1}} ->
-            try
-                %% The view id is the root's `id` binding. `arizona_live` has no
-                %% reason to know this tool addresses views by it, so the lookup
-                %% belongs here rather than in its reply.
-                #{bindings := Bindings} = ViewState = arizona_live:view_state(Pid),
-                {ok, ViewState#{pid => fmt("~p", [Pid]), id => maps:get(id, Bindings)}}
-            catch
-                _:_ -> error
-            end;
-        _ ->
-            error
+%% A binding key or a view id as it is listed, which is also what the arguments take,
+%% for one that is neither an atom nor text too.
+term_text(Term) when is_atom(Term) -> atom_to_binary(Term);
+term_text(Term) -> fmt("~0tp", [Term]).
+
+view_id_text(ViewId) when is_binary(ViewId) -> ViewId;
+view_id_text(ViewId) -> term_text(ViewId).
+
+%% The live pages as `{Pid, [Root | Children]}`, and the live processes that gave no
+%% answer. With a pid only that process is asked. It is compared as text, so one that
+%% names no process simply matches none.
+live_pages(PidText) ->
+    Pids = [
+        {Text, Pid}
+     || Pid <- erlang:processes(),
+        is_live(Pid),
+        Text <- [fmt("~p", [Pid])],
+        PidText =:= undefined orelse PidText =:= Text
+    ],
+    Answers = [{Text, ask_views(Pid)} || {Text, Pid} <:- Pids],
+    {[{Text, Views} || {Text, {ok, Views}} <- Answers], [Text || {Text, silent} <- Answers]}.
+
+is_live(Pid) ->
+    case erlang:process_info(Pid, dictionary) of
+        {dictionary, Dict} ->
+            {'$initial_call', {arizona_live, init, 1}} =:= lists:keyfind('$initial_call', 1, Dict);
+        undefined ->
+            false
+    end.
+
+%% A scan races every process it inspects: one can exit before the read, or not have
+%% mounted yet and hold no `id`. Neither is worth failing the whole listing for. One
+%% busy in a long callback does not answer within the call's timeout, and is told apart.
+ask_views(Pid) ->
+    try
+        %% The view id is the root's `id` binding. `arizona_live` has no
+        %% reason to know this tool addresses views by it, so the lookup
+        %% belongs here rather than in its reply.
+        #{handler := Handler, bindings := #{id := Id} = Bindings, views := Views} =
+            arizona_live:view_state(Pid),
+        Children = [
+            {view_id_text(ChildId), H, B}
+         || ChildId := #{handler := H, bindings := B} <- Views
+        ],
+        {ok, [{view_id_text(Id), Handler, Bindings} | lists:sort(Children)]}
+    catch
+        exit:{timeout, _} -> silent;
+        _:_ -> gone
     end.
 
 app_info() ->
@@ -672,7 +685,7 @@ module_function_arg_schema() ->
     }.
 
 %% Resolve the `module` argument to a loaded module, then run `Fun`. A missing
-%% or mistyped argument, or a name that isn't an already-known module, answers
+%% or mistyped argument, or a name that is no module on the code path, answers
 %% in-band rather than crashing.
 with_module(Args, Fun) ->
     maybe
