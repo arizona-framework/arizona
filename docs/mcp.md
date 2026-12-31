@@ -111,16 +111,15 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
 - `get_logs` -- recent log output from the running node, filtered by `tail`, `level`, `grep` and
   `since`. Each reply ends with a cursor; passing it back as `since` returns only what was logged
   after that read, so a loop that checks the logs after every action stops re-reading its own
-  previous window.
-  An agent driving the node has no terminal, so without this a crash report -- the one artifact
-  naming the module and line -- is unreadable, and a live process dying on every interaction reads
-  back as a healthy app. Output produced by the MCP's own tool calls is excluded, so an `eval` that
-  logs does not come back as the app's behaviour. Backed by a bounded ring
-  (`arizona_dev_log`) installed on the first MCP session, so a node that never mounts this route
-  captures nothing. It shows whatever the app's own logger level already allows: `logger` applies
-  the primary level before any handler, so capturing below it would mean raising the app's level --
-  changing the system in order to observe it. Crash reports are `error`, so the case this exists
-  for is unaffected.
+  previous window. An agent driving the node has no terminal, so without this a crash report --
+  the one artifact naming the module and line -- is unreadable, and a live process dying on every
+  interaction reads back as a healthy app. Output produced by the MCP's own tool calls is
+  excluded, so an `eval` that logs does not come back as the app's behaviour. Backed by a bounded
+  ring (`arizona_dev_log`) installed with the listener that serves this route, so a node without
+  one captures nothing and what was logged before an agent connected is there. It shows whatever
+  the app's own logger level already allows: `logger` applies the primary level before any
+  handler, so capturing below it would mean raising the app's level -- changing the system in
+  order to observe it. Crash reports are `error`, so the case this exists for is unaffected.
 - `view_state` -- a live view's current bindings, by `view_id`; omit it to list the live views,
   the process of each and their child views. Two tabs on one page hold the same id in two
   processes: the reply then names both, and `pid` picks one. Long state is cut, so the reply ends

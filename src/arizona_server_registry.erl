@@ -149,8 +149,12 @@ refresh_dev_signals() ->
     Routes = lists:append(maps:values(listeners())),
     ok = refresh_reload_url(reload_paths(Routes)),
     case [Path || {mcp, Path, arizona_dev_mcp, _Opts} <- Routes] of
-        [] -> set(arizona_dev_mcp_route, undefined);
-        [_ | _] -> set(arizona_dev_mcp_route, true)
+        [] ->
+            set(arizona_dev_mcp_route, undefined);
+        [_ | _] ->
+            %% Its `get_logs` is asked for what happened before the agent connected.
+            ok = arizona_dev_log:install(),
+            set(arizona_dev_mcp_route, true)
     end.
 
 reload_paths(Routes) ->

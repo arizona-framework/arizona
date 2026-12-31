@@ -21,15 +21,15 @@ gates:
 - The **table** is created by `arizona_sup:init/1` (`create_table/0`) so it is
   owned by a process that spans the node's lifetime, the same reason the
   reloader's beam-facts cache lives there. An empty table costs nothing.
-- The **handler** is installed by `arizona_dev_mcp:init/1` (`install/0`), so
-  only an app that actually mounts the dev MCP route pays the per-event write.
+- The **handler** is installed (`install/0`) as a listener that serves the dev MCP
+  route comes up, so only an app that mounts it pays the per-event write.
   A production node that never mounts `/mcp` captures nothing. It is removed
   again by `arizona_app:prep_stop/1` (`uninstall/0`), before the table's owner
   goes down.
 
-The consequence worth knowing: capture starts at the first MCP session, not at
-boot. Events logged before an agent first connects are not in the buffer. Call
-`install/0` from your own dev boot code if you need coverage from startup.
+The consequence worth knowing: capture starts with that listener, not at boot.
+Call `install/0` from your own dev boot code, after Arizona started, if you need
+what is logged between the two.
 
 ## Level
 
@@ -124,18 +124,23 @@ create_table() ->
     ok.
 
 -doc """
-Installs the `logger` handler. Idempotent, so every MCP session can call it
-without checking whether an earlier one already did.
+Installs the `logger` handler. Idempotent, so every listener and MCP session can
+call it without checking whether an earlier one already did.
 
-Expects `create_table/0` to have run, which `arizona_sup:init/1` does: the
-handler writes on every log event, so installing it without the table would
-leave `logger` removing it again at the first one.
+Does nothing without the table (`create_table/0`), so on a node where Arizona has
+not started: the handler writes on every log event, and `logger` would remove it
+again, with a report, at the first one.
 """.
 -spec install() -> ok.
 install() ->
-    case logger:add_handler(?TABLE, ?MODULE, #{}) of
-        ok -> ok;
-        {error, {already_exist, _}} -> ok
+    case ets:whereis(?TABLE) of
+        undefined ->
+            ok;
+        _ ->
+            case logger:add_handler(?TABLE, ?MODULE, #{}) of
+                ok -> ok;
+                {error, {already_exist, _}} -> ok
+            end
     end.
 
 -doc """

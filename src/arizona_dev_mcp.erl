@@ -143,10 +143,8 @@ init(_InitParams) ->
     %% `eval` is always available; the dev route's localhost-only gate
     %% (`allow_remote_access => false`, enforced by the MCP handler) is what keeps
     %% its RCE off the network, so there is nothing to configure here.
-    %%
-    %% The log ring's handler is installed here rather than at boot so only an
-    %% app that mounts this route pays the per-event write. Idempotent, so every
-    %% session can call it.
+    %%    %% A listener that serves this route installed the log ring's handler as it came
+    %% up. For one whose adapter reported no routes it is installed here.
     ok = arizona_dev_log:install(),
     {ok, #{name => ~"arizona_dev", version => ~"0.1.0", instructions => instructions()},
         #{tools => #{}, resources => #{}}, #{bindings => erl_eval:new_bindings()}}.
@@ -658,7 +656,19 @@ live_pages(PidText) ->
         Text <- [fmt("~p", [Pid])],
         PidText =:= undefined orelse PidText =:= Text
     ],
-    Answers = [{Text, ask_views(Pid)} || {Text, Pid} <:- Pids],
+    %% All at once, as each busy one takes the call's whole timeout.
+    Asked = [
+        {Text, spawn_monitor(fun() -> exit({views, ask_views(Pid)}) end)}
+     || {Text, Pid} <:- Pids
+    ],
+    Answers = [
+        {Text,
+            receive
+                {'DOWN', Ref, process, Asker, {views, Answer}} -> Answer
+            after 10_000 -> silent
+            end}
+     || {Text, {Asker, Ref}} <:- Asked
+    ],
     {[{Text, Views} || {Text, {ok, Views}} <- Answers], [Text || {Text, silent} <- Answers]}.
 
 is_live(Pid) ->
@@ -710,10 +720,7 @@ render_component(Module, BindingsJson) ->
                 {ok, iolist_to_binary(render_html(Kind, Module, to_atom_bindings(BindingsJson)))}
             catch
                 Class:Reason:Stacktrace ->
-                    %% The reason as it is, ahead of the report: it names the template
-                    %% line of the failing slot, which no stack frame may hold.
-                    Report = arizona_error:format_text(Class, Reason, Stacktrace),
-                    {error, fmt("render failed: ~p: ~tp~n~n~ts", [Class, Reason, Report])}
+                    {error, <<"render failed: ", (crash_text(Class, Reason, Stacktrace))/binary>>}
             end
     end.
 
@@ -918,11 +925,26 @@ eval_code(Code, Bindings) ->
     try
         {ok, Tokens, _} = erl_scan:string(ensure_dot(unicode:characters_to_list(Code, utf8))),
         {ok, Exprs} = erl_parse:parse_exprs(Tokens),
-        {value, Value, NewBindings} = erl_eval:exprs(Exprs, Bindings),
-        {ok, Value, NewBindings}
+        Exprs
+    of
+        Parsed -> eval_exprs(Parsed, Bindings)
     catch
         Class:Reason -> {error, fmt("~p: ~tp", [Class, Reason])}
     end.
+
+eval_exprs(Exprs, Bindings) ->
+    try
+        {value, Value, NewBindings} = erl_eval:exprs(Exprs, Bindings),
+        {ok, Value, NewBindings}
+    catch
+        Class:Reason:Stacktrace -> {error, crash_text(Class, Reason, Stacktrace)}
+    end.
+
+%% The reason as it is, ahead of the report: it names the template line of a failing
+%% slot, which no stack frame may hold.
+crash_text(Class, Reason, Stacktrace) ->
+    Report = arizona_error:format_text(Class, Reason, Stacktrace),
+    fmt("~p: ~tp~n~n~ts", [Class, Reason, Report]).
 
 ensure_dot(Str) ->
     case lists:reverse(string:trim(Str)) of

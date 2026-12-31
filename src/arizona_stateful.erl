@@ -255,9 +255,9 @@ handler's template churns often.
 Initializes a stateful instance. Called once when the framework
 mounts the handler.
 
-Returns `{Bindings, Resets}` where `Resets` is reapplied after every
-subsequent `handle_event/3` / `handle_info/2` to clear transient
-fields. Use the empty map `#{}` if you have nothing to reset.
+Returns `{Bindings, Resets}`. `Resets` is put over the bindings once, after the
+first render: the page shows the value that render had, the bindings hold the reset.
+Use the empty map `#{}` if you have nothing to reset.
 
 There is no effects channel here, because `mount/1` also runs on the
 request-free SSR path where no client exists to receive one. Self-cast to
