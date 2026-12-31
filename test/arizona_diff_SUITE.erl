@@ -1605,7 +1605,7 @@ no_diff_same_template_skips_eval(Config) when is_list(Config) ->
     Bindings0 = #{title => <<"A">>, n => 1, content => <<"old">>},
     {_, Snap0, V0} = arizona_render:render(T(Bindings0), #{}),
     Bindings1 = #{title => <<"B">>, n => 2, content => <<"new">>},
-    Changed = compute_changed(Bindings0, Bindings1),
+    Changed = arizona_changed:between(Bindings0, Bindings1),
     {Ops, Snap1, _} = arizona_diff:diff(T(Bindings1), Snap0, V0, Changed),
     ?assertEqual([[?OP_TEXT, <<"0">>, <<"B">>]], Ops),
     %% Its inner az is namespaced by content slot `1` (scope_slot), so it reads
@@ -1616,7 +1616,7 @@ no_diff_same_template_skips_eval(Config) when is_list(Config) ->
     Bindings2 = Bindings0#{n => 3, inner => <<"other">>},
     ?assertMatch(
         {[[?OP_TEXT, <<"1">>, _]], _, _},
-        arizona_diff:diff(T(Bindings2), Snap0, V0, compute_changed(Bindings0, Bindings2))
+        arizona_diff:diff(T(Bindings2), Snap0, V0, arizona_changed:between(Bindings0, Bindings2))
     ).
 
 no_diff_stateful_child_keeps_state(Config) when is_list(Config) ->
@@ -1795,7 +1795,7 @@ diff_no_diff_stateful_child_diff4(Config) when is_list(Config) ->
         ],
         f => <<"test">>
     },
-    Changed = compute_changed(Bindings0, Bindings1),
+    Changed = arizona_changed:between(Bindings0, Bindings1),
     {Ops, Snap1, _Views1} = arizona_diff:diff(T1, Snap0, Views0, Changed),
     %% Only title op, no child ops
     ?assertEqual([[?OP_TEXT, <<"0">>, <<"New Title">>]], Ops),
@@ -1827,7 +1827,7 @@ local_dep_aware_skip(Config) when is_list(Config) ->
         f => <<"test">>,
         backend => arizona_html
     },
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(T1, Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -2868,7 +2868,7 @@ markerless_stream_diff(Mutate) ->
         ],
         f => <<"p">>
     },
-    Changed = compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     Ops.
 
@@ -2988,18 +2988,6 @@ cond_term_has(Map, Needle) when is_map(Map) ->
     cond_term_has(maps:values(Map), Needle);
 cond_term_has(_Other, _Needle) ->
     false.
-
-%% Mirrors arizona_live:compute_changed/2 for unit tests
-compute_changed(OldBindings, NewBindings) ->
-    maps:filter(
-        fun(K, V) ->
-            case OldBindings of
-                #{K := V} -> false;
-                #{} -> true
-            end
-        end,
-        NewBindings
-    ).
 
 diff_stream_unchanged_snapshot_pair_no_ops(Config) when is_list(Config) ->
     %% Two stream-`?each` snapshots compared snapshot-against-snapshot rather

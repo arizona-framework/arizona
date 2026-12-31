@@ -589,7 +589,7 @@ diff_stream_insert_op(Config) when is_list(Config) ->
     {_, Snap0, V0} = arizona_render:render(arizona_json_list:render(B0), #{}),
     B1 = arizona_stream:clear_stream_pending(B0, arizona_stream:stream_keys(B0)),
     {B2, _, _} = arizona_json_list:handle_event(~"add", #{~"id" => 1, ~"text" => ~"First"}, B1),
-    Changed = compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(arizona_json_list:render(B2), Snap0, V0, Changed),
     ?assertMatch([[?OP_INSERT, _Az, ~"1", -1, _Payload]], Ops),
     [[_, _, _, _, Payload]] = Ops,
@@ -604,7 +604,7 @@ diff_stream_remove_op(Config) when is_list(Config) ->
     {_, Snap0, V0} = arizona_render:render(arizona_json_list:render(B0), #{}),
     B1 = arizona_stream:clear_stream_pending(B0, arizona_stream:stream_keys(B0)),
     {B2, _, _} = arizona_json_list:handle_event(~"remove", #{~"id" => 1}, B1),
-    Changed = compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(arizona_json_list:render(B2), Snap0, V0, Changed),
     ?assertMatch([[?OP_REMOVE, _Az, ~"1"]], Ops).
 
@@ -614,7 +614,7 @@ diff_stream_move_op(Config) when is_list(Config) ->
     {_, Snap0, V0} = arizona_render:render(arizona_json_list:render(B0), #{}),
     B1 = arizona_stream:clear_stream_pending(B0, arizona_stream:stream_keys(B0)),
     {B2, _, _} = arizona_json_list:handle_event(~"move", #{~"id" => 2, ~"pos" => 0}, B1),
-    Changed = compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(arizona_json_list:render(B2), Snap0, V0, Changed),
     ?assertMatch([[?OP_MOVE, _Az, ~"2", _Ref]], Ops).
 
@@ -778,18 +778,6 @@ flatten_child(#{~"children" := _} = Node) ->
     [flatten(Node)];
 flatten_child(Other) ->
     [Other].
-
-%% Mirrors arizona_live:compute_changed/2: the bindings whose value changed.
-compute_changed(OldBindings, NewBindings) ->
-    maps:filter(
-        fun(K, V) ->
-            case OldBindings of
-                #{K := V} -> false;
-                #{} -> true
-            end
-        end,
-        NewBindings
-    ).
 
 bool_prop_module(Name) ->
     compile_module(

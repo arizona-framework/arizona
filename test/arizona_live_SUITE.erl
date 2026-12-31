@@ -4202,7 +4202,7 @@ removed_binding_updates_its_slots(Config) when is_list(Config) ->
     ],
     ok = arizona_live:stop(Pid).
 
-%% Only the readers of what went are evaluated again, and only once.
+%% The other slots send nothing, and a later event does not send the removed one's again.
 removed_binding_leaves_other_slots_alone(Config) when is_list(Config) ->
     {ok, Pid} = arizona_live:start_link(arizona_removed_binding, #{}, undefined, []),
     _ = arizona_live:mount_and_render(Pid),

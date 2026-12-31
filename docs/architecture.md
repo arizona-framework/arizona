@@ -1792,9 +1792,9 @@ new handler omits from its mount return
   `handler`, view id, and child views all survive. Returns `{ok, Ops, Effects}` -- the diff ops
   plus the reaction's effects (`handle_update`'s, folded with any child's). Mirrors
   `handle_root_event`, but the reaction is `handle_update` instead of `handle_event`
-- `dev_info/1(Pid)` -- a live process's current view state for dev-time introspection (root
-  handler/bindings plus each child view's), read via `sys:get_state/1` so a wedged view still
-  answers and nothing is added to the process's own protocol. Backs the dev MCP's `view_state`.
+- `view_state/1(Pid)` -- a live process's current view state for dev-time introspection (root
+  handler/bindings plus each child view's). A call with a timeout of 5 seconds, so a view busy in
+  a callback times the reader out. Backs the dev MCP's `view_state`.
 - `disconnect/2` -- `disconnect(Pid, Effects)` ends the page from outside: `Effects` are pushed, then
   the process stops with `{shutdown, disconnect}` and the socket closes 1000. Effects that cannot be
   encoded raise in the caller. Before the first mount (a deferred reconnect resync) the effects ship
