@@ -251,11 +251,10 @@ an `{arizona_loc, Loc, Reason}` wrapper stripped first.
     Stacktrace :: erlang:stacktrace().
 format_reason(_Class, {compile_error, []}, []) ->
     unicode:characters_to_binary([
-        "The compile failed, but none of the files that changed reproduce the error,\n",
-        "so there is nothing to show here.\n\n",
-        "The failure is in a file this reload did not compile -- a dependency, or a\n",
-        "file the watcher did not report. Its diagnostics went to the console running\n",
-        "the server; read them there."
+        "The compile failed, but no .erl file of the project shows the error, so there is\n",
+        "nothing to show here.\n\n",
+        "It may be in a dependency, in a .yrl, .xrl or .app.src file, or in rebar.config.\n",
+        "Its diagnostics went to the console running the server; read them there."
     ]);
 format_reason(_Class, {compile_error, Errors}, []) ->
     unicode:characters_to_binary(

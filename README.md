@@ -300,11 +300,12 @@ with `bad term` -- reported at line 1 whatever line the expression is on, since 
 one term. Wrap a parameterised step in a named 2-arity function, or declare the routes in Erlang
 instead; see _Declaring steps_ in `arizona_middleware`.
 
-`rebar3 shell` reloads dependency modules on recompile. If that logs a `SUPERVISOR REPORT` for
-the listener every time you save, add `{app_reload_blacklist, [roadrunner]}` to the `shell` block:
-reloading a module purges its old code, which kills any process still lingering in it -- a
-listener sits blocked in its own loop, so it is exactly that. Arizona's own reloader reads the
-same option.
+`rebar3 shell` reloads dependency modules on recompile, and reloading a module purges its old code,
+which kills any process still lingering in it: a listener, which sits blocked in its own loop, with
+a `SUPERVISOR REPORT` at every save, or a tool call of the development MCP server. So add
+`{app_reload_blacklist, [roadrunner, arizona, arizona_watcher_fs, fs]}` to the `shell` block (leave
+out `arizona` when you work on Arizona itself in that shell). Arizona's own reloader reads the same
+option.
 
 ### 5. Run it
 

@@ -75,12 +75,16 @@ recompile would otherwise log a supervisor report.
 %% (arizona_terminal's sessions).
 -ignore_xref([leave/1]).
 -ignore_xref({rebar_agent, do, 1}).
+-ignore_xref({rebar3, init_config, 0}).
 -ignore_xref({rebar_app_discover, do, 2}).
 -ignore_xref({rebar_app_info, dir, 1}).
 -ignore_xref({rebar_app_info, opts, 1}).
 -ignore_xref({rebar_dir, all_src_dirs, 1}).
 -ignore_xref({rebar_dir, lib_dirs, 1}).
+-ignore_xref({rebar_dir, recursive, 2}).
 -ignore_xref({rebar_opts, erl_opts, 1}).
+-ignore_xref({rebar_state, apply_profiles, 2}).
+-ignore_xref({rebar_state, current_profiles, 1}).
 -ignore_xref({rebar_state, get, 3}).
 -ignore_xref({rebar_state, project_apps, 1}).
 
@@ -340,16 +344,21 @@ agent_compile() ->
                     clear_error(),
                     {ok, true};
                 {error, _Reason} ->
-                    %% The reason names nothing (`{throw, rebar_abort}`). A source newer
-                    %% than its beam can have broken the build, or one without: rebar3
-                    %% leaves none for a module that failed, whatever broke it.
-                    Sources = project_sources(),
-                    Unbuilt = [F || F := _ <- Sources, mtime(F) >= beam_mtime(F)],
-                    %% The wave is the whole project, so what an earlier one found and is
-                    %% built since is dropped.
-                    stash_wave(maps:keys(Sources), collect_errors(Unbuilt, Sources), true)
+                    %% The reason names nothing (`{throw, rebar_abort}`).
+                    build_failed([])
             end
     end.
+
+%% Finds what broke the project: the files of the wave, and each source newer than its
+%% beam or without one, since rebar3 leaves none for a module that failed, whatever broke
+%% it. These are all, so what was found before is dropped: a file mended or deleted since
+%% is no error.
+build_failed(Wave) ->
+    Sources = project_sources(),
+    Unbuilt = [F || F := _ <- Sources, mtime(F) >= beam_mtime(F)],
+    Files = lists:usort(Wave ++ Unbuilt),
+    ok = clear_error(),
+    stash_wave(Files, collect_errors(Files, Sources), true).
 
 beam_mtime(File) ->
     case code:where_is_file(filename:basename(File, ".erl") ++ ".beam") of
@@ -427,18 +436,22 @@ shell_blacklist() ->
     end.
 
 %% Each source of the project's own applications, with the options rebar3 compiles it
-%% with. The agent keeps no list of applications after a compile, so rebar3 is asked to
-%% find them again. As forgiving as `shell_blacklist/0`.
+%% with. The agent reads rebar.config again for each compile, but goes back to the state
+%% before after one that failed, so it is read here the way the agent does. As forgiving
+%% as `shell_blacklist/0`.
 project_sources() ->
     try
-        RState = rebar_state(),
+        Profiles = erlang:apply(rebar_state, current_profiles, [rebar_state()]),
+        RState = erlang:apply(rebar_state, apply_profiles, [
+            erlang:apply(rebar3, init_config, []), Profiles
+        ]),
         LibDirs = erlang:apply(rebar_dir, lib_dirs, [RState]),
         Found = erlang:apply(rebar_app_discover, do, [RState, LibDirs]),
         #{
             File => Opts
          || App <- erlang:apply(rebar_state, project_apps, [Found]),
-            {SrcDir, Opts} <- app_source_dirs(App),
-            File <- wildcard(SrcDir, "**/*.erl")
+            {SrcDir, Pattern, Opts} <- app_source_dirs(App),
+            File <- wildcard(SrcDir, Pattern)
         }
     catch
         _Class:_Reason ->
@@ -450,20 +463,25 @@ project_sources() ->
 app_source_dirs(App) ->
     AppDir = erlang:apply(rebar_app_info, dir, [App]),
     AppOpts = erlang:apply(rebar_app_info, opts, [App]),
-    SrcDirs = [
-        filename:join(AppDir, Dir)
-     || Dir <- erlang:apply(rebar_dir, all_src_dirs, [AppOpts])
-    ],
+    Dirs = erlang:apply(rebar_dir, all_src_dirs, [AppOpts]),
+    SrcDirs = [filename:join(AppDir, Dir) || Dir <- Dirs],
     Below = [Dir || SrcDir <- SrcDirs, Dir <- wildcard(SrcDir, "**"), filelib:is_dir(Dir)],
     Includes = [{i, D} || D <- [filename:join(AppDir, "include"), AppDir | SrcDirs ++ Below]],
     Opts = filter_opts(erlang:apply(rebar_opts, erl_opts, [AppOpts])) ++ Includes,
-    [{SrcDir, Opts} || SrcDir <- SrcDirs].
+    [{filename:join(AppDir, Dir), pattern(AppOpts, Dir), Opts} || Dir <- Dirs].
+
+pattern(AppOpts, Dir) ->
+    case erlang:apply(rebar_dir, recursive, [AppOpts, Dir]) of
+        true -> "**/*.erl";
+        false -> "*.erl"
+    end.
 
 wildcard(Dir, Pattern) ->
     [filename:join(Dir, File) || File <- filelib:wildcard(Pattern, Dir)].
 
 rebar_state() ->
-    {state, RState, _Cwd, _ShowWarning} = sys:get_state(rebar_agent),
+    %% Longer than the default: a compile of somebody else's may be under way.
+    {state, RState, _Cwd, _ShowWarning} = sys:get_state(rebar_agent, 30_000),
     RState.
 
 blacklisted(_Mod, []) ->
@@ -492,7 +510,7 @@ rebar3_compile(ErlFiles) ->
         ok ->
             clear_error();
         {error, _} ->
-            stash_wave(ErlFiles, collect_errors(ErlFiles, project_sources()), true)
+            build_failed(ErlFiles)
     end.
 
 %% Direct compile:file fallback when rebar3 is not available, returning the

@@ -428,14 +428,7 @@ reload() ->
             {error, compile_error_text(Errors)}
     end.
 
-%% File, line and message, as the error page has them.
-compile_error_text([]) ->
-    ~"""
-    compile error
-    The compile failed, but no .erl file of the project shows the error. It may be in a
-    dependency, in a .yrl, .xrl or .app.src file, or in rebar.config. Read it in the output
-    of `rebar3 shell`.
-    """;
+%% File, line and message, or where to look for them, as the error page has it.
 compile_error_text(Errors) ->
     <<"compile error\n", (arizona_error:format_reason(error, {compile_error, Errors}, []))/binary>>.
 

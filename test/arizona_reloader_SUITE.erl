@@ -57,7 +57,7 @@
     agent_success_clears_every_error/1,
     agent_failure_stashes_changed_file_errors/1,
     agent_failure_unreproduced_is_unattributed/1,
-    agent_failure_keeps_other_file_errors/1,
+    agent_failure_finds_a_file_outside_the_wave/1,
     agent_failure_skips_deleted_file/1,
     agent_failure_reports_warnings_as_errors/1,
     sync_failure_names_the_broken_file/1,
@@ -67,6 +67,8 @@
     sync_failure_looks_where_rebar3_does/1,
     sync_failure_finds_an_umbrella_app/1,
     sync_failure_drops_what_is_mended/1,
+    sync_failure_drops_what_is_deleted/1,
+    sync_failure_leaves_out_what_is_not_compiled/1,
     sync_failure_unreproduced_is_unattributed/1,
     sync_failure_without_rebar_state/1,
     sync_failure_reads_well_over_mcp/1
@@ -147,7 +149,7 @@ groups() ->
             agent_success_clears_every_error,
             agent_failure_stashes_changed_file_errors,
             agent_failure_unreproduced_is_unattributed,
-            agent_failure_keeps_other_file_errors,
+            agent_failure_finds_a_file_outside_the_wave,
             agent_failure_skips_deleted_file,
             agent_failure_reports_warnings_as_errors,
             sync_failure_names_the_broken_file,
@@ -157,6 +159,8 @@ groups() ->
             sync_failure_looks_where_rebar3_does,
             sync_failure_finds_an_umbrella_app,
             sync_failure_drops_what_is_mended,
+            sync_failure_drops_what_is_deleted,
+            sync_failure_leaves_out_what_is_not_compiled,
             sync_failure_unreproduced_is_unattributed,
             sync_failure_without_rebar_state,
             sync_failure_reads_well_over_mcp
@@ -593,18 +597,16 @@ agent_failure_unreproduced_is_unattributed(Config) ->
     ?assertEqual({error, #{errors => []}}, arizona_reloader:compile([Good])),
     ?assertEqual(#{errors => []}, arizona_reloader:get_error()).
 
-%% A failing project wave that reproduces nothing keeps the file already known
-%% to be broken on show, instead of the unattributed explanation.
-agent_failure_keeps_other_file_errors(Config) ->
-    Dir = proplists:get_value(tmp_dir, Config),
-    Bad = filename:join(Dir, "arizona_dev_ct_bad.erl"),
-    Good = filename:join(Dir, "arizona_dev_ct_alive.erl"),
-    ok = file:write_file(Bad, bad_module_src()),
-    ok = file:write_file(Good, alive_module_src()),
-    ok = set_agent_result({error, failed}),
-    {error, #{errors := BadErrors}} = arizona_reloader:compile([Bad]),
-    ?assertEqual({error, #{errors => []}}, arizona_reloader:compile([Good])),
-    ?assertEqual(#{errors => BadErrors}, arizona_reloader:get_error()).
+%% rebar3 fails on the whole project, so what broke it can be a file the wave does not
+%% name: one known to be broken, or one that a changed behaviour or header broke.
+agent_failure_finds_a_file_outside_the_wave(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        Bad = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
+        Good = write(AppDir, "src/arizona_dev_ct_alive.erl", alive_module_src()),
+        {error, #{errors := Errors}} = arizona_reloader:compile([Good]),
+        ?assertEqual([Bad], lists:usort([File || {File, _} <:- Errors])),
+        ?assertEqual(#{errors => Errors}, arizona_reloader:get_error())
+    end).
 
 %% A deletion is not a compile error in this mode either: recompiling the
 %% vanished path for diagnostics would stash an `{epp, enoent}` that outlives the
@@ -673,7 +675,9 @@ sync_failure_follows_a_changed_header(Config) ->
 %% there only by them. A forced sync and a watcher's wave ask rebar3 alike.
 failure_is_found_with_the_projects_options(Config) ->
     with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
-        ok = set_agent_root(AppDir, [{erl_opts, [warnings_as_errors, {d, 'ANSWER', 42}]}]),
+        _ = write(
+            AppDir, "rebar.config", "{erl_opts, [warnings_as_errors, {d, 'ANSWER', 42}]}.\n"
+        ),
         Src =
             "-module(arizona_dev_ct_opts).\n-export([a/0]).\n"
             "a() -> Unused = 1, ?ANSWER.\n",
@@ -723,6 +727,26 @@ sync_failure_drops_what_is_mended(Config) ->
         {error, _} = arizona_reloader:sync(),
         #{errors := Errors} = arizona_reloader:get_error(),
         ?assertEqual([Second], lists:usort([File || {File, _} <:- Errors]))
+    end).
+
+%% A renamed file leaves no error under its old name.
+sync_failure_drops_what_is_deleted(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        First = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
+        {error, #{errors := [{First, _} | _]}} = arizona_reloader:sync(),
+        ok = file:delete(First),
+        ?assertEqual({error, #{errors => []}}, arizona_reloader:sync()),
+        ?assertEqual(#{errors => []}, arizona_reloader:get_error())
+    end).
+
+%% An example below a folder that rebar3 is told not to walk is no source.
+sync_failure_leaves_out_what_is_not_compiled(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        _ = write(AppDir, "rebar.config", "{src_dirs, [{\"src\", [{recursive, false}]}]}.\n"),
+        _ = write(AppDir, "src/deep/arizona_dev_ct_bad2.erl", bad_module_src2()),
+        Bad = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
+        {error, #{errors := Errors}} = arizona_reloader:sync(),
+        ?assertEqual([Bad], lists:usort([File || {File, _} <:- Errors]))
     end).
 
 sync_failure_unreproduced_is_unattributed(Config) ->
@@ -1185,10 +1209,7 @@ fake_agent_loop() ->
 %% a compile that succeeded. `rebar3 ct` runs in rebar3's own node, so the state is
 %% built with its own functions.
 set_agent_root(Root) ->
-    set_agent_root(Root, []).
-
-set_agent_root(Root, Config) ->
-    RebarState = rebar(dir, [rebar(new, [Config]), Root]),
+    RebarState = rebar(dir, [rebar(new, []), Root]),
     persistent_term:put(
         arizona_reloader_suite_agent_state, {state, RebarState, Root, false}
     ).
@@ -1209,9 +1230,13 @@ with_app(TC, Config, Fun) ->
     _ = write(AppDir, "src/arizona_dev_ct_app.app.src", app_src("arizona_dev_ct_app")),
     ok = set_agent_root(AppDir),
     ok = set_agent_result({error, {throw, rebar_abort}}),
+    %% rebar3 reads the configuration of the folder it runs in.
+    {ok, Cwd} = file:get_cwd(),
+    ok = file:set_cwd(AppDir),
     try
         Fun(AppDir)
     after
+        ok = file:set_cwd(Cwd),
         true = code:del_path(Ebin)
     end.
 
