@@ -22,11 +22,12 @@ recompile and broadcasts a reload message:
    with the project.
 2. Otherwise falls back to `compile:file/2` with options recovered from
    the existing module's `module_info(compile)`.
-3. On compile error, structured errors from the changed files are
-   stashed in a persistent term, per file, so the crash report can
-   render them on the next request. A file's errors stay until a wave
-   that carries it compiles it (or drops it as deleted); a clean
-   `rebar_agent` compile builds the whole project, so it clears them all.
+3. On compile error, the errors are stashed in a persistent term, so the crash
+   report can render them on the next request. Under `rebar_agent` they come from
+   the changed files and from every source of the project that is newer than its
+   beam or has none, and replace what was found before; a clean compile clears
+   them. Without it they are kept per file, until a wave that carries the file
+   compiles it (or drops it as deleted).
 
 After the compile, a sweep reloads any module whose loaded code no longer
 matches its beam on disk. Apps listed in rebar3's `app_reload_blacklist` shell
@@ -231,10 +232,11 @@ Compiles a list of source files. Filters to `.erl` files, then either
 delegates to `rebar_agent` (when running under `rebar3 shell`) or
 falls back to a direct `compile:file/2` per file.
 
-Returns `ok` when this wave compiled, or `{error, #{errors := [...]}}` with
-this wave's errors. The stash `get_error/0` reads is kept per file, so it can
-still hold another file's errors after an `ok`: a broken file stays reported
-until a wave compiles it, not until any unrelated file compiles.
+Returns `ok` when this wave compiled, or `{error, #{errors := [...]}}` with the
+errors found: this wave's, and under `rebar_agent` those of any other source of the
+project that is not built. Without `rebar_agent` the stash `get_error/0` reads is kept
+per file, so it can still hold another file's errors after an `ok`: a broken file stays
+reported until a wave compiles it, not until any unrelated file compiles.
 """.
 -spec compile(Files) -> ok | {error, map()} when
     Files :: [file:filename()].
@@ -356,7 +358,7 @@ agent_compile() ->
 build_failed(Wave) ->
     Sources = project_sources(),
     Unbuilt = [F || F := _ <- Sources, mtime(F) >= beam_mtime(F)],
-    Files = lists:usort(Wave ++ Unbuilt),
+    Files = lists:usort([filename:absname(F) || F <- Wave] ++ Unbuilt),
     ok = clear_error(),
     stash_wave(Files, collect_errors(Files, Sources), true).
 
@@ -504,7 +506,6 @@ compile_and_load(ErlFiles) ->
     end.
 
 %% Let rebar3 handle compilation (correct opts, deps, reload).
-%% On failure, collect structured errors from the changed files for display.
 rebar3_compile(ErlFiles) ->
     case erlang:apply(rebar_agent, do, [compile]) of
         ok ->

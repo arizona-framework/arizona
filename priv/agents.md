@@ -124,7 +124,7 @@ name):
 {shell, [
     {config, "config/sys.config"},
     {apps, [todo]},
-    {app_reload_blacklist, [roadrunner, arizona, arizona_watcher_fs, fs]}
+    {app_reload_blacklist, [roadrunner, arizona_roadrunner, arizona]}
 ]}.
 ```
 

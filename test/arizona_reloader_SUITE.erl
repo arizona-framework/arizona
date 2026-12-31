@@ -605,7 +605,11 @@ agent_failure_finds_a_file_outside_the_wave(Config) ->
         Good = write(AppDir, "src/arizona_dev_ct_alive.erl", alive_module_src()),
         {error, #{errors := Errors}} = arizona_reloader:compile([Good]),
         ?assertEqual([Bad], lists:usort([File || {File, _} <:- Errors])),
-        ?assertEqual(#{errors => Errors}, arizona_reloader:get_error())
+        ?assertEqual(#{errors => Errors}, arizona_reloader:get_error()),
+        %% Named by a relative path it is still one file.
+        ?assertEqual(
+            {error, #{errors => Errors}}, arizona_reloader:compile(["src/arizona_dev_ct_bad.erl"])
+        )
     end).
 
 %% A deletion is not a compile error in this mode either: recompiling the

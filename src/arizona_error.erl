@@ -235,8 +235,8 @@ format_title(Class, Reason, Stacktrace) ->
     format_title_generic(Class, Reason, Stacktrace).
 
 %% A compile failed but no diagnostics survived: `arizona_reloader` recovers
-%% structured errors by recompiling the files the watcher reported, so a failure
-%% anywhere else -- a dependency, or a file outside this wave -- collects nothing.
+%% structured errors by recompiling the project's `.erl` files, so a failure
+%% anywhere else, in a dependency for instance, collects nothing.
 %% rebar's own return is `{throw, rebar_abort}`, which carries no diagnostics
 %% either, and the real output went to the console. Say that, rather than render
 %% an empty box that reads as a bug in the error page.

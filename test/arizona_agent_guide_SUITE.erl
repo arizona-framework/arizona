@@ -145,7 +145,7 @@ routes_compile(Config) ->
         #{
             config := "config/sys.config",
             apps := [todo],
-            app_reload_blacklist := [roadrunner, arizona | _]
+            app_reload_blacklist := [roadrunner, arizona_roadrunner, arizona]
         },
         maps:from_list(Shell)
     ),
