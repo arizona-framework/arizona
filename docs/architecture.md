@@ -1808,6 +1808,7 @@ sent_fps, push_barrier, pending_refresh}` where `views :: #{ViewId => #{handler,
 snapshot}}` and `sent_fps` tracks fingerprints already shipped to the client for deduplication.
 
 `compute_changed/2` builds the Changed map by comparing old and new bindings key-by-key.
+A key the handler took away counts as changed too.
 
 `push/4` sends `{arizona_push, RootViewId, Ops, Effects, Observed, SentAt}` to the transport PID --
 `RootViewId` names the emitting page's root view, `Observed` holds the `az-*` names and command

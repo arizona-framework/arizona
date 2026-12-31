@@ -184,7 +184,8 @@ handle_event(~"inc", _Payload, #{count := Count} = Bindings) ->
 - `Count = ?get(count)` ahead of `?html` is fine: the read is moved into each slot that uses it.
 - `{ok, Count} = ?get(result)` ahead of it is not. Bind the whole value, and take it apart in the
   slot.
-- To empty a binding, give it an empty value. A removed key updates nothing.
+- A slot that reads a binding which may be missing needs a default, `?get(note, ~"")`. Without one
+  the page crashes, also when a handler removes the key.
 - Read inside a value with `maps:get/2`: `User = ?get(user)`, then `maps:get(name, User)`.
 - Give a component its values as props: `?stateless(fun card/1, #{user => ?get(user)})`.
 
