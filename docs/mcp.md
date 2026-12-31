@@ -143,6 +143,12 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
   localhost-only gate as `eval` (see below), not the read-only introspection tools.
 - `eval` -- run Erlang in the live node (see below).
 
+It also serves one resource, `arizona://guide`: [Building an app with Arizona](../priv/agents.md),
+written for coding agents. It ships in the package (`priv/agents.md`), so it fits the installed
+version and an agent can read it with no node running. The answer to `initialize` names it in its
+`instructions`, a text a client may show to its model; a server of your own sets it with the
+`instructions` key of the server info `init/1` returns.
+
 ## `eval`: powerful, and a footgun
 
 `arizona_dev_mcp`'s `eval` tool runs Erlang in the live node and keeps its bindings across calls (a

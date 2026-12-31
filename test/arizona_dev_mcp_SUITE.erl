@@ -4,6 +4,8 @@
 -export([all/0, init_per_suite/1, end_per_suite/1, init_per_testcase/2, end_per_testcase/2]).
 -export([
     tools_list/1,
+    serves_the_agent_guide/1,
+    instructions_lead_to_the_guide/1,
     route_bounds_sessions/1,
     list_routes_lists_mcp_route/1,
     list_routes_formats_shapes/1,
@@ -79,6 +81,8 @@
 all() ->
     [
         tools_list,
+        serves_the_agent_guide,
+        instructions_lead_to_the_guide,
         route_bounds_sessions,
         list_routes_lists_mcp_route,
         list_routes_formats_shapes,
@@ -194,6 +198,29 @@ tools_list(_Config) ->
         ~"reload"
     ],
     ?assertEqual(lists:sort(Expected), lists:sort(Names)).
+
+serves_the_agent_guide(_Config) ->
+    {ok, _, _, State} = arizona_dev_mcp:init(#{}),
+    [#{uri := Uri, mime_type := ~"text/markdown"}] = arizona_dev_mcp:resources(State),
+    {ok, Guide} = file:read_file(filename:join(code:priv_dir(arizona), "agents.md")),
+    ?assertMatch({reply, Guide, State}, arizona_dev_mcp:read_resource(Uri, State)).
+
+%% Not every client shows resources to its agent, so the file is named as well. A
+%% tool the text names has to be there.
+instructions_lead_to_the_guide(_Config) ->
+    {ok, #{instructions := Text}, _, State} = arizona_dev_mcp:init(#{}),
+    [#{uri := Uri}] = arizona_dev_mcp:resources(State),
+    ?assertMatch({_, _}, binary:match(Text, Uri)),
+    {match, [File]} = re:run(Text, ~"/\\S+agents\\.md", [{capture, first, list}]),
+    ?assert(filelib:is_regular(File)),
+    {match, Named} = re:run(Text, ~"`([a-z_]+)`", [global, {capture, all_but_first, binary}]),
+    Tools = [Name || #{name := Name} <- arizona_dev_mcp:tools(State)],
+    ?assertEqual([], lists:append(Named) -- Tools),
+    %% The answer to `initialize` holds them beside `serverInfo`, not in it.
+    Request = #{method => ~"initialize", params => #{}, id => 1},
+    {reply, #{~"result" := Result}} = arizona_mcp_handler:dispatch(arizona_dev_mcp, Request, #{}),
+    ?assertMatch(#{~"instructions" := Text, ~"capabilities" := #{resources := _}}, Result),
+    ?assertNot(is_map_key(~"instructions", maps:get(~"serverInfo", Result))).
 
 %% The dev route bounds concurrent sessions (M2) so a client cannot pin unbounded
 %% memory by looping `initialize`, and keeps session mode on; an explicit
