@@ -416,7 +416,7 @@ handle_event(~"save", #{~"plan" := Plan, ~"days[]" := Days, ~"about" := About} =
   one name, and a `select` with `multiple`.
 - An `az_change` on a single field sends `value`, and `checked` for a checkbox or a radio button.
   On the form it sends the form's fields, as the submit does. Only the submit adds the `name` and
-  `value` of the button that was clicked.
+  `value` of the button that sent it, also when it was sent with Enter.
 - File uploads aren't part of Arizona yet.
 
 ### Several users on one page
