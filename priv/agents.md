@@ -7,7 +7,8 @@ all what fails without an error. The reference is at <https://hexdocs.pm/arizona
 
 1. The browser asks for a page. Arizona runs the route's middlewares, then the handler's `mount/1`
    and `render/1`, and answers HTML.
-2. The page opens a WebSocket. A process starts for it and runs `mount/1` **again**.
+2. The page opens a WebSocket. A process starts for it and runs `mount/1` **again**. After a lost
+   connection this step happens again.
 3. An event reaches `handle_event/3`, which returns new bindings. Arizona renders again and sends
    only the parts whose bindings changed.
 
@@ -65,8 +66,8 @@ handle_event(~"remove", #{~"id" := Id}, #{todos := Todos} = Bindings) ->
   an `id`, return that one.
 - Payload keys are binaries. A form's event carries its fields by `name`.
 
-The layout around it is stateless. It reads the bindings the page's `mount/1` returned, and renders
-once: change the title later with the effect `arizona_js:set_title/1`.
+The layout around it is stateless. It reads the bindings the page's `mount/1` returned, and
+renders once.
 
 ```erlang
 -module(todo_layout).
@@ -114,6 +115,35 @@ And the routes, in `config/sys.config`:
 That file holds terms only, so no function call can stand in it. There a middleware step is a
 `{Module, Function}` pair.
 
+Three more things, or the shell starts and nothing listens, without an error. In `rebar.config`
+(`todo` is your application's name):
+
+```erlang
+{deps, [arizona, arizona_roadrunner]}.
+{shell, [
+    {config, "config/sys.config"},
+    {apps, [todo]},
+    {app_reload_blacklist, [roadrunner]}
+]}.
+```
+
+And in your `.app.src`, `arizona_roadrunner` and `arizona`, in this order, in `applications`. Then
+`rebar3 shell` serves the page at <http://localhost:4040>.
+
+`mount/1` gets nothing of the request by itself. For a route `/users/:id`, name a step in its
+options, `middlewares => [{todo_steps, params}]`:
+
+```erlang
+-module(todo_steps).
+-export([params/2]).
+
+params(Req, Bindings) ->
+    (arizona_middleware:extract([path_bindings, params]))(Req, Bindings).
+```
+
+`mount/1` then finds the path's values under binary keys (`~"id"`) and the query, a list of pairs,
+under `params`.
+
 ## What fails without an error
 
 ### A slot updates only when it reads the binding itself
@@ -152,10 +182,13 @@ handle_event(~"inc", _Payload, #{count := Count} = Bindings) ->
 - Read inside a value with `maps:get/2`: `User = ?get(user)`, then `maps:get(name, User)`.
 - Give a component its values as props: `?stateless(fun card/1, #{user => ?get(user)})`.
 
-### `mount/1` runs twice, and gets keys that are not yours
+### `mount/1` runs more than once, and gets keys that are not yours
 
 - It runs for the HTTP answer and again for the WebSocket. Subscribe, start a timer or count a
   visit only when `?connected` is true.
+- It runs again after every reconnect: a lost network, a deploy, a crash in a callback. The
+  bindings start anew. What has to last, the todos above too, belongs in a database or a process
+  of your own, and `mount/1` reads it from there.
 - After a navigation, its argument also holds bindings of the page before. Build a new map and
   take what you accept with `maps:get/3`. Don't return the argument and don't merge into it.
 
@@ -176,6 +209,23 @@ handle_info(tick, #{ticks := Ticks} = Bindings) ->
     ?send_after(1000, tick),
     {Bindings#{ticks => Ticks + 1}, #{}, []}.
 ```
+
+### A field shows its binding again after an event
+
+A field whose `value`, `checked` or `selected` comes from a binding belongs to the server. Once an
+event that carried it is answered, it shows the binding again. Store what the user sent, also when
+you refuse it.
+
+### The title stays after a navigation
+
+A layout renders once, so the title of the page before stays. `mount/1` can't return effects: when
+`?connected`, `?send(title)` to yourself, and return `arizona_js:set_title/1` from
+`handle_info/2`.
+
+### A message reaches the page, not its components
+
+Every view of a page is in one process. A broadcast or any plain message goes to the page's own
+`handle_info/2`, never to a `?stateful` component's. Hand it on as a prop.
 
 ### Template code runs zero, one or many times
 
@@ -200,7 +250,7 @@ hold a `?stateful` component, belong in an `arizona_stream`, with a two-argument
 | `helper_multi_clause` | Give the element helper one clause with a `case` in the element |
 | `effect_in_content` | A command goes into an `az_<event>` attribute or a handler's effects |
 | `template_impure_expr` | Move the send, clock or random value out of the template |
-| `dynamic_in_raw_text` | In `script` and `style`, wrap the value: `?raw(json:encode(Data))` |
+| `dynamic_in_raw_text` | In a `script`: `?raw(json:encode(Data))`. In a `style`: `?raw(Value)` with a value you chose yourself, JSON's quotes break CSS |
 
 `latin1_binary_literal` is a warning: write `~"café"`, not `<<"café">>`.
 
@@ -210,18 +260,20 @@ hold a `?stateful` component, belong in an `arizona_stream`, with a two-argument
 | --- | --- |
 | State on the server, changed by the user | `arizona_js:push_event/1,2` and `handle_event/3` |
 | Open or close something in the browser only | `?local` and `arizona_js:set/2`, or `arizona_js:toggle/1` |
-| Another page | an `az_navigate` link, or `arizona_js:navigate/1` as an effect |
-| The same page with other parameters, state kept | `az_patch`, `arizona_js:patch/1` and `handle_update/3` |
+| Another page | `{a, [{href, ~"/about"}, az_navigate], [~"About"]}`, or `arizona_js:navigate/1` as an effect. The address goes in `href`, never in `az_navigate` |
+| The same page with other parameters, state kept | the same link with `az_patch`, or `arizona_js:patch/1`, and `handle_update/3` |
 | A cookie or the session changed (login, logout) | a `post` route and `arizona_js:fetch/2`: a WebSocket can't set cookies |
-| Other views or users told | `?subscribe(Topic)`, `arizona_pubsub:broadcast/2` and `handle_info/2` |
+| Other views or users told | `?subscribe(Topic)`, `arizona_pubsub:broadcast/2` and `handle_info/2`, in the page's own module |
 | A part with its own state and events | `?stateful(Module, #{id => ...})` |
 | A part with markup only | a local function returning an element, or `?stateless` |
 
 ## Safety
 
-- Values in templates are escaped. `?raw` is not: never give it what a user typed.
+- Values in templates are escaped. `?raw` is not: never give it what a user typed. The one
+  exception is `?raw(json:encode(Data))` inside a `script`.
 - Escaping doesn't check a URL. Before a user's link goes into `href`, `src` or a redirect, look
-  at `arizona_req:location_kind/1`: it answers `local`, `external` or `unsafe` (`javascript:`).
+  at `arizona_req:location_kind/1`: it answers `local`, `external` or `unsafe` (`javascript:`, and
+  `mailto:` and `tel:` too).
 - Every event can be forged: name, payload and view. Check in `handle_event/3` that this user may
   do this to this record. A hidden button protects nothing.
 - Guard a page with `middlewares` on **its** route. They run for the page, the WebSocket and each
@@ -235,14 +287,15 @@ Callbacks are plain functions, so test them without a browser:
 ```erlang
 -module(todo_page_tests).
 -include_lib("stdlib/include/assert.hrl").
--export([adds_a_todo/0]).
+-export([adds_a_todo_test/0]).
 
-adds_a_todo() ->
+adds_a_todo_test() ->
     {Bindings, _} = todo_page:mount(#{}),
     {#{todos := Todos}, _, []} = todo_page:handle_event(~"add", #{~"text" => ~"Milk"}, Bindings),
     ?assertMatch([#{text := ~"Milk"}], arizona_stream:to_list(Todos)).
 ```
 
+`rebar3 eunit` runs only functions whose name ends in `_test`, and says nothing about the others.
 `arizona_test:request/1` builds a request for testing middlewares and controllers.
 
 For the running app, mount the development MCP server (**never in production**, it runs any code):
@@ -255,7 +308,7 @@ For the running app, mount the development MCP server (**never in production**, 
 
 | Question | Tool |
 | --- | --- |
-| Is my change running? | `reloader_status`, then `reload` |
+| Is my change running? | `reload`: it compiles, loads and names a compile error. `reloader_status` doesn't see an edit that isn't compiled |
 | What does the open page hold? | `view_state` |
 | Does the component render? | `render_component` |
 | Why did it crash? | `get_logs` |

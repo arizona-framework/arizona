@@ -14,6 +14,9 @@ compiled, or terms, which are read as a config file reads them.
     slot_without_a_read_never_updates/1,
     clock_ticks_only_when_connected/1,
     routes_compile/1,
+    request_reaches_mount_through_a_step/1,
+    location_kinds_are_as_told/1,
+    named_macros_exist/1,
     compile_errors_exist/1,
     named_functions_exist/1,
     named_tools_exist/1
@@ -27,6 +30,9 @@ all() ->
         slot_without_a_read_never_updates,
         clock_ticks_only_when_connected,
         routes_compile,
+        request_reaches_mount_through_a_step,
+        location_kinds_are_as_told,
+        named_macros_exist,
         compile_errors_exist,
         named_functions_exist,
         named_tools_exist
@@ -72,7 +78,7 @@ page_renders_in_its_layout(Config) when is_list(Config) ->
     ].
 
 own_test_example_passes(Config) when is_list(Config) ->
-    ok = call_guide(todo_page_tests, adds_a_todo, []).
+    ok = call_guide(todo_page_tests, adds_a_todo_test, []).
 
 %% The guide's first warning, on both sides: the two wrong slots stay, the right
 %% one is the only op.
@@ -83,11 +89,13 @@ slot_without_a_read_never_updates(Config) when is_list(Config) ->
     end).
 
 clock_ticks_only_when_connected(Config) when is_list(Config) ->
-    {#{ticks := 0, zone := ~"UTC"}, #{}} = call_guide(guide_clock, mount, [#{foreign => 1}]),
-    receive
-        Message -> ct:fail({armed_while_not_connected, Message})
-    after 0 -> ok
-    end,
+    %% The whole map: a foreign key must not come along.
+    ?assertEqual(
+        {#{id => ~"clock", zone => ~"UTC", ticks => 0}, #{}},
+        call_guide(guide_clock, mount, [#{foreign => 1}])
+    ),
+    %% Not armed: the tick itself would come only after a second.
+    ?assertEqual(undefined, get('$arizona_timers')),
     %% Mounted in a live process it ticks, and the tick updates the page.
     with_view(guide_clock, fun(Pid) ->
         receive
@@ -97,10 +105,44 @@ clock_ticks_only_when_connected(Config) when is_list(Config) ->
     end).
 
 routes_compile(Config) ->
-    [[[{arizona, [{server, #{routes := Routes}}]}]], [Mcp]] = proplists:get_value(terms, Config),
+    [[[{arizona, [{server, #{routes := Routes}}]}]], Rebar, [Mcp]] = proplists:get_value(
+        terms, Config
+    ),
     ?assertMatch([{live, _, todo_page, _}, {ws, _, _}, {asset, _, _}], Routes),
+    ?assertMatch([{deps, [arizona, arizona_roadrunner]}, {shell, [{config, _} | _]}], Rebar),
     %% The literal route is what the mount helper builds.
     ?assertEqual(arizona_dev_mcp:route(~"/mcp"), Mcp).
+
+request_reaches_mount_through_a_step(Config) when is_list(Config) ->
+    Req = arizona_test:request(#{
+        path => ~"/users/7", bindings => #{~"id" => ~"7"}, qs => ~"tab=2"
+    }),
+    ?assertMatch(
+        {cont, _, #{~"id" := ~"7", params := [{~"tab", ~"2"}]}},
+        arizona_middleware:apply_middlewares([{todo_steps, params}], Req, #{})
+    ).
+
+%% The answers are named in the guide beside `arizona_req:location_kind/1`.
+location_kinds_are_as_told(Config) when is_list(Config) ->
+    ?assertEqual(
+        [local, external, unsafe, unsafe, unsafe],
+        [
+            arizona_req:location_kind(Url)
+         || Url <- [~"/a", ~"https://a.example", ~"javascript:a", ~"mailto:a@b.example", ~"tel:1"]
+        ]
+    ).
+
+%% The `assert` ones are the standard library's.
+named_macros_exist(Config) ->
+    {match, Used} = re:run(guide(Config), ~"\\?(?!assert)([a-z_]+)", [
+        global, {capture, all_but_first, binary}
+    ]),
+    Headers = filelib:wildcard(filename:join([code:lib_dir(arizona), "include", "*.hrl"])),
+    Text = [element(2, {ok, _} = file:read_file(File)) || File <- Headers],
+    {match, Defined} = re:run(Text, ~"-define\\(([a-z_]+)", [
+        global, {capture, all_but_first, binary}
+    ]),
+    ?assertEqual([], lists:usort(lists:append(Used)) -- lists:append(Defined)).
 
 compile_errors_exist(Config) ->
     [_, Section] = binary:split(guide(Config), ~"## Compile errors"),

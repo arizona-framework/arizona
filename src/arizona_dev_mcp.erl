@@ -153,10 +153,10 @@ init(_InitParams) ->
 instructions() ->
     fmt(
         "The running node of an app built with Arizona. Before writing Arizona code, read the "
-        "guide: resource ~ts, the same as the file ~ts. After a change: `reloader_status`, and "
-        "`reload` when modules are stale. A page that shows an old value: `view_state`. A crash: "
-        "`get_logs`. This server sees no pixels and no browser console; use a browser tool "
-        "beside it.",
+        "guide: resource ~ts, the same as the file ~ts. After a change to a source file: "
+        "`reload`, which compiles and loads it; `reloader_status` alone doesn't see an edit that "
+        "isn't compiled. A page that shows an old value: `view_state`. A crash: `get_logs`. This "
+        "server sees no pixels and no browser console; use a browser tool beside it.",
         [?GUIDE_URI, guide_file()]
     ).
 
