@@ -188,8 +188,8 @@ format_text(Class, Reason, Stacktrace) ->
 %%
 %% Strategy:
 %%
-%% 1. `compile_error` -- "Compilation Error". The reloader's comes without a
-%%    stacktrace; with one, it is an app's own reason, of any shape.
+%% 1. `compile_error` -- "Compilation Error". The reloader's diagnostics come
+%%    without a stacktrace. With one it is an app's own reason, of any shape.
 %% 2. Otherwise, walk the stacktrace for the deepest user frame --
 %%    skipping `arizona_*` (framework) and any OTP/stdlib module.
 %%    That's the user's nearest call site, the line they actually want

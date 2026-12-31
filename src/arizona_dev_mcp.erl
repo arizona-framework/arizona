@@ -523,18 +523,24 @@ view_state(undefined, _PidText, _Key) ->
 view_state(ViewId, PidText, Key) ->
     {Pages, Silent} = live_pages(PidText),
     Note = silent_note(Silent),
-    case [{Pid, View} || {Pid, Views} <- Pages, {Id, _, _} = View <- Views, Id =:= ViewId] of
+    %% The first in each process: two ids there may read the same, one that is no text
+    %% included, and no `pid` would tell them apart.
+    Found = [
+        {Pid, View}
+     || {Pid, Views} <- Pages, {_, _, _} = View <- [lists:keyfind(ViewId, 1, Views)]
+    ],
+    case Found of
         [] ->
             {error,
-                fmt("no live view ~ts; call view_state with no arguments to list them~n~ts", [
+                fmt("no live view ~ts; call view_state with no arguments to list them~ts", [
                     describe_target(ViewId, PidText), Note
                 ])};
         [{Pid, View}] ->
             read_view(Pid, View, Key, Note);
-        Found ->
+        _ ->
             %% Two tabs on one page. Either answer alone would pass for the only one.
             {error,
-                fmt("several processes hold view ~tp: ~ts; pass one as \"pid\"~n~ts", [
+                fmt("several processes hold view ~tp: ~ts; pass one as \"pid\"~ts", [
                     ViewId, lists:join(", ", [Pid || {Pid, _} <:- Found]), Note
                 ])}
     end.
@@ -544,7 +550,7 @@ describe_target(ViewId, PidText) -> fmt("~tp in process ~ts", [ViewId, PidText])
 
 %% A view stuck in a callback may be the very one looked for.
 silent_note([]) -> ~"";
-silent_note(Silent) -> fmt("[busy, did not answer: ~ts]", [lists:join(", ", Silent)]).
+silent_note(Silent) -> fmt("~n[busy, did not answer: ~ts]", [lists:join(", ", Silent)]).
 
 summarize_page({Pid, [{Id, Handler, _} | Children]}) ->
     fmt("~ts (~ts) in process ~ts~ts~n", [Id, Handler, Pid, summarize_child_views(Children)]).
@@ -561,20 +567,20 @@ read_view(Pid, {ViewId, Handler, Bindings}, undefined, Note) ->
     {ok,
         fmt(
             "view ~ts (~ts) in process ~ts bindings:~n~ts~n"
-            "[keys: ~ts -- pass one as \"key\"]~n~ts",
+            "[keys: ~ts -- pass one as \"key\"]~ts",
             [ViewId, Handler, Pid, format_term(Bindings, 4_000), format_keys(Bindings), Note]
         )};
 read_view(Pid, {ViewId, Handler, Bindings}, Key, Note) ->
     case [Value || K := Value <- Bindings, term_text(K) =:= Key] of
         [Value | _] ->
             {ok,
-                fmt("view ~ts (~ts) in process ~ts binding ~ts:~n~ts~n~ts", [
+                fmt("view ~ts (~ts) in process ~ts binding ~ts:~n~ts~ts", [
                     ViewId, Handler, Pid, Key, format_term(Value, 20_000), Note
                 ])};
         [] ->
             {error,
-                fmt("view ~ts has no binding ~ts; it has: ~ts", [
-                    ViewId, Key, format_keys(Bindings)
+                fmt("view ~ts in process ~ts has no binding ~ts; it has: ~ts~ts", [
+                    ViewId, Pid, Key, format_keys(Bindings), Note
                 ])}
     end.
 

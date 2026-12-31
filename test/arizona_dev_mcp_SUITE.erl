@@ -32,6 +32,7 @@
     view_state_names_the_keys/1,
     view_state_bounds_the_keys/1,
     view_state_lists_an_id_that_is_no_text/1,
+    view_state_same_text_in_one_process/1,
     view_state_reads_one_key/1,
     view_state_reads_a_key_as_listed/1,
     view_state_reports_unknown_key/1,
@@ -106,6 +107,7 @@ all() ->
         view_state_names_the_keys,
         view_state_bounds_the_keys,
         view_state_lists_an_id_that_is_no_text,
+        view_state_same_text_in_one_process,
         view_state_reads_one_key,
         view_state_reads_a_key_as_listed,
         view_state_reports_unknown_key,
@@ -587,14 +589,18 @@ view_state_names_a_busy_process(_Config) ->
         with_live_view(fun(Busy) ->
             ok = sys:suspend(Busy),
             Page = #{~"view_id" => ~"page"},
-            [{reply, Listing, _}, {reply, View, _}, {error, ByPid, _}] = call_all([
-                #{}, Page, Page#{~"pid" => pid_text(Busy)}
-            ]),
+            [{reply, Listing, _}, {reply, View, _}, {error, ByPid, _}, {error, NoKey, _}] = call_all(
+                [
+                    #{}, Page, Page#{~"pid" => pid_text(Busy)}, Page#{~"key" => ~"none"}
+                ]
+            ),
             [
                 ?assertMatch({_, _}, binary:match(Text, <<"did not answer: ", Pid/binary>>))
-             || Pid <- [pid_text(Busy)], Text <- [Listing, View, ByPid]
+             || Pid <- [pid_text(Busy)], Text <- [Listing, View, ByPid, NoKey]
             ],
             ?assertMatch({_, _}, binary:match(View, ~"Free tab")),
+            %% Which one had no such key: the busy one may have it.
+            ?assertMatch({_, _}, binary:match(NoKey, <<"in process ", (pid_text(Free))/binary>>)),
             %% Only the process asked for is waited for.
             FreeArgs = Page#{~"pid" => pid_text(Free)},
             {reply, Alone, _} = call(~"view_state", FreeArgs),
@@ -629,6 +635,14 @@ view_state_lists_an_id_that_is_no_text(_Config) ->
         {reply, Text, _} = call(~"view_state", #{}),
         ?assertMatch({_, _}, binary:match(Text, ~"7 (arizona_many_keys)")),
         ?assertMatch({reply, _, _}, call(~"view_state", #{~"view_id" => ~"7"}))
+    end).
+
+%% Two ids of one page may read the same as text. They are in one process, so no
+%% `pid` could tell them apart: the root is read.
+view_state_same_text_in_one_process(_Config) ->
+    with_live_view(arizona_many_keys, #{id => twin, child => ~"twin"}, fun(_Pid) ->
+        {reply, Text, _} = call(~"view_state", #{~"view_id" => ~"twin"}),
+        ?assertMatch({_, _}, binary:match(Text, ~"arizona_many_keys"))
     end).
 
 view_state_reads_one_key(_Config) ->
@@ -880,7 +894,9 @@ call_all(ArgsList) ->
     Calls = [spawn_monitor(fun() -> exit({done, call(~"view_state", A)}) end) || A <- ArgsList],
     [
         receive
-            {'DOWN', Ref, process, Pid, {done, Answer}} -> Answer
+            {'DOWN', Ref, process, Pid, Reason} ->
+                {done, Answer} = Reason,
+                Answer
         after 30_000 -> ct:fail({no_answer, Pid})
         end
      || {Pid, Ref} <- Calls

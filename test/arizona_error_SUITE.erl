@@ -199,8 +199,8 @@ raise_or_propagate_propagates_inner_failure(Config) when is_list(Config) ->
 
 %% --- Crash formatting ------------------------------------------------------
 
-%% `{compile_error, _}` is the reloader's only without a stacktrace. An app may raise
-%% the same tag with anything beside it, and reporting that must not crash.
+%% The reloader's `{compile_error, _}` comes without a stacktrace. An app that raises the
+%% same tag has one, and may hold anything beside it: reporting that must not crash.
 app_raised_compile_error(Config) when is_list(Config) ->
     Stacktrace = [{my_mod, go, 0, [{file, "src/my_mod.erl"}, {line, 7}]}],
     [
