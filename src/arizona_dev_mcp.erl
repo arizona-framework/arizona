@@ -27,9 +27,10 @@ Tools:
 - `view_state` -- what a live view currently believes: its bindings, by view id
   (omit the id to list the live views, their processes and their child views;
   `pid` picks one when several tabs hold the same id, `key` reads one binding
-  with more room; a process too busy to answer is named). The counterpart to `get_logs`: that answers what happened,
-  this answers what the view thinks now, which is how a slot rendering a stale
-  value gets separated from a slot with no dependency.
+  with more room; a process too busy to answer is named). The counterpart to
+  `get_logs`: that answers what happened, this answers what the view thinks now,
+  which is how a slot rendering a stale value gets separated from a slot with no
+  dependency.
 - `app_info` -- Arizona version, OTP release, node, process count.
 - `render_component` -- render a component to HTML with given bindings; a failure
   answers the reason and the stack, with file and line where a frame has them.

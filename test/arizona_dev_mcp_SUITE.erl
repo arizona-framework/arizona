@@ -881,6 +881,7 @@ call_all(ArgsList) ->
     [
         receive
             {'DOWN', Ref, process, Pid, {done, Answer}} -> Answer
+        after 30_000 -> ct:fail({no_answer, Pid})
         end
      || {Pid, Ref} <- Calls
     ].
