@@ -177,6 +177,21 @@ every_field_is_saved(Config) when is_list(Config) ->
         ?assertMatch(
             #{news := true, days := [~"tue"]},
             Save(Sent#{~"news" => ~"on", ~"days[]" => [~"tue"]})
+        ),
+        %% The form has a field for each name the handler reads, and shows what was saved.
+        {ok, Html, _} = arizona_live:render_current(Pid),
+        [
+            ?assertMatch({_, _}, binary:match(Html, <<"name=\"", Name/binary, "\"">>))
+         || Name <- [~"plan", ~"news", ~"days[]", ~"about"]
+        ],
+        Checked = fun(Field) ->
+            {match, [[Input]]} = re:run(Html, <<"<input[^>]*", Field/binary, "[^>]*>">>, [global]),
+            {Start, Length} = Input,
+            binary:match(Html, ~" checked", [{scope, {Start, Length}}]) =/= nomatch
+        end,
+        ?assertEqual(
+            [true, false, true],
+            [Checked(Field) || Field <- [~"name=\"news\"", ~"value=\"mon\"", ~"value=\"tue\""]]
         )
     end).
 

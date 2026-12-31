@@ -718,8 +718,9 @@ the route `{reload, ~"/dev/reload", #{}}`, and this next to `server`:
 }}.
 ```
 
-The browser listens with a script that is there only while the reloader is on. Put
-`?stateless(dev_script, render, #{})` at the end of the layout's `body`:
+The browser listens with a script that is there only while the reloader is on or the development MCP
+server is mounted (see "Checking your work"). Give both the `reload` route, or the browser logs a
+404. Put `?stateless(dev_script, render, #{})` at the end of the layout's `body`:
 
 ```erlang
 -module(dev_script).
