@@ -109,7 +109,12 @@ routes_compile(Config) ->
         terms, Config
     ),
     ?assertMatch([{live, _, todo_page, _}, {ws, _, _}, {asset, _, _}], Routes),
-    ?assertMatch([{deps, [arizona, arizona_roadrunner]}, {shell, [{config, _} | _]}], Rebar),
+    ?assertMatch([{deps, [arizona, arizona_roadrunner]}, {shell, [_ | _]}], Rebar),
+    [_, {shell, Shell}] = Rebar,
+    ?assertMatch(
+        #{config := "config/sys.config", apps := [todo], app_reload_blacklist := [roadrunner]},
+        maps:from_list(Shell)
+    ),
     %% The literal route is what the mount helper builds.
     ?assertEqual(arizona_dev_mcp:route(~"/mcp"), Mcp).
 
@@ -122,14 +127,16 @@ request_reaches_mount_through_a_step(Config) when is_list(Config) ->
         arizona_middleware:apply_middlewares([{todo_steps, params}], Req, #{})
     ).
 
-%% The answers are named in the guide beside `arizona_req:location_kind/1`.
-location_kinds_are_as_told(Config) when is_list(Config) ->
+%% The code answers so, and the guide's sentence names just these answers.
+location_kinds_are_as_told(Config) ->
+    [_, Told] = binary:split(guide(Config), ~"`arizona_req:location_kind/1`"),
+    [Sentence, _] = binary:split(Told, ~"\n- "),
+    Urls = [~"/a", ~"https://a.example", ~"javascript:a", ~"mailto:a@b.example", ~"tel:1"],
+    Kinds = [arizona_req:location_kind(Url) || Url <- Urls],
+    ?assertEqual([local, external, unsafe, unsafe, unsafe], Kinds),
     ?assertEqual(
-        [local, external, unsafe, unsafe, unsafe],
-        [
-            arizona_req:location_kind(Url)
-         || Url <- [~"/a", ~"https://a.example", ~"javascript:a", ~"mailto:a@b.example", ~"tel:1"]
-        ]
+        [~"local", ~"external", ~"unsafe", ~"javascript:", ~"mailto:", ~"tel:"],
+        code_spans(Sentence)
     ).
 
 %% The `assert` ones are the standard library's.

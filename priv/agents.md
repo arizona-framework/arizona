@@ -222,6 +222,12 @@ A layout renders once, so the title of the page before stays. `mount/1` can't re
 `?connected`, `?send(title)` to yourself, and return `arizona_js:set_title/1` from
 `handle_info/2`.
 
+### A patch doesn't run `mount/1`
+
+`az_patch` keeps the page and its state. The new path values and query reach
+`handle_update(Given, Bindings, Effects)`, which returns `{Bindings, Resets, Effects}`. Set again
+there what `mount/1` made of them, or the page shows the old record under the new address.
+
 ### A message reaches the page, not its components
 
 Every view of a page is in one process. A broadcast or any plain message goes to the page's own
