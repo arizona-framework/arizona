@@ -75,7 +75,14 @@ recompile would otherwise log a supervisor report.
 %% (arizona_terminal's sessions).
 -ignore_xref([leave/1]).
 -ignore_xref({rebar_agent, do, 1}).
+-ignore_xref({rebar_app_discover, do, 2}).
+-ignore_xref({rebar_app_info, dir, 1}).
+-ignore_xref({rebar_app_info, opts, 1}).
+-ignore_xref({rebar_dir, all_src_dirs, 1}).
+-ignore_xref({rebar_dir, lib_dirs, 1}).
+-ignore_xref({rebar_opts, erl_opts, 1}).
 -ignore_xref({rebar_state, get, 3}).
+-ignore_xref({rebar_state, project_apps, 1}).
 
 %% --------------------------------------------------------------------
 %% Ignore elvis warnings
@@ -189,10 +196,11 @@ mirroring `reload_erl/1`. Called by the dev MCP's `reload` tool.
 
 Returns `{ok, #{agent := AgentUsed, reloaded := Mods}}` on success, or
 `{error, #{errors := [...]}}` when the `rebar_agent` compile fails. A forced sync
-has no list of changed files, so the errors are collected from the project's
-sources that are newer than their beam, and stashed as a wave's are: `get_error/0`
-reads them until a compile succeeds. The list is empty when none of them
-reproduces the failure, which then stands only in rebar3's own output.
+has no list of changed files, so the errors are collected from the project's `.erl`
+files that are newer than their beam or have none, and stashed as a wave's are:
+`get_error/0` reads them, and a page on a listener with a reload route answers them,
+until a compile succeeds. The list is empty when none of the files shows the failure,
+which then stands only in rebar3's own output.
 """.
 -spec sync() -> {ok, Info} | {error, map()} when
     Info :: #{agent := boolean(), reloaded := [module()]}.
@@ -332,31 +340,16 @@ agent_compile() ->
                     clear_error(),
                     {ok, true};
                 {error, _Reason} ->
-                    %% The reason names nothing (`{throw, rebar_abort}`).
-                    Files = unbuilt_sources(),
-                    %% These are all that can be broken, so what an earlier wave
-                    %% found elsewhere is mended.
-                    ok = clear_error(),
-                    stash_wave(Files, collect_errors(Files), true)
+                    %% The reason names nothing (`{throw, rebar_abort}`). A source newer
+                    %% than its beam can have broken the build, or one without: rebar3
+                    %% leaves none for a module that failed, whatever broke it.
+                    Sources = project_sources(),
+                    Unbuilt = [F || F := _ <- Sources, mtime(F) >= beam_mtime(F)],
+                    %% The wave is the whole project, so what an earlier one found and is
+                    %% built since is dropped.
+                    stash_wave(maps:keys(Sources), collect_errors(Unbuilt, Sources), true)
             end
     end.
-
-%% The project's sources that can have broken the build: those newer than their beam,
-%% or with none. A header reaches modules nobody touched, so one newer than a beam
-%% counts for every module.
-unbuilt_sources() ->
-    {IncludeDirs, SrcDirs} = project_dirs(),
-    Headers = [mtime(H) || Dir <- IncludeDirs ++ SrcDirs, H <- wildcard(Dir, "**/*.hrl")],
-    Newest = lists:max([0 | Headers]),
-    [
-        File
-     || Dir <- SrcDirs,
-        File <- wildcard(Dir, "**/*.erl"),
-        max(mtime(File), Newest) >= beam_mtime(File)
-    ].
-
-wildcard(Dir, Pattern) ->
-    [filename:join(Dir, File) || File <- filelib:wildcard(Pattern, Dir)].
 
 beam_mtime(File) ->
     case code:where_is_file(filename:basename(File, ".erl") ++ ".beam") of
@@ -366,12 +359,9 @@ beam_mtime(File) ->
 
 %% Seconds, 0 for a file that is gone.
 mtime(File) ->
-    calendar:datetime_to_gregorian_seconds(last_modified(File)).
-
-last_modified(File) ->
     case filelib:last_modified(File) of
-        0 -> {{0, 1, 1}, {0, 0, 0}};
-        DateTime -> DateTime
+        0 -> 0;
+        DateTime -> calendar:datetime_to_gregorian_seconds(DateTime)
     end.
 
 %% Reload every module whose loaded code differs from its beam on disk, from
@@ -436,37 +426,41 @@ shell_blacklist() ->
             end
     end.
 
-%% The `include` folders and the source folders of the project's applications, its
-%% dependencies left out. From the same state, and as forgiving: its root and options, as
-%% its list of applications is empty once the agent has compiled.
-project_dirs() ->
+%% Each source of the project's own applications, with the options rebar3 compiles it
+%% with. The agent keeps no list of applications after a compile, so rebar3 is asked to
+%% find them again. As forgiving as `shell_blacklist/0`.
+project_sources() ->
     try
         RState = rebar_state(),
-        Root = erlang:apply(rebar_state, dir, [RState]),
-        SrcDirs = erlang:apply(rebar_dir, src_dirs, [
-            erlang:apply(rebar_state, opts, [RState]), ["src"]
-        ]),
-        AppDirs = [
-            AppDir
-         || Pattern <- erlang:apply(rebar_dir, lib_dirs, [RState]),
-            AppDir <- app_dirs(Root, Pattern)
-        ],
-        {
-            [filename:join(AppDir, "include") || AppDir <- AppDirs],
-            [filename:join(AppDir, Src) || AppDir <- AppDirs, Src <- SrcDirs]
+        LibDirs = erlang:apply(rebar_dir, lib_dirs, [RState]),
+        Found = erlang:apply(rebar_app_discover, do, [RState, LibDirs]),
+        #{
+            File => Opts
+         || App <- erlang:apply(rebar_state, project_apps, [Found]),
+            {SrcDir, Opts} <- app_source_dirs(App),
+            File <- wildcard(SrcDir, "**/*.erl")
         }
     catch
         _Class:_Reason ->
-            {[], []}
+            #{}
     end.
 
-app_dirs(Root, ".") ->
-    [Root || is_app_dir(Root)];
-app_dirs(Root, Pattern) ->
-    [Dir || Dir <- wildcard(Root, Pattern), is_app_dir(Dir)].
+%% A header is looked for in `include`, in the application's folder and in every source
+%% folder, as rebar3 does.
+app_source_dirs(App) ->
+    AppDir = erlang:apply(rebar_app_info, dir, [App]),
+    AppOpts = erlang:apply(rebar_app_info, opts, [App]),
+    SrcDirs = [
+        filename:join(AppDir, Dir)
+     || Dir <- erlang:apply(rebar_dir, all_src_dirs, [AppOpts])
+    ],
+    Below = [Dir || SrcDir <- SrcDirs, Dir <- wildcard(SrcDir, "**"), filelib:is_dir(Dir)],
+    Includes = [{i, D} || D <- [filename:join(AppDir, "include"), AppDir | SrcDirs ++ Below]],
+    Opts = filter_opts(erlang:apply(rebar_opts, erl_opts, [AppOpts])) ++ Includes,
+    [{SrcDir, Opts} || SrcDir <- SrcDirs].
 
-is_app_dir(Dir) ->
-    filelib:wildcard("src/*.app.src*", Dir) =/= [].
+wildcard(Dir, Pattern) ->
+    [filename:join(Dir, File) || File <- filelib:wildcard(Pattern, Dir)].
 
 rebar_state() ->
     {state, RState, _Cwd, _ShowWarning} = sys:get_state(rebar_agent),
@@ -498,7 +492,7 @@ rebar3_compile(ErlFiles) ->
         ok ->
             clear_error();
         {error, _} ->
-            stash_wave(ErlFiles, collect_errors(ErlFiles), true)
+            stash_wave(ErlFiles, collect_errors(ErlFiles, project_sources()), true)
     end.
 
 %% Direct compile:file fallback when rebar3 is not available, returning the
@@ -507,20 +501,25 @@ manual_compile(Files) ->
     wave_errors(Files, fun compile_one/1).
 
 compile_one(File) ->
-    case compile_file(File) of
+    case compile_file(File, compile_opts(File)) of
         {ok, Mod, Binary} -> load_errors(File, reload_module(Mod, File, Binary));
         {error, FileErrors} -> FileErrors
     end.
 
-%% Re-compile changed files with return_errors to get structured error info.
-collect_errors(Files) ->
-    wave_errors(Files, fun file_errors/1).
-
-file_errors(File) ->
-    case compile_file(File) of
-        {ok, _Mod, _Binary} -> [];
-        {error, FileErrors} -> FileErrors
-    end.
+%% Re-compile files with return_errors to get structured error info, with rebar3's own
+%% options for a source of the project.
+collect_errors(Files, Sources) ->
+    wave_errors(Files, fun(File) ->
+        Opts =
+            case Sources of
+                #{File := RebarOpts} -> RebarOpts;
+                #{} -> compile_opts(File)
+            end,
+        case compile_file(File, Opts) of
+            {ok, _Mod, _Binary} -> [];
+            {error, FileErrors} -> FileErrors
+        end
+    end).
 
 %% The errors of each wave file that has any, in either mode. The watcher treats
 %% a delete as a relevant event, so a wave can carry paths that no longer exist;
@@ -536,8 +535,8 @@ wave_errors(Files, FileErrors) ->
 %% differs from its filename otherwise `case_clause`es). A module whose source
 %% sets `warnings_as_errors` fails on warnings alone, reported as `{error, [],
 %% Warnings}`: it is not reloaded, so those warnings are its errors.
-compile_file(File) ->
-    case compile:file(File, [binary, return_errors, return_warnings | compile_opts(File)]) of
+compile_file(File, Opts) ->
+    case compile:file(File, [binary, return_errors, return_warnings | Opts]) of
         {ok, Mod, Binary, _Warnings} -> {ok, Mod, Binary};
         {error, [], Warnings} -> {error, Warnings};
         {error, FileErrors, _Warnings} -> {error, FileErrors}
@@ -564,25 +563,17 @@ load_errors(File, {error, Reason}) ->
     [{File, [{none, ?MODULE, Reason}]}].
 
 %% The basename is only a guess at the module, used to look up the options it
-%% was last compiled with before the compiler reports the real name. One never
-%% compiled has none, and gets the `include` folder of its application.
+%% was last compiled with before the compiler reports the real name.
 compile_opts(File) ->
+    get_compile_opts(list_to_atom(filename:basename(File, ".erl"))).
+
+get_compile_opts(Mod) ->
     try
-        Mod = list_to_atom(filename:basename(File, ".erl")),
         Info = Mod:module_info(compile),
         RawOpts = proplists:get_value(options, Info, []),
         filter_opts(RawOpts)
     catch
-        _:_ -> [debug_info | include_opts(filename:dirname(File))]
-    end.
-
-%% The nearest folder above that has an `include`.
-include_opts(Dir) ->
-    Include = filename:join(Dir, "include"),
-    case {filelib:is_dir(Include), filename:dirname(Dir)} of
-        {true, _} -> [{i, Include}];
-        {false, Dir} -> [];
-        {false, Parent} -> include_opts(Parent)
+        _:_ -> [debug_info]
     end.
 
 filter_opts(Opts) ->

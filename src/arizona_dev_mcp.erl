@@ -37,8 +37,8 @@ Tools:
 - `reload` -- **force a compile+reload sync now** (recompile via `rebar_agent`
   under `rebar3 shell`, then reload any module whose beam on disk differs from
   the loaded code) -- the action to take when `reloader_status` reports drift.
-  A compile that fails is answered with file, line and message, and
-  `reloader_status` keeps them until one succeeds.
+  A compile that fails is answered with file, line and message of each error in
+  the project's `.erl` files, and `reloader_status` keeps them until one succeeds.
 - `eval` -- **run Erlang in the live node**, with bindings that persist across
   calls. Always available (see the safety note below).
 
@@ -429,6 +429,13 @@ reload() ->
     end.
 
 %% File, line and message, as the error page has them.
+compile_error_text([]) ->
+    ~"""
+    compile error
+    The compile failed, but no .erl file of the project shows the error. It may be in a
+    dependency, in a .yrl, .xrl or .app.src file, or in rebar.config. Read it in the output
+    of `rebar3 shell`.
+    """;
 compile_error_text(Errors) ->
     <<"compile error\n", (arizona_error:format_reason(error, {compile_error, Errors}, []))/binary>>.
 

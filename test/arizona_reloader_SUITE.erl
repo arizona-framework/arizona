@@ -63,6 +63,8 @@
     sync_failure_names_the_broken_file/1,
     sync_failure_leaves_built_files_alone/1,
     sync_failure_follows_a_changed_header/1,
+    failure_is_found_with_the_projects_options/1,
+    sync_failure_looks_where_rebar3_does/1,
     sync_failure_finds_an_umbrella_app/1,
     sync_failure_drops_what_is_mended/1,
     sync_failure_unreproduced_is_unattributed/1,
@@ -151,6 +153,8 @@ groups() ->
             sync_failure_names_the_broken_file,
             sync_failure_leaves_built_files_alone,
             sync_failure_follows_a_changed_header,
+            failure_is_found_with_the_projects_options,
+            sync_failure_looks_where_rebar3_does,
             sync_failure_finds_an_umbrella_app,
             sync_failure_drops_what_is_mended,
             sync_failure_unreproduced_is_unattributed,
@@ -645,29 +649,38 @@ sync_failure_leaves_built_files_alone(Config) ->
         ok = set_age(Old, 100),
         _ = write(AppDir, "ebin/arizona_dev_ct_old.beam", ""),
         Bad = write(AppDir, "src/arizona_dev_ct_bad.erl", bad_module_src()),
-        %% Nor does a new header outside the project's own folders bring it back.
-        ok = filelib:ensure_path(filename:join(AppDir, "_build/default/lib/dep/include")),
-        _ = write(AppDir, "_build/default/lib/dep/include/dep.hrl", ""),
         {error, #{errors := Errors}} = arizona_reloader:sync(),
         ?assertEqual([Bad], lists:usort([File || {File, _} <:- Errors]))
     end).
 
-%% A header breaks modules that nobody touched. The module finds it through the
-%% application's `include`, as it does for rebar3.
+%% A header breaks modules that nobody touched. rebar3 leaves the one that failed without
+%% a beam, which is how it is found.
 sync_failure_follows_a_changed_header(Config) ->
     with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
         Src =
             "-module(arizona_dev_ct_hrl).\n-export([a/0]).\n"
             "-include(\"arizona_dev_ct.hrl\").\na() -> ?ANSWER.\n",
-        User = write(AppDir, "src/arizona_dev_ct_hrl.erl", Src),
+        User = write(AppDir, "src/deep/arizona_dev_ct_hrl.erl", Src),
         ok = set_age(User, 100),
-        Beam = write(AppDir, "ebin/arizona_dev_ct_hrl.beam", ""),
-        ok = set_age(Beam, 50),
         _ = write(AppDir, "include/arizona_dev_ct.hrl", "-define(ANSWER, Unbound).\n"),
         ?assertMatch(
             {error, #{errors := [{User, [{_, erl_lint, {unbound_var, 'Unbound'}}]}]}},
             arizona_reloader:sync()
         )
+    end).
+
+%% The options are the project's: a warning is an error only by them, and a macro is
+%% there only by them. A forced sync and a watcher's wave ask rebar3 alike.
+failure_is_found_with_the_projects_options(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(AppDir) ->
+        ok = set_agent_root(AppDir, [{erl_opts, [warnings_as_errors, {d, 'ANSWER', 42}]}]),
+        Src =
+            "-module(arizona_dev_ct_opts).\n-export([a/0]).\n"
+            "a() -> Unused = 1, ?ANSWER.\n",
+        File = write(AppDir, "src/arizona_dev_ct_opts.erl", Src),
+        Expected = [{File, [{{3, 8}, erl_lint, {unused_var, 'Unused'}}]}],
+        ?assertEqual({error, #{errors => Expected}}, arizona_reloader:sync()),
+        ?assertEqual({error, #{errors => Expected}}, arizona_reloader:compile([File]))
     end).
 
 %% Several applications under one root, as rebar3 lays them out. A folder that is no
@@ -678,11 +691,22 @@ sync_failure_finds_an_umbrella_app(Config) ->
             ok = filelib:ensure_path(filename:join(Root, Dir))
          || Dir <- ["apps/one/src", "apps/none/src", "_build/default/lib/dep/src"]
         ],
-        _ = write(Root, "apps/one/src/one.app.src", ""),
-        _ = write(Root, "_build/default/lib/dep/src/dep.app.src", ""),
+        _ = write(Root, "apps/one/src/one.app.src", app_src("one")),
+        _ = write(Root, "_build/default/lib/dep/src/dep.app.src", app_src("dep")),
         Bad = write(Root, "apps/one/src/arizona_dev_ct_bad.erl", bad_module_src()),
         _ = write(Root, "apps/none/src/arizona_dev_ct_bad2.erl", bad_module_src2()),
         _ = write(Root, "_build/default/lib/dep/src/arizona_dev_ct_bad2.erl", bad_module_src2()),
+        {error, #{errors := Errors}} = arizona_reloader:sync(),
+        ?assertEqual([Bad], lists:usort([File || {File, _} <:- Errors]))
+    end).
+
+%% An application's own `src_dirs`, in its own rebar.config.
+sync_failure_looks_where_rebar3_does(Config) ->
+    with_app(?FUNCTION_NAME, Config, fun(Root) ->
+        [ok = filelib:ensure_path(filename:join(Root, D)) || D <- ["apps/two/src", "apps/two/gen"]],
+        _ = write(Root, "apps/two/src/two.app.src", app_src("two")),
+        _ = write(Root, "apps/two/rebar.config", "{src_dirs, [\"src\", \"gen\"]}.\n"),
+        Bad = write(Root, "apps/two/gen/arizona_dev_ct_bad.erl", bad_module_src()),
         {error, #{errors := Errors}} = arizona_reloader:sync(),
         ?assertEqual([Bad], lists:usort([File || {File, _} <:- Errors]))
     end).
@@ -1161,10 +1185,20 @@ fake_agent_loop() ->
 %% a compile that succeeded. `rebar3 ct` runs in rebar3's own node, so the state is
 %% built with its own functions.
 set_agent_root(Root) ->
-    RebarState = rebar_state:dir(rebar_state:new(), Root),
+    set_agent_root(Root, []).
+
+set_agent_root(Root, Config) ->
+    RebarState = rebar(dir, [rebar(new, [Config]), Root]),
     persistent_term:put(
         arizona_reloader_suite_agent_state, {state, RebarState, Root, false}
     ).
+
+%% Applied, as the module is there only when rebar3 runs the suite.
+rebar(Function, Args) ->
+    apply(rebar_state, Function, Args).
+
+app_src(Name) ->
+    ["{application, ", Name, ", [{vsn, \"1\"}, {applications, [kernel, stdlib]}]}.\n"].
 
 %% An application's folder with a `src` and an `include`, its `ebin` on the code path.
 with_app(TC, Config, Fun) ->
@@ -1172,7 +1206,7 @@ with_app(TC, Config, Fun) ->
     [ok = filelib:ensure_path(filename:join(AppDir, D)) || D <- ["src/deep", "include", "ebin"]],
     Ebin = filename:join(AppDir, "ebin"),
     true = code:add_patha(Ebin),
-    _ = write(AppDir, "src/arizona_dev_ct_app.app.src", ""),
+    _ = write(AppDir, "src/arizona_dev_ct_app.app.src", app_src("arizona_dev_ct_app")),
     ok = set_agent_root(AppDir),
     ok = set_agent_result({error, {throw, rebar_abort}}),
     try

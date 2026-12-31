@@ -832,7 +832,7 @@ For the running app, mount the development MCP server (**never in production**, 
 
 | Question | Tool |
 | --- | --- |
-| Is my change running? | `reload`: it compiles and loads, and answers a compile error with file and line. `reloader_status` doesn't see an edit that isn't compiled |
+| Is my change running? | `reload`: it compiles and loads, and answers a compile error in the project's Erlang files with file and line. For any other it says to read the output of `rebar3 shell`. `reloader_status` doesn't see an edit that isn't compiled |
 | What does the open page hold? | `view_state` |
 | Does the component render? | `render_component` |
 | Why did it crash? | `get_logs`, from the first MCP session on. Not there? Connect, then do it again |
