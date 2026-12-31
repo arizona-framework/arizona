@@ -25,12 +25,14 @@ Tools:
   terminal, so a crash report -- the artifact naming the module and line -- is
   invisible without it. See `arizona_dev_log`.
 - `view_state` -- what a live view currently believes: its bindings, by view id
-  (omit the id to list the live views and their child views). The
-  counterpart to `get_logs`: that answers what happened, this answers what the
-  view thinks now, which is how a slot rendering a stale value gets separated
-  from a slot with no dependency.
+  (omit the id to list the live views, their processes and their child views;
+  `pid` picks one when several tabs hold the same id, `key` reads one binding
+  with more room). The counterpart to `get_logs`: that answers what happened,
+  this answers what the view thinks now, which is how a slot rendering a stale
+  value gets separated from a slot with no dependency.
 - `app_info` -- Arizona version, OTP release, node, process count.
-- `render_component` -- render a component to HTML with given bindings.
+- `render_component` -- render a component to HTML with given bindings; a failure
+  answers the crash report, with the file and line of each stack frame.
 - `reload` -- **force a compile+reload sync now** (recompile via `rebar_agent`
   under `rebar3 shell`, then reload any module whose beam on disk differs from
   the loaded code) -- the action to take when `reloader_status` reports drift.
@@ -77,6 +79,10 @@ memory by looping `initialize`.
 -export([init/1]).
 -export([tools/1]).
 -export([handle_tool/4]).
+
+%% `module_name/1` makes an atom of a module name found on the code path, so the
+%% files there bound how many it makes.
+-elvis([{elvis_style, no_common_caveats_call, disable}]).
 
 %% Mount helpers, called from an app's route config (not from `arizona` itself).
 -ignore_xref([route/1]).
@@ -186,7 +192,17 @@ base_tools() ->
                 ~"What a live view currently believes: its bindings. Omit view_id to list views",
             input_schema => #{
                 type => ~"object",
-                properties => #{view_id => #{type => ~"string"}}
+                properties => #{
+                    view_id => #{type => ~"string"},
+                    pid => #{
+                        type => ~"string",
+                        description => ~"Which process, when several hold the view_id"
+                    },
+                    key => #{
+                        type => ~"string",
+                        description => ~"Read this binding alone, with more room"
+                    }
+                }
             }
         },
         #{
@@ -482,19 +498,15 @@ logs_level_opt(#{}, Opts) ->
 %% linked to it, never registered by view id. A dev-only scan is the honest
 %% trade -- it adds no production bookkeeping to every connection for the sake of
 %% a tool that runs a handful of times in a session.
-view_state(#{~"view_id" := ViewId}) when is_binary(ViewId) ->
-    case [Info || Info <- live_infos(), holds_view(Info, ViewId)] of
-        [] ->
-            {error,
-                fmt("no live view ~tp; call view_state with no arguments to list them", [
-                    ViewId
-                ])};
-        [Info | _] ->
-            {ok, render_view(Info, ViewId)}
-    end;
-view_state(#{~"view_id" := ViewId}) ->
-    {error, fmt("view_id must be a string, got: ~tp", [ViewId])};
-view_state(#{}) ->
+view_state(Args) ->
+    maybe
+        {ok, ViewId} ?= arg(~"view_id", string, undefined, Args),
+        {ok, PidText} ?= arg(~"pid", string, undefined, Args),
+        {ok, Key} ?= arg(~"key", string, undefined, Args),
+        view_state(ViewId, PidText, Key)
+    end.
+
+view_state(undefined, undefined, undefined) ->
     case live_infos() of
         [] ->
             %% Distinguish "nothing mounted" from a broken tool: a live view
@@ -502,10 +514,33 @@ view_state(#{}) ->
             {ok, ~"(no live views -- a view exists only while a page holds its WebSocket)"};
         Infos ->
             {ok, fmt("~ts", [[summarize_view(Info) || Info <- Infos]])}
+    end;
+view_state(undefined, undefined, _Key) ->
+    {error, ~"key needs a view_id"};
+view_state(undefined, _PidText, _Key) ->
+    {error, ~"pid needs a view_id"};
+view_state(ViewId, PidText, Key) ->
+    case [Info || Info <- live_infos(), holds_view(Info, ViewId), in_process(Info, PidText)] of
+        [] ->
+            {error,
+                fmt("no live view ~ts; call view_state with no arguments to list them", [
+                    describe_target(ViewId, PidText)
+                ])};
+        [Info] ->
+            read_view(Info, ViewId, Key);
+        Infos ->
+            %% Two tabs on one page. Either answer alone would pass for the only one.
+            {error,
+                fmt("several processes hold view ~tp: ~ts; pass one as \"pid\"", [
+                    ViewId, lists:join(", ", [Pid || #{pid := Pid} <:- Infos])
+                ])}
     end.
 
-summarize_view(#{id := Id, handler := Handler, views := Views}) ->
-    fmt("~ts (~ts)~ts~n", [Id, Handler, summarize_child_views(Views)]).
+describe_target(ViewId, undefined) -> fmt("~tp", [ViewId]);
+describe_target(ViewId, PidText) -> fmt("~tp in process ~ts", [ViewId, PidText]).
+
+summarize_view(#{pid := Pid, id := Id, handler := Handler, views := Views}) ->
+    fmt("~ts (~ts) in process ~ts~ts~n", [Id, Handler, Pid, summarize_child_views(Views)]).
 
 summarize_child_views(Views) when map_size(Views) =:= 0 ->
     ~"";
@@ -517,18 +552,48 @@ holds_view(#{id := Id}, Id) ->
 holds_view(#{views := Views}, ViewId) ->
     is_map_key(ViewId, Views).
 
-render_view(#{id := Id, handler := Handler, bindings := Bindings}, Id) ->
-    format_view(Id, Handler, Bindings);
-render_view(#{views := Views}, ViewId) ->
+%% Compared as text, so an argument that names no process simply matches none.
+in_process(_Info, undefined) -> true;
+in_process(#{pid := Pid}, PidText) -> Pid =:= PidText.
+
+read_view(#{pid := Pid, id := Id, handler := Handler, bindings := Bindings}, Id, Key) ->
+    format_view(Id, Handler, Pid, Bindings, Key);
+read_view(#{pid := Pid, views := Views}, ViewId, Key) ->
     #{ViewId := #{handler := Handler, bindings := Bindings}} = Views,
-    format_view(ViewId, Handler, Bindings).
+    format_view(ViewId, Handler, Pid, Bindings, Key).
 
 %% Bounded: a binding can hold a whole stream or a large map, and an agent pays
-%% for every character of it.
-format_view(ViewId, Handler, Bindings) ->
-    fmt("view ~ts (~ts) bindings:~n~tp~n", [ViewId, Handler, Bindings], [
-        {chars_limit, 4000}
-    ]).
+%% for every character of it. The cut falls anywhere in the term, so the keys
+%% trail it, naming the argument that reads one of them with more room.
+format_view(ViewId, Handler, Pid, Bindings, undefined) ->
+    {ok,
+        fmt("view ~ts (~ts) in process ~ts bindings:~n~ts~n[keys: ~ts -- pass one as \"key\"]", [
+            ViewId,
+            Handler,
+            Pid,
+            fmt("~tp", [Bindings], [{chars_limit, 4_000}]),
+            format_keys(Bindings)
+        ])};
+format_view(ViewId, Handler, Pid, Bindings, Key) ->
+    case [Value || K := Value <- Bindings, key_text(K) =:= Key] of
+        [Value | _] ->
+            {ok,
+                fmt("view ~ts (~ts) in process ~ts binding ~ts:~n~ts", [
+                    ViewId, Handler, Pid, Key, fmt("~tp", [Value], [{chars_limit, 20_000}])
+                ])};
+        [] ->
+            {error,
+                fmt("view ~ts has no binding ~ts; it has: ~ts", [
+                    ViewId, Key, format_keys(Bindings)
+                ])}
+    end.
+
+format_keys(Bindings) ->
+    lists:join(", ", lists:sort([key_text(K) || K := _ <- Bindings])).
+
+%% What the keys are listed as is what `key` takes, for a key that is no atom too.
+key_text(Key) when is_atom(Key) -> atom_to_binary(Key);
+key_text(Key) -> fmt("~0tp", [Key]).
 
 live_infos() ->
     [Info || Pid <- erlang:processes(), {ok, Info} <- [live_info(Pid)]].
@@ -551,7 +616,7 @@ live_info_if_live(Pid, Dict) ->
                 %% reason to know this tool addresses views by it, so the lookup
                 %% belongs here rather than in its reply.
                 #{bindings := Bindings} = ViewState = arizona_live:view_state(Pid),
-                {ok, ViewState#{id => maps:get(id, Bindings)}}
+                {ok, ViewState#{pid => fmt("~p", [Pid]), id => maps:get(id, Bindings)}}
             catch
                 _:_ -> error
             end;
@@ -579,7 +644,11 @@ render_component(Module, BindingsJson) ->
             try
                 {ok, iolist_to_binary(render_html(Kind, Module, to_atom_bindings(BindingsJson)))}
             catch
-                Class:Reason -> {error, fmt("render failed: ~p: ~tp", [Class, Reason])}
+                Class:Reason:Stacktrace ->
+                    %% The reason as it is, ahead of the report: it names the template
+                    %% line of the failing slot, which no stack frame may hold.
+                    Report = arizona_error:format_text(Class, Reason, Stacktrace),
+                    {error, fmt("render failed: ~p: ~tp~n~n~ts", [Class, Reason, Report])}
             end
     end.
 
@@ -621,7 +690,7 @@ with_module_function(Args, Fun) ->
     end.
 
 known_module(ModBin) ->
-    case to_existing_atom(ModBin) of
+    case module_name(ModBin) of
         {ok, Module} ->
             case code:ensure_loaded(Module) of
                 {module, Module} -> {ok, Module};
@@ -629,6 +698,20 @@ known_module(ModBin) ->
             end;
         error ->
             {error, fmt("unknown module: ~ts", [ModBin])}
+    end.
+
+%% A module nothing has mentioned yet has no atom, though its beam is on the code
+%% path. Only a name found there becomes one, so a typo still mints none.
+module_name(ModBin) ->
+    case to_existing_atom(ModBin) of
+        {ok, Module} ->
+            {ok, Module};
+        error ->
+            Name = unicode:characters_to_list(ModBin),
+            case lists:keymember(Name, 1, code:all_available()) of
+                true -> {ok, binary_to_atom(ModBin)};
+                false -> error
+            end
     end.
 
 %% Read a tool argument of the JSON type its schema advertises. The input

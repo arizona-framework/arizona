@@ -24,10 +24,22 @@
     view_state_returns_child_bindings/1,
     view_state_reports_unknown_id/1,
     view_state_rejects_non_string_id/1,
+    view_state_names_the_process/1,
+    view_state_same_id_in_two_processes/1,
+    view_state_reads_by_pid/1,
+    view_state_rejects_unknown_pid/1,
+    view_state_names_the_keys/1,
+    view_state_reads_one_key/1,
+    view_state_reads_a_key_as_listed/1,
+    view_state_reports_unknown_key/1,
+    view_state_pid_and_key_need_a_view_id/1,
+    view_state_rejects_non_string_pid_and_key/1,
     describe_component_stateful/1,
     describe_component_stateless/1,
     describe_component_other/1,
     describe_component_not_loaded/1,
+    describe_component_unseen_module/1,
+    unknown_module_mints_no_atom/1,
     describe_component_non_ascii_docs/1,
     get_module_docs/1,
     get_function_docs/1,
@@ -53,6 +65,8 @@
     render_component_stateless/1,
     render_component_other/1,
     render_component_bad_bindings/1,
+    render_component_failure_names_the_line/1,
+    render_component_failure_names_the_template_line/1,
     render_component_unknown_key/1,
     missing_required_argument_is_in_band/1,
     mistyped_argument_is_in_band/1
@@ -81,10 +95,22 @@ all() ->
         view_state_returns_child_bindings,
         view_state_reports_unknown_id,
         view_state_rejects_non_string_id,
+        view_state_names_the_process,
+        view_state_same_id_in_two_processes,
+        view_state_reads_by_pid,
+        view_state_rejects_unknown_pid,
+        view_state_names_the_keys,
+        view_state_reads_one_key,
+        view_state_reads_a_key_as_listed,
+        view_state_reports_unknown_key,
+        view_state_pid_and_key_need_a_view_id,
+        view_state_rejects_non_string_pid_and_key,
         describe_component_stateful,
         describe_component_stateless,
         describe_component_other,
         describe_component_not_loaded,
+        describe_component_unseen_module,
+        unknown_module_mints_no_atom,
         describe_component_non_ascii_docs,
         get_module_docs,
         get_function_docs,
@@ -110,6 +136,8 @@ all() ->
         render_component_stateless,
         render_component_other,
         render_component_bad_bindings,
+        render_component_failure_names_the_line,
+        render_component_failure_names_the_template_line,
         render_component_unknown_key,
         missing_required_argument_is_in_band,
         mistyped_argument_is_in_band
@@ -251,6 +279,27 @@ describe_component_other(_Config) ->
 describe_component_not_loaded(_Config) ->
     Args = #{~"module" => ~"arizona_no_such_module_xyzzy"},
     ?assertMatch({error, Bin, _} when is_binary(Bin), call(~"describe_component", Args)).
+
+%% A module on disk that nothing has mentioned yet has no atom in the node, so its
+%% name alone cannot tell it from a typo.
+describe_component_unseen_module(Config) ->
+    Dir = tmp_dir(?FUNCTION_NAME, Config),
+    Name = unseen_name(~"arizona_dev_mcp_unseen"),
+    ok = compile_elsewhere(Name, Dir),
+    true = code:add_pathz(Dir),
+    try
+        {reply, Text, _} = call(~"describe_component", #{~"module" => Name}),
+        ?assertMatch({_, _}, binary:match(Text, ~"value/0"))
+    after
+        true = code:del_path(Dir)
+    end.
+
+%% Only a module that is there may add an atom: an agent's typos must not.
+unknown_module_mints_no_atom(_Config) ->
+    Name = unseen_name(~"arizona_dev_mcp_missing"),
+    {error, Message, _} = call(~"describe_component", #{~"module" => Name}),
+    ?assertMatch({_, _}, binary:match(Message, ~"unknown module")),
+    ?assertError(badarg, binary_to_existing_atom(Name)).
 
 describe_component_non_ascii_docs(_Config) ->
     %% describe_component renders the moduledoc through `~ts`, so its codepoints
@@ -437,7 +486,7 @@ get_logs_rejects_negative_since(_Config) ->
 %% now. Diagnosing a slot that renders once and never updates means comparing the
 %% binding against what was rendered, and without this the binding is unreachable.
 view_state_lists_live_views(_Config) ->
-    with_live_view(fun() ->
+    with_live_view(fun(_Pid) ->
         {reply, Text, _} = call(~"view_state", #{}),
         ?assertMatch({_, _}, binary:match(Text, ~"page")),
         ?assertMatch({_, _}, binary:match(Text, ~"arizona_page")),
@@ -446,7 +495,7 @@ view_state_lists_live_views(_Config) ->
     end).
 
 view_state_returns_root_bindings(_Config) ->
-    with_live_view(fun() ->
+    with_live_view(fun(_Pid) ->
         {reply, Text, _} = call(~"view_state", #{~"view_id" => ~"page"}),
         ?assertMatch({_, _}, binary:match(Text, ~"arizona_page")),
         ?assertMatch({_, _}, binary:match(Text, ~"title"))
@@ -455,7 +504,7 @@ view_state_returns_root_bindings(_Config) ->
 view_state_returns_child_bindings(_Config) ->
     %% A child stateful view is an entry in the root's `views` map, not its own
     %% process, so it is reachable only by decoding the root's state.
-    with_live_view(fun() ->
+    with_live_view(fun(_Pid) ->
         {reply, Text, _} = call(~"view_state", #{~"view_id" => ~"counter"}),
         ?assertMatch({_, _}, binary:match(Text, ~"arizona_counter")),
         ?assertMatch({_, _}, binary:match(Text, ~"count"))
@@ -470,6 +519,125 @@ view_state_reports_unknown_id(_Config) ->
 view_state_rejects_non_string_id(_Config) ->
     {error, Message, _} = call(~"view_state", #{~"view_id" => 7}),
     ?assertMatch({_, _}, binary:match(Message, ~"must be a string")).
+
+view_state_names_the_process(_Config) ->
+    with_live_view(fun(Pid) ->
+        {reply, Text, _} = call(~"view_state", #{}),
+        ?assertMatch({_, _}, binary:match(Text, pid_text(Pid)))
+    end).
+
+%% Two tabs on one page hold the same view id in two processes. Answering with
+%% either would show one tab's state as if it were the only one.
+view_state_same_id_in_two_processes(_Config) ->
+    with_live_view(fun(Pid1) ->
+        with_live_view(fun(Pid2) ->
+            %% A root and a child alike: both ids are in both processes.
+            [
+                begin
+                    {error, Message, _} = call(~"view_state", #{~"view_id" => ViewId}),
+                    ?assertMatch({_, _}, binary:match(Message, pid_text(Pid1))),
+                    ?assertMatch({_, _}, binary:match(Message, pid_text(Pid2))),
+                    ?assertMatch({_, _}, binary:match(Message, ~"\"pid\""))
+                end
+             || ViewId <- [~"page", ~"counter"]
+            ]
+        end)
+    end).
+
+view_state_reads_by_pid(_Config) ->
+    with_live_view(#{title => ~"First tab"}, fun(Pid1) ->
+        with_live_view(#{title => ~"Second tab"}, fun(Pid2) ->
+            [
+                begin
+                    Args = #{~"view_id" => ~"page", ~"pid" => pid_text(Pid)},
+                    {reply, Text, _} = call(~"view_state", Args),
+                    ?assertMatch({_, _}, binary:match(Text, Title)),
+                    ?assertMatch({_, _}, binary:match(Text, pid_text(Pid)))
+                end
+             || {Pid, Title} <:- [{Pid1, ~"First tab"}, {Pid2, ~"Second tab"}]
+            ]
+        end)
+    end).
+
+view_state_rejects_unknown_pid(_Config) ->
+    with_live_view(fun(_Pid) ->
+        %% A process that holds no view, and text that names no process.
+        [
+            begin
+                Args = #{~"view_id" => ~"page", ~"pid" => PidText},
+                {error, Message, _} = call(~"view_state", Args),
+                ?assertMatch({_, _}, binary:match(Message, PidText)),
+                ?assertMatch({_, _}, binary:match(Message, ~"list them"))
+            end
+         || PidText <- [pid_text(self()), ~"nonsense"]
+        ]
+    end).
+
+%% The reply is the only place an agent can learn that a key can be read alone.
+view_state_names_the_keys(_Config) ->
+    with_live_view(#{title => binary:copy(~"x", 10_000)}, fun(_Pid) ->
+        {reply, Text, _} = call(~"view_state", #{~"view_id" => ~"page"}),
+        %% The value is cut, so the keys must be named apart from it.
+        ?assert(byte_size(Text) < 10_000),
+        {Start, _} = binary:match(Text, ~"[keys: "),
+        <<_:Start/binary, Keys/binary>> = Text,
+        ?assertMatch({_, _}, binary:match(Keys, ~"title")),
+        ?assertMatch({_, _}, binary:match(Keys, ~"\"key\""))
+    end).
+
+view_state_reads_one_key(_Config) ->
+    Long = binary:copy(~"x", 10_000),
+    with_live_view(#{title => Long}, fun(_Pid) ->
+        {reply, Text, _} = call(~"view_state", #{~"view_id" => ~"page", ~"key" => ~"title"}),
+        %% Whole, where the listing of every binding cuts it.
+        ?assertMatch({_, _}, binary:match(Text, Long)),
+        ?assertEqual(nomatch, binary:match(Text, ~"connected")),
+        %% A child view's binding is read the same way.
+        {reply, Child, _} = call(~"view_state", #{~"view_id" => ~"counter", ~"key" => ~"count"}),
+        ?assertMatch({_, _}, binary:match(Child, ~"count"))
+    end).
+
+%% A binding key may be a binary: it is listed as a term and read by that text.
+view_state_reads_a_key_as_listed(_Config) ->
+    with_live_view(arizona_crashable, #{status => ~"fine"}, fun(_Pid) ->
+        {reply, Text, _} = call(~"view_state", #{~"view_id" => ~"crashable"}),
+        [_, Keys] = binary:split(Text, ~"[keys: "),
+        Key = ~"<<\"locale\">>",
+        ?assertMatch({_, _}, binary:match(Keys, Key)),
+        Args = #{~"view_id" => ~"crashable", ~"key" => Key},
+        {reply, Alone, _} = call(~"view_state", Args),
+        ?assertMatch({_, _}, binary:match(Alone, ~"none")),
+        ?assertEqual(nomatch, binary:match(Alone, ~"fine"))
+    end).
+
+view_state_reports_unknown_key(_Config) ->
+    with_live_view(fun(_Pid) ->
+        %% A name no atom has, so the lookup cannot mint one either.
+        Key = unseen_name(~"no_such_key"),
+        {error, Message, _} = call(~"view_state", #{~"view_id" => ~"page", ~"key" => Key}),
+        ?assertMatch({_, _}, binary:match(Message, Key)),
+        ?assertMatch({_, _}, binary:match(Message, ~"title")),
+        ?assertError(badarg, binary_to_existing_atom(Key))
+    end).
+
+view_state_pid_and_key_need_a_view_id(_Config) ->
+    ?assertEqual(
+        ~"pid needs a view_id",
+        error_message(call(~"view_state", #{~"pid" => pid_text(self())}))
+    ),
+    ?assertEqual(
+        ~"key needs a view_id",
+        error_message(call(~"view_state", #{~"key" => ~"title"}))
+    ).
+
+view_state_rejects_non_string_pid_and_key(_Config) ->
+    [
+        ?assertEqual(
+            <<Arg/binary, " must be a string, got: 7">>,
+            error_message(call(~"view_state", #{~"view_id" => ~"page", Arg => 7}))
+        )
+     || Arg <- [~"pid", ~"key"]
+    ].
 
 app_info_reports_version(_Config) ->
     {reply, Text, _} = call(~"app_info", #{}),
@@ -552,6 +720,21 @@ render_component_bad_bindings(_Config) ->
     Args = #{~"module" => ~"arizona_layout", ~"bindings" => #{~"title" => ~"Hi"}},
     ?assertMatch({error, Bin, _} when is_binary(Bin), call(~"render_component", Args)).
 
+%% The reason alone sends the agent searching: the frames name file and line.
+render_component_failure_names_the_line(_Config) ->
+    Args = #{~"module" => ~"arizona_crashable", ~"bindings" => #{~"crash_on_mount" => true}},
+    {error, Message, _} = call(~"render_component", Args),
+    ?assertMatch({_, _}, binary:match(Message, ~"render failed: error: crash_on_mount")),
+    ?assertMatch({match, _}, re:run(Message, ~"arizona_crashable\\.erl:[0-9]+")).
+
+%% A slot that fails outside its template's code has no frame there: only the
+%% reason names the template line, and the missing key.
+render_component_failure_names_the_template_line(_Config) ->
+    Args = #{~"module" => ~"arizona_layout", ~"bindings" => #{~"title" => ~"Hi"}},
+    {error, Message, _} = call(~"render_component", Args),
+    ?assertMatch({match, _}, re:run(Message, ~"{arizona_layout,[0-9]+}")),
+    ?assertMatch({_, _}, binary:match(Message, ~"inner_content")).
+
 render_component_unknown_key(_Config) ->
     %% A binding key that isn't an existing atom is rejected in-band (no atom leak).
     Args = #{~"module" => ~"arizona_counter", ~"bindings" => #{~"no_such_binding_xyzzy" => 1}},
@@ -616,13 +799,29 @@ ctx() ->
 %% A live view exists only while something holds it: start_link/4 links it to the
 %% calling process, so it dies with the test case and cannot leak into the next.
 with_live_view(Fun) ->
-    {ok, Pid} = arizona_live:start_link(arizona_page, #{id => ~"page"}, self(), []),
+    with_live_view(#{}, Fun).
+
+with_live_view(Bindings, Fun) ->
+    with_live_view(arizona_page, Bindings#{id => ~"page"}, Fun).
+
+with_live_view(Handler, Bindings, Fun) ->
+    {ok, Pid} = arizona_live:start_link(Handler, Bindings, self(), []),
     _ = arizona_live:mount_and_render(Pid),
     try
-        Fun()
+        Fun(Pid)
     after
         arizona_live:stop(Pid)
     end.
+
+pid_text(Pid) ->
+    list_to_binary(pid_to_list(Pid)).
+
+%% A name that is no atom in this node, a repeated run of the suite in one node
+%% included.
+unseen_name(Prefix) ->
+    Name = <<Prefix/binary, "_", (integer_to_binary(erlang:system_time()))/binary>>,
+    ?assertError(badarg, binary_to_existing_atom(Name)),
+    Name.
 
 call(Tool, Args) ->
     call(Tool, Args, state()).
@@ -671,3 +870,18 @@ versioned_src(Name, Value) ->
         "value() -> ~b.\n",
         [Name, Value]
     ).
+
+%% Compile a module in a node of its own: compiling it here would create the atom
+%% whose absence the case is about. `lists:foreach/2` drops the compiler's answer,
+%% which names the module and would bring the atom back.
+compile_elsewhere(Name, Dir) ->
+    Src = [~"-module(", Name, ~").\n-export([value/0]).\nvalue() -> 1.\n"],
+    File = <<Name/binary, ".erl">>,
+    ok = file:write_file(filename:join(Dir, File), Src),
+    {ok, Peer, _Node} = peer:start_link(#{connection => standard_io}),
+    try
+        ok = peer:call(Peer, file, set_cwd, [Dir]),
+        ok = peer:call(Peer, lists, foreach, [fun compile:file/1, [binary_to_list(File)]])
+    after
+        peer:stop(Peer)
+    end.
