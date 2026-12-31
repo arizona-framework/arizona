@@ -14,6 +14,17 @@ compiled, or terms, which are read as a config file reads them.
     slot_without_a_read_never_updates/1,
     clock_ticks_only_when_connected/1,
     routes_compile/1,
+    component_tells_its_page/1,
+    form_checks_and_keeps_what_was_sent/1,
+    everybody_in_the_room_hears/1,
+    patch_shows_the_other_record/1,
+    menu_stays_in_the_browser/1,
+    chart_gets_its_points/1,
+    login_writes_the_session/1,
+    logout_clears_it/1,
+    page_is_guarded/1,
+    production_config_resolves/1,
+    reloader_rule_is_valid/1,
     request_reaches_mount_through_a_step/1,
     location_kinds_are_as_told/1,
     named_macros_exist/1,
@@ -30,6 +41,17 @@ all() ->
         slot_without_a_read_never_updates,
         clock_ticks_only_when_connected,
         routes_compile,
+        component_tells_its_page,
+        form_checks_and_keeps_what_was_sent,
+        everybody_in_the_room_hears,
+        patch_shows_the_other_record,
+        menu_stays_in_the_browser,
+        chart_gets_its_points,
+        login_writes_the_session,
+        logout_clears_it,
+        page_is_guarded,
+        production_config_resolves,
+        reloader_rule_is_valid,
         request_reaches_mount_through_a_step,
         location_kinds_are_as_told,
         named_macros_exist,
@@ -39,6 +61,7 @@ all() ->
     ].
 
 init_per_suite(Config) ->
+    ok = application:set_env(arizona, secret_key, ~"0123456789abcdef0123456789abcdef"),
     {ok, _} = application:ensure_all_started(arizona),
     {ok, Guide} = file:read_file(filename:join(code:priv_dir(arizona), "agents.md")),
     {Modules, Terms} = lists:partition(fun is_module/1, erlang_blocks(Guide)),
@@ -55,7 +78,8 @@ end_per_suite(Config) ->
         end
      || Module <- proplists:get_value(modules, Config)
     ],
-    ok = application:stop(arizona).
+    ok = application:stop(arizona),
+    application:unset_env(arizona, secret_key).
 
 page_adds_and_removes(Config) when is_list(Config) ->
     with_view(todo_page, fun(Pid) ->
@@ -105,9 +129,7 @@ clock_ticks_only_when_connected(Config) when is_list(Config) ->
     end).
 
 routes_compile(Config) ->
-    [[[{arizona, [{server, #{routes := Routes}}]}]], Rebar, [Mcp]] = proplists:get_value(
-        terms, Config
-    ),
+    [[[{arizona, [{server, #{routes := Routes}}]}]], Rebar | _] = terms(Config),
     ?assertMatch([{live, _, todo_page, _}, {ws, _, _}, {asset, _, _}], Routes),
     ?assertMatch([{deps, [arizona, arizona_roadrunner]}, {shell, [_ | _]}], Rebar),
     [_, {shell, Shell}] = Rebar,
@@ -115,8 +137,127 @@ routes_compile(Config) ->
         #{config := "config/sys.config", apps := [todo], app_reload_blacklist := [roadrunner]},
         maps:from_list(Shell)
     ),
+    [Login] = [Block || [[{live, _, login_page, _} | _] = Block] <- terms(Config)],
+    ?assertMatch([_, {post, _, my_auth, _}, {post, _, my_auth, _}, {live, _, _, _}], Login),
+    ?assertEqual([], [Route || Route <- Routes ++ Login, not is_atom(arizona_route:kind(Route))]),
     %% The literal route is what the mount helper builds.
+    [Mcp] = [Route || [{mcp, _, _, _} = Route] <- terms(Config)],
     ?assertEqual(arizona_dev_mcp:route(~"/mcp"), Mcp).
+
+component_tells_its_page(Config) when is_list(Config) ->
+    with_view(book_page, fun(Pid) ->
+        {ok, [[_, _, ~"4"]], [], _} = arizona_live:handle_event(Pid, ~"stars", ~"more", #{}),
+        #{bindings := #{rating := 4}, views := #{~"stars" := #{bindings := #{stars := 4}}}} =
+            arizona_live:view_state(Pid),
+        receive
+            {arizona_push, ~"book", [_], [], _, _} -> ok
+        after 5_000 -> ct:fail(the_page_did_not_change)
+        end
+    end).
+
+form_checks_and_keeps_what_was_sent(Config) when is_list(Config) ->
+    with_view(signup_page, fun(Pid) ->
+        Sent = #{~"email" => ~"ada"},
+        {ok, _, [], _} = arizona_live:handle_event(Pid, ~"signup", ~"check", Sent),
+        #{bindings := Checked} = arizona_live:view_state(Pid),
+        ?assertMatch(#{email := ~"ada", error := <<_, _/binary>>, done := false}, Checked),
+        {ok, _, [], _} = arizona_live:handle_event(Pid, ~"signup", ~"save", Sent),
+        ?assertMatch(#{bindings := #{done := false}}, arizona_live:view_state(Pid)),
+        Good = #{~"email" => ~"ada@example.com"},
+        {ok, _, [], _} = arizona_live:handle_event(Pid, ~"signup", ~"save", Good),
+        ?assertMatch(#{bindings := #{done := true, error := ~""}}, arizona_live:view_state(Pid))
+    end).
+
+everybody_in_the_room_hears(Config) when is_list(Config) ->
+    with_view(room_page, fun(Pid1) ->
+        with_view(room_page, fun(Pid2) ->
+            Say = #{~"text" => ~"Hello"},
+            {ok, [], [], _} = arizona_live:handle_event(Pid1, ~"room", ~"say", Say),
+            [
+                ?assertMatch(#{bindings := #{said := ~"Hello"}}, arizona_live:view_state(Pid))
+             || Pid <- [Pid1, Pid2]
+            ],
+            %% A navigation keeps the process, and the next page must not hear the room.
+            _ = arizona_live:navigate(Pid2, menu_page, #{}),
+            ?assertEqual([Pid1], arizona_pubsub:subscribers(room))
+        end)
+    end).
+
+patch_shows_the_other_record(Config) when is_list(Config) ->
+    with_view(user_page, fun(Pid) ->
+        _ = arizona_live:patch(Pid, #{~"id" => ~"2"}, []),
+        ?assertMatch(#{bindings := #{user := ~"2"}}, arizona_live:view_state(Pid))
+    end).
+
+menu_stays_in_the_browser(Config) when is_list(Config) ->
+    Html = iolist_to_binary(arizona_render:render_view_to_iolist(menu_page, #{})),
+    ?assertMatch({_, _}, binary:match(Html, ~"az-local")),
+    ?assertEqual(nomatch, binary:match(Html, ~"<dialog open")).
+
+chart_gets_its_points(Config) when is_list(Config) ->
+    with_view(chart_page, fun(Pid) ->
+        {ok, [], [Effect], _} = arizona_live:handle_event(Pid, ~"chart", ~"ready", #{}),
+        ?assertEqual(
+            arizona_js:dispatch_event(~"chart:points", #{~"points" => [1, 2, 3]}), Effect
+        ),
+        {ok, [[_, _, ~"2"]], [], _} =
+            arizona_live:handle_event(Pid, ~"chart", ~"picked", #{~"point" => 2})
+    end).
+
+login_writes_the_session(Config) when is_list(Config) ->
+    Ask = fun(Password) ->
+        Body = <<"name=ada&password=", Password/binary>>,
+        Req = arizona_test:request(#{
+            method => ~"POST", path => ~"/login", body => Body, session => #{old => 1}
+        }),
+        call_guide(my_auth, login, [Req, #{state => #{}, bindings => #{}}])
+    end,
+    {{200, _, _}, In} = Ask(~"right"),
+    ?assertEqual(#{~"user_id" => 7}, arizona_req:session(In)),
+    {{422, _, _}, Out} = Ask(~"wrong"),
+    ?assertNot(is_map_key(~"user_id", arizona_req:session(Out))).
+
+logout_clears_it(Config) when is_list(Config) ->
+    Req = arizona_test:request(#{method => ~"POST", session => #{user_id => 7}}),
+    {{200, _, _}, Out} = call_guide(my_auth, logout, [Req, #{state => #{}, bindings => #{}}]),
+    ?assertEqual(#{}, arizona_req:session(Out)).
+
+page_is_guarded(Config) ->
+    [[#{middlewares := Steps}]] = [
+        [Opts || {live, ~"/account", _, Opts} <- Block]
+     || [[{live, _, login_page, _} | _] = Block] <- terms(Config)
+    ],
+    {halt, Halted} = arizona_middleware:apply_middlewares(Steps, arizona_test:request(), #{}),
+    ?assertEqual({302, ~"/login"}, arizona_req:halted_redirect(Halted)),
+    Known = arizona_test:request(#{session => #{user_id => 7}}),
+    ?assertMatch(
+        {cont, _, #{user_id := 7}}, arizona_middleware:apply_middlewares(Steps, Known, #{})
+    ).
+
+production_config_resolves(Config) ->
+    [Settings] = [S || [[{arizona, [{secret_key, _} | _] = S}]] <- terms(Config)],
+    true = os:unsetenv("SECRET_KEY"),
+    ?assertError(_, arizona_config:resolve(Settings)),
+    true = os:putenv("SECRET_KEY", "0123456789abcdef0123456789abcdef"),
+    try arizona_config:resolve(Settings) of
+        Resolved ->
+            ?assertMatch(
+                #{
+                    secret_key := ~"0123456789abcdef0123456789abcdef",
+                    server := #{transport_opts := [{port, 8080}]}
+                },
+                maps:from_list(Resolved)
+            )
+    after
+        os:unsetenv("SECRET_KEY")
+    end.
+
+reloader_rule_is_valid(Config) ->
+    [#{rules := [Rule]} = Reloader] = [R || [{reloader, R}] <- terms(Config)],
+    #{directory := "src", patterns := [Pattern], callback := Callback} = Rule,
+    ?assertEqual(arizona_watcher_fs, maps:get(watcher, Reloader)),
+    ?assertEqual(match, re:run("src/a.erl", Pattern, [{capture, none}])),
+    ?assertEqual(fun arizona_reloader:reload_erl/1, Callback).
 
 request_reaches_mount_through_a_step(Config) when is_list(Config) ->
     Req = arizona_test:request(#{
@@ -197,6 +338,9 @@ call_guide(Module, Function, Args) ->
 
 guide(Config) ->
     proplists:get_value(guide, Config).
+
+terms(Config) ->
+    proplists:get_value(terms, Config).
 
 with_view(Handler, Fun) ->
     {ok, Pid} = arizona_live:start_link(Handler, #{}, self(), []),

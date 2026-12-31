@@ -199,9 +199,6 @@ tools_list(_Config) ->
     ],
     ?assertEqual(lists:sort(Expected), lists:sort(Names)).
 
-%% The dev route bounds concurrent sessions (M2) so a client cannot pin unbounded
-%% memory by looping `initialize`, and keeps session mode on; an explicit
-%% override wins.
 serves_the_agent_guide(_Config) ->
     {ok, _, _, State} = arizona_dev_mcp:init(#{}),
     [#{uri := Uri, mime_type := ~"text/markdown"}] = arizona_dev_mcp:resources(State),
@@ -225,6 +222,9 @@ instructions_lead_to_the_guide(_Config) ->
     ?assertMatch(#{~"instructions" := Text, ~"capabilities" := #{resources := _}}, Result),
     ?assertNot(is_map_key(~"instructions", maps:get(~"serverInfo", Result))).
 
+%% The dev route bounds concurrent sessions (M2) so a client cannot pin unbounded
+%% memory by looping `initialize`, and keeps session mode on; an explicit
+%% override wins.
 route_bounds_sessions(_Config) ->
     ?assertMatch(
         {mcp, ~"/mcp", arizona_dev_mcp, #{

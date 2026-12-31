@@ -233,6 +233,11 @@ there what `mount/1` made of them, or the page shows the old record under the ne
 Every view of a page is in one process. A broadcast or any plain message goes to the page's own
 `handle_info/2`, never to a `?stateful` component's. Hand it on as a prop.
 
+### `render/1` holds the `?html` itself
+
+Write `?html(...)` in `render/1`. With `render(Bindings) -> page(Bindings).` the root isn't marked as
+a view, and its events don't arrive. Helpers go inside the root element.
+
 ### Template code runs zero, one or many times
 
 Make ids, times and random values in `mount/1` or `handle_event/3` and keep them in the bindings.
@@ -244,6 +249,394 @@ Don't send messages, write to a database or read the clock in `render/1`.
 hold a `?stateful` component, belong in an `arizona_stream`, with a two-argument callback and
 `az_key` on the row's element. Use keys of one type: `1` and `~"1"` are the same row in the page.
 
+## Building the common things
+
+### A component
+
+A `?stateful` component has bindings and events of its own. A stateless one is a function from props
+to an element.
+
+```erlang
+-module(star_rating).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1, handle_event/3]).
+
+mount(#{id := Id, stars := Stars}) ->
+    {#{id => Id, stars => Stars}, #{}}.
+
+render(Bindings) ->
+    ?html(
+        {'div', [{id, ?get(id)}], [
+            {button, [{az_click, arizona_js:push_event(~"more")}], [~"More"]},
+            {span, [], [?get(stars), ~" stars"]}
+        ]}
+    ).
+
+handle_event(~"more", _Payload, #{stars := Stars} = Bindings) ->
+    ?send(~"book", {rated, Stars + 1}),
+    {Bindings#{stars => Stars + 1}, #{}, []}.
+```
+
+```erlang
+-module(book_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1, handle_info/2, badge/1]).
+
+mount(_Bindings) ->
+    {#{id => ~"book", rating => 3}, #{}}.
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            ?stateless(fun badge/1, #{rating => ?get(rating)}),
+            ?stateful(star_rating, #{id => ~"stars", stars => 3})
+        ]}
+    ).
+
+badge(Bindings) ->
+    ?html({p, [], [~"Rated ", ?get(rating)]}).
+
+handle_info({rated, Rating}, Bindings) ->
+    {Bindings#{rating => Rating}, #{}, []}.
+```
+
+- Each component on a page needs an `id` of its own.
+- `?send(ViewId, Message)` reaches the `handle_info/2` of the view with that id.
+- When the page gives a component new props, they are merged into its bindings. To do something else
+  with them, export `handle_update(Props, Bindings, Effects)`, which returns
+  `{Bindings, Resets, Effects}`.
+
+### A form that checks its fields
+
+```erlang
+-module(signup_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1, handle_event/3]).
+
+mount(_Bindings) ->
+    {#{id => ~"signup", email => ~"", error => ~"", done => false}, #{}}.
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            {form,
+                [
+                    {id, ~"signup-form"},
+                    {az_change, arizona_js:push_event(~"check")},
+                    {az_submit, arizona_js:push_event(~"save", #{}, #{on_repeat => drop})}
+                ],
+                [
+                    {input, [{name, ~"email"}, {value, ?get(email)}]},
+                    {p, [{role, ~"alert"}], [?get(error)]},
+                    {button, [], [~"Sign up"]}
+                ]},
+            case ?get(done) of
+                true -> {p, [], [~"Welcome!"]};
+                false -> ~""
+            end
+        ]}
+    ).
+
+handle_event(~"check", #{~"email" := Email}, Bindings) ->
+    {Bindings#{email => Email, error => problem(Email)}, #{}, []};
+handle_event(~"save", #{~"email" := Email}, Bindings) ->
+    case problem(Email) of
+        ~"" -> {Bindings#{email => Email, error => ~"", done => true}, #{}, []};
+        Problem -> {Bindings#{email => Email, error => Problem}, #{}, []}
+    end.
+
+problem(Email) ->
+    case binary:match(Email, ~"@") of
+        nomatch -> ~"An address has an @";
+        _ -> ~""
+    end.
+```
+
+Check again in the submit: a client can send it without a change before. `on_repeat => drop` keeps a
+double click from sending the form twice.
+
+### Several users on one page
+
+```erlang
+-module(room_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, unmount/1, render/1, handle_event/3, handle_info/2]).
+
+mount(_Bindings) ->
+    ?connected andalso ?subscribe(room),
+    {#{id => ~"room", said => ~"Nothing yet"}, #{}}.
+
+unmount(_Bindings) ->
+    ?unsubscribe(room).
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            {p, [], [?get(said)]},
+            {form, [{az_submit, arizona_js:push_event(~"say")}, az_form_reset], [
+                {input, [{name, ~"text"}]}
+            ]}
+        ]}
+    ).
+
+handle_event(~"say", #{~"text" := Text}, Bindings) ->
+    ok = arizona_pubsub:broadcast(room, {said, Text}),
+    {Bindings, #{}, []}.
+
+handle_info({said, Text}, Bindings) ->
+    {Bindings#{said => Text}, #{}, []}.
+```
+
+- `broadcast/2` reaches the sender too, so the page changes in one place. `broadcast_from/3` leaves
+  the sender out.
+- Unsubscribe in `unmount/1`. A navigation keeps the process, so the next page would go on getting
+  the messages, and crash in a `handle_info/2` that doesn't know them.
+
+### One page for many records
+
+```erlang
+-module(user_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1, handle_update/3]).
+
+mount(Given) ->
+    {#{id => ~"user", user => maps:get(~"id", Given, ~"1")}, #{}}.
+
+handle_update(Given, Bindings, Effects) ->
+    {Bindings#{user => maps:get(~"id", Given, ~"1")}, #{}, Effects}.
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            {h1, [], [~"User ", ?get(user)]},
+            {a, [{href, ~"/users/2"}, az_patch], [~"User 2"]}
+        ]}
+    ).
+```
+
+Its route is `/users/:id`, with a step that hands over the path's values, such as `todo_steps` above.
+
+### State the browser keeps
+
+A menu, a tab or a dialog needs no server. `?local` names a value that the browser owns:
+
+```erlang
+-module(menu_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1]).
+
+mount(_Bindings) ->
+    {#{id => ~"menu"}, #{}}.
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            {button, [{az_click, arizona_js:set(~"open", true)}], [~"Help"]},
+            {dialog, [{open, ?local(~"open", false)}], [
+                {p, [], [~"Ask us anything."]},
+                {button, [{az_click, arizona_js:set(~"open", false)}], [~"Close"]}
+            ]}
+        ]}
+    ).
+```
+
+The server never sees the value and never changes it. When the server needs it, it is a binding.
+
+### A JavaScript library in a page
+
+The server renders the element once, `az-nodiff` leaves it to the browser, and `az_hook` names the
+code that takes it over. `az-nodiff` goes on the root element of a template, here a stateless one:
+
+```erlang
+-module(chart_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1, plot/1, handle_event/3]).
+
+mount(_Bindings) ->
+    {#{id => ~"chart", points => [1, 2, 3], picked => 0}, #{}}.
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            ?stateless(fun plot/1, #{}),
+            {p, [], [~"Picked: ", ?get(picked)]}
+        ]}
+    ).
+
+plot(_Bindings) ->
+    ?html({'div', ['az-nodiff', {id, ~"plot"}, {az_hook, ~"Chart"}], [~"Loading"]}).
+
+handle_event(~"ready", _Payload, #{points := Points} = Bindings) ->
+    {Bindings, #{}, [arizona_js:dispatch_event(~"chart:points", #{~"points" => Points})]};
+handle_event(~"picked", #{~"point" := Point}, Bindings) ->
+    {Bindings#{picked => Point}, #{}, []}.
+```
+
+In the layout's script, before `connect`:
+
+```js
+import { connect, hooks } from '/assets/arizona.min.js';
+
+hooks.Chart = {
+    mounted() {
+        this.draw = (event) => {
+            this.el.textContent = event.detail.points.join(' ');
+        };
+        document.addEventListener('chart:points', this.draw);
+        this.el.addEventListener('click', () => this.pushEvent('picked', { point: 2 }));
+        this.pushEvent('ready', {});
+    },
+    destroyed() {
+        document.removeEventListener('chart:points', this.draw);
+    },
+};
+connect('/ws');
+```
+
+Data goes to the library with `arizona_js:dispatch_event/2`, a DOM event on `document`, and comes
+back with `this.pushEvent`.
+
+### Login, session and logout
+
+The session is an encrypted cookie. A live page reads it. Only an HTTP answer can write it, so login
+and logout are `post` routes, and `arizona_js:fetch/2` calls them without a page load.
+
+```erlang
+-module(my_auth).
+-export([require_user/2, login/2, logout/2]).
+
+%% The step that guards a page. `fetch_session` runs before it.
+require_user(Req, #{session := #{~"user_id" := UserId}} = Bindings) ->
+    {cont, Req, Bindings#{user_id => UserId}};
+require_user(Req, _Bindings) ->
+    {halt, arizona_req:redirect(Req, ~"/login")}.
+
+login(Req0, _Context) ->
+    {ok, Body, Req} = arizona_req:body(Req0),
+    Fields = uri_string:dissect_query(Body),
+    Name = proplists:get_value(~"name", Fields),
+    Password = proplists:get_value(~"password", Fields),
+    %% `my_users` is yours.
+    case my_users:check(Name, Password) of
+        {ok, UserId} ->
+            Fresh = arizona_req:clear_session(Req),
+            {go(~"/account"), arizona_req:put_session(Fresh, user_id, UserId)};
+        error ->
+            {arizona_controller:reply_effects(422, [arizona_js:push_event(~"refused")]), Req}
+    end.
+
+logout(Req, _Context) ->
+    {go(~"/login"), arizona_req:clear_session(Req)}.
+
+go(Url) ->
+    arizona_controller:reply_effects([arizona_js:navigate(Url, #{full => true})]).
+```
+
+```erlang
+-module(login_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1, handle_event/3]).
+
+mount(_Bindings) ->
+    {#{id => ~"login", error => ~""}, #{}}.
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            {form, [{az_submit, arizona_js:fetch(~"/login", #{on_repeat => drop})}], [
+                {input, [{name, ~"name"}]},
+                {input, [{name, ~"password"}, {type, ~"password"}]},
+                {p, [{role, ~"alert"}], [?get(error)]},
+                {button, [], [~"Log in"]}
+            ]}
+        ]}
+    ).
+
+handle_event(~"refused", _Payload, Bindings) ->
+    {Bindings#{error => ~"Wrong name or password"}, #{}, []}.
+```
+
+Their routes:
+
+```erlang
+[
+    {live, ~"/login", login_page, #{layouts => [{todo_layout, render}]}},
+    {post, ~"/login", my_auth, #{action => login}},
+    {post, ~"/logout", my_auth, #{action => logout}},
+    {live, ~"/account", account_page, #{
+        layouts => [{todo_layout, render}],
+        middlewares => [{arizona_middleware, fetch_session}, {my_auth, require_user}]
+    }}
+].
+```
+
+- **`full => true`** loads the page for real. An open WebSocket doesn't see the new cookie, so a
+  navigation without it is sent back to the login.
+- **Return the request** that holds the session. A write kept in a variable is lost.
+- **Clear before you write**: a login starts with an empty session.
+- **The session needs `secret_key`**, see below.
+- **A page that is already open stays open** after a logout in another tab. Ending it takes
+  `arizona_live:disconnect/2`, see
+  [Ending live pages](https://hexdocs.pm/arizona/architecture.html#ending-live-pages).
+
+### Production settings
+
+```erlang
+[
+    {arizona, [
+        {secret_key, {env, "SECRET_KEY"}},
+        {session_secure, true},
+        {flash_secure, true},
+        {server, #{
+            adapter => arizona_roadrunner_server,
+            transport_opts => [{port, {env, "PORT", 8080}}],
+            routes => []
+        }}
+    ]}
+].
+```
+
+`{env, "NAME"}` reads an environment variable and stops the start without it,
+`{env, "NAME", Default}` falls back. Make a key with `openssl rand -base64 32`. The two `secure`
+settings keep the cookies to HTTPS, so on plain HTTP a login has no effect.
+
+Leave out `arizona_dev_mcp`, `reload` routes and `error_template => {arizona_error_template, render}`,
+which shows every visitor the crash. Without a template a crash answers `Internal Server Error` and
+an ID that is also in the log.
+
+### Reload on save
+
+In `rebar.config`:
+
+```erlang
+{profiles, [{dev, [{deps, [arizona_watcher_fs]}]}]}.
+```
+
+In a config for development, next to `server`, and `{reload, ~"/dev/reload", #{}}` among its routes:
+
+```erlang
+{reloader, #{
+    enabled => true,
+    watcher => arizona_watcher_fs,
+    rules => [
+        #{
+            directory => "src",
+            patterns => [".*\\.erl$"],
+            callback => fun arizona_reloader:reload_erl/1
+        }
+    ]
+}}.
+```
+
+And in the layout's script:
+
+```js
+import { connect as reload } from '/assets/arizona-reloader.min.js';
+reload('/dev/reload');
+```
+
+Start it with `rebar3 as dev shell`.
+
 ## Compile errors and what they ask for
 
 | Error | Do this |
@@ -254,6 +647,7 @@ hold a `?stateful` component, belong in an `arizona_stream`, with a two-argument
 | `element_in_comprehension` | Use `?each` where a list comprehension builds elements |
 | `computed_element_tag` | Tags are literal. Choose between whole elements with a `case` |
 | `helper_multi_clause` | Give the element helper one clause with a `case` in the element |
+| `nested_nodiff` | Give the `az-nodiff` element a template of its own, as in the chart above |
 | `effect_in_content` | A command goes into an `az_<event>` attribute or a handler's effects |
 | `template_impure_expr` | Move the send, clock or random value out of the template |
 | `dynamic_in_raw_text` | In a `script`: `?raw(json:encode(Data))`. In a `style`: `?raw(Value)` with a value you chose yourself, JSON's quotes break CSS |
@@ -325,3 +719,13 @@ slot updates only when it reads the binding itself".
 
 The server can't see layout, colours, the browser's console or what a user typed and didn't send.
 Use a browser tool beside it.
+
+## More
+
+| About | Read |
+| --- | --- |
+| Everything in detail | <https://hexdocs.pm/arizona/architecture.html> |
+| Pages written to files, without a server | the module docs of `arizona_static` |
+| Android and iOS from the same code | <https://hexdocs.pm/arizona/json.html> |
+| A desktop window around the page | <https://hexdocs.pm/arizona/os.html> |
+| MCP servers, also one of your own | <https://hexdocs.pm/arizona/mcp.html> |
