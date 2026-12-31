@@ -14,6 +14,10 @@ compiled, or terms, which are read as a config file reads them.
     slot_without_a_read_never_updates/1,
     clock_ticks_only_when_connected/1,
     routes_compile/1,
+    every_field_is_saved/1,
+    account_shows_who_is_in/1,
+    dev_script_follows_the_reloader/1,
+    script_names_the_hook/1,
     component_tells_its_page/1,
     form_checks_and_keeps_what_was_sent/1,
     everybody_in_the_room_hears/1,
@@ -41,6 +45,10 @@ all() ->
         slot_without_a_read_never_updates,
         clock_ticks_only_when_connected,
         routes_compile,
+        every_field_is_saved,
+        account_shows_who_is_in,
+        dev_script_follows_the_reloader,
+        script_names_the_hook,
         component_tells_its_page,
         form_checks_and_keeps_what_was_sent,
         everybody_in_the_room_hears,
@@ -155,6 +163,53 @@ component_tells_its_page(Config) when is_list(Config) ->
         end
     end).
 
+%% The payloads are what the client's `formFields` sends for such a form.
+every_field_is_saved(Config) when is_list(Config) ->
+    with_view(settings_page, fun(Pid) ->
+        Save = fun(Sent) ->
+            {ok, _, [], _} = arizona_live:handle_event(Pid, ~"settings", ~"save", Sent),
+            maps:get(bindings, arizona_live:view_state(Pid))
+        end,
+        Sent = #{~"plan" => ~"paid", ~"days[]" => [], ~"about" => ~"Hi"},
+        ?assertMatch(
+            #{plan := ~"paid", news := false, days := [], about := ~"Hi"}, Save(Sent)
+        ),
+        ?assertMatch(
+            #{news := true, days := [~"tue"]},
+            Save(Sent#{~"news" => ~"on", ~"days[]" => [~"tue"]})
+        )
+    end).
+
+account_shows_who_is_in(Config) when is_list(Config) ->
+    Opts = #{bindings => #{user_id => 7}},
+    Html = iolist_to_binary(arizona_render:render_view_to_iolist(account_page, Opts)),
+    ?assertMatch({_, _}, binary:match(Html, ~"/logout")).
+
+dev_script_follows_the_reloader(Config) when is_list(Config) ->
+    Render = fun() ->
+        iolist_to_binary(arizona_render:render_to_iolist(call_guide(dev_script, render, [#{}])))
+    end,
+    ?assertEqual(nomatch, binary:match(Render(), ~"<script")),
+    ok = application:set_env(arizona, reloader, #{enabled => true, rules => []}),
+    try
+        ?assertMatch({_, _}, binary:match(Render(), ~"connect('/dev/reload')"))
+    after
+        application:unset_env(arizona, reloader)
+    end.
+
+%% The chart's element and the script name one hook, and the script the events.
+script_names_the_hook(Config) ->
+    {match, [[Script]]} = re:run(guide(Config), ~"(?ms)^```js\n(.*?)^```$", [
+        global, {capture, all_but_first, binary}
+    ]),
+    Html = iolist_to_binary(arizona_render:render_view_to_iolist(chart_page, #{})),
+    ?assertMatch({_, _}, binary:match(Html, ~"az-nodiff=")),
+    {match, [Hook]} = re:run(Html, ~"az-hook=\"(\\w+)\"", [{capture, all_but_first, binary}]),
+    [
+        ?assertMatch({_, _}, binary:match(Script, Part))
+     || Part <- [<<"hooks.", Hook/binary, " = {">>, ~"'chart:points'", ~"'ready'", ~"'picked'"]
+    ].
+
 form_checks_and_keeps_what_was_sent(Config) when is_list(Config) ->
     with_view(signup_page, fun(Pid) ->
         Sent = #{~"email" => ~"ada"},
@@ -212,7 +267,12 @@ login_writes_the_session(Config) when is_list(Config) ->
         }),
         call_guide(my_auth, login, [Req, #{state => #{}, bindings => #{}}])
     end,
-    {{200, _, _}, In} = Ask(~"right"),
+    {{200, _, _} = Reply, In} = Ask(~"right"),
+    %% In full: the open socket does not see the new cookie.
+    ?assertEqual(
+        arizona_controller:reply_effects([arizona_js:navigate(~"/account", #{full => true})]),
+        Reply
+    ),
     ?assertEqual(#{~"user_id" => 7}, arizona_req:session(In)),
     {{422, _, _}, Out} = Ask(~"wrong"),
     ?assertNot(is_map_key(~"user_id", arizona_req:session(Out))).
@@ -234,20 +294,16 @@ page_is_guarded(Config) ->
         {cont, _, #{user_id := 7}}, arizona_middleware:apply_middlewares(Steps, Known, #{})
     ).
 
+%% Only `server` is resolved at the start. The key is read when it is first needed.
 production_config_resolves(Config) ->
-    [Settings] = [S || [[{arizona, [{secret_key, _} | _] = S}]] <- terms(Config)],
+    [Settings] = [S || [[{arizona, [{secret_key, Key} | _] = S}]] <- terms(Config), is_tuple(Key)],
+    #{secret_key := KeyRef, server := Server} = maps:from_list(Settings),
     true = os:unsetenv("SECRET_KEY"),
-    ?assertError(_, arizona_config:resolve(Settings)),
+    ?assertMatch(#{transport_opts := [{port, 8080}]}, arizona_config:resolve(Server)),
+    ?assertError(_, arizona_config:resolve(KeyRef)),
     true = os:putenv("SECRET_KEY", "0123456789abcdef0123456789abcdef"),
-    try arizona_config:resolve(Settings) of
-        Resolved ->
-            ?assertMatch(
-                #{
-                    secret_key := ~"0123456789abcdef0123456789abcdef",
-                    server := #{transport_opts := [{port, 8080}]}
-                },
-                maps:from_list(Resolved)
-            )
+    try
+        ?assertEqual(~"0123456789abcdef0123456789abcdef", arizona_config:resolve(KeyRef))
     after
         os:unsetenv("SECRET_KEY")
     end.

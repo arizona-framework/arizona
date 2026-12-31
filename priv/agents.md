@@ -130,6 +130,10 @@ Three more things, or the shell starts and nothing listens, without an error. In
 And in your `.app.src`, `arizona_roadrunner` and `arizona`, in this order, in `applications`. Then
 `rebar3 shell` serves the page at <http://localhost:4040>.
 
+Your own files, a stylesheet for instance, go into `priv/static` of your application. They need the
+route `{asset, ~"/static", {priv_dir, todo, "static"}}`, and in the layout's `head`:
+`{link, [{rel, ~"stylesheet"}, {href, ~"/static/app.css"}]}`.
+
 `mount/1` gets nothing of the request by itself. For a route `/users/:id`, name a step in its
 options, `middlewares => [{todo_steps, params}]`:
 
@@ -188,7 +192,7 @@ handle_event(~"inc", _Payload, #{count := Count} = Bindings) ->
   visit only when `?connected` is true.
 - It runs again after every reconnect: a lost network, a deploy, a crash in a callback. The
   bindings start anew. What has to last, the todos above too, belongs in a database or a process
-  of your own, and `mount/1` reads it from there.
+  of your own, started by your application's supervisor, and `mount/1` reads it from there.
 - After a navigation, its argument also holds bindings of the page before. Build a new map and
   take what you accept with `maps:get/3`. Don't return the argument and don't merge into it.
 
@@ -235,8 +239,9 @@ Every view of a page is in one process. A broadcast or any plain message goes to
 
 ### `render/1` holds the `?html` itself
 
-Write `?html(...)` in `render/1`. With `render(Bindings) -> page(Bindings).` the root isn't marked as
-a view, and its events don't arrive. Helpers go inside the root element.
+Write `?html(...)` in `render/1`. With `render(Bindings) -> page(Bindings).` the root isn't marked
+as a view, and a component's events then go to the page around it. Helpers go inside the root
+element.
 
 ### Template code runs zero, one or many times
 
@@ -253,8 +258,8 @@ hold a `?stateful` component, belong in an `arizona_stream`, with a two-argument
 
 ### A component
 
-A `?stateful` component has bindings and events of its own. A stateless one is a function from props
-to an element.
+A `?stateful` component has bindings and events of its own. A stateless one is a function from
+props to an element.
 
 ```erlang
 -module(star_rating).
@@ -302,9 +307,10 @@ handle_info({rated, Rating}, Bindings) ->
 
 - Each component on a page needs an `id` of its own.
 - `?send(ViewId, Message)` reaches the `handle_info/2` of the view with that id.
-- When the page gives a component new props, they are merged into its bindings. To do something else
-  with them, export `handle_update(Props, Bindings, Effects)`, which returns
-  `{Bindings, Resets, Effects}`.
+- When the page gives a component new props, they are merged into its bindings. All of them, also
+  those that didn't change: a start value such as `stars => 3` then overwrites what the component
+  counted since. A component that has both exports `handle_update(Props, Bindings, Effects)`,
+  takes what it wants, and returns `{Bindings, Resets, Effects}`.
 
 ### A form that checks its fields
 
@@ -352,8 +358,59 @@ problem(Email) ->
     end.
 ```
 
-Check again in the submit: a client can send it without a change before. `on_repeat => drop` keeps a
-double click from sending the form twice.
+Check again in the submit: a client can send it without a change before. `on_repeat => drop` keeps
+a double click from sending the form twice.
+
+### Every kind of field
+
+```erlang
+-module(settings_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1, handle_event/3]).
+
+mount(_Bindings) ->
+    {#{id => ~"settings", plan => ~"free", news => false, days => [~"mon"], about => ~""}, #{}}.
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            {form, [{id, ~"settings-form"}, {az_submit, arizona_js:push_event(~"save")}], [
+                {select, [{name, ~"plan"}, {value, ?get(plan)}], [
+                    {option, [{value, ~"free"}], [~"Free"]},
+                    {option, [{value, ~"paid"}], [~"Paid"]}
+                ]},
+                {input, [{type, ~"checkbox"}, {name, ~"news"}, {checked, ?get(news)}]},
+                day(~"mon", ?get(days)),
+                day(~"tue", ?get(days)),
+                {textarea, [{name, ~"about"}], [?get(about)]},
+                {button, [], [~"Save"]}
+            ]}
+        ]}
+    ).
+
+day(Day, Days) ->
+    {input, [
+        {type, ~"checkbox"}, {name, ~"days[]"}, {value, Day}, {checked, lists:member(Day, Days)}
+    ]}.
+
+handle_event(~"save", #{~"plan" := Plan, ~"days[]" := Days, ~"about" := About} = Sent, Bindings) ->
+    {
+        Bindings#{
+            plan => Plan, news => is_map_key(~"news", Sent), days => Days, about => About
+        },
+        #{},
+        []
+    }.
+```
+
+- A `select` takes the `value` of the option to show.
+- A checkbox that is off isn't in the event at all. One that is on sends its `value`, `on` without
+  one.
+- A name ending in `[]` is a list in the event, an empty one too. So are several checkboxes with
+  one name, and a `select` with `multiple`.
+- An `az_change` on a single field sends `value`, and `checked` for a checkbox or a radio button.
+  On the form it sends every field.
+- File uploads aren't part of Arizona yet.
 
 ### Several users on one page
 
@@ -387,8 +444,8 @@ handle_info({said, Text}, Bindings) ->
     {Bindings#{said => Text}, #{}, []}.
 ```
 
-- `broadcast/2` reaches the sender too, so the page changes in one place. `broadcast_from/3` leaves
-  the sender out.
+- `broadcast/2` reaches the sender too, so the page changes in one place. `broadcast_from/3`
+  leaves the sender out.
 - Unsubscribe in `unmount/1`. A navigation keeps the process, so the next page would go on getting
   the messages, and crash in a `handle_info/2` that doesn't know them.
 
@@ -414,7 +471,8 @@ render(Bindings) ->
     ).
 ```
 
-Its route is `/users/:id`, with a step that hands over the path's values, such as `todo_steps` above.
+Its route is `/users/:id`, with a step that hands over the path's values, such as `todo_steps`
+above.
 
 ### State the browser keeps
 
@@ -498,8 +556,8 @@ back with `this.pushEvent`.
 
 ### Login, session and logout
 
-The session is an encrypted cookie. A live page reads it. Only an HTTP answer can write it, so login
-and logout are `post` routes, and `arizona_js:fetch/2` calls them without a page load.
+The session is an encrypted cookie. A live page reads it. Only an HTTP answer can write it, so
+login and logout are `post` routes, and `arizona_js:fetch/2` calls them without a page load.
 
 ```erlang
 -module(my_auth).
@@ -556,6 +614,25 @@ handle_event(~"refused", _Payload, Bindings) ->
     {Bindings#{error => ~"Wrong name or password"}, #{}, []}.
 ```
 
+The guarded page finds in its bindings what the step put there:
+
+```erlang
+-module(account_page).
+-include_lib("arizona/include/arizona_stateful.hrl").
+-export([mount/1, render/1]).
+
+mount(#{user_id := UserId}) ->
+    {#{id => ~"account", user_id => UserId}, #{}}.
+
+render(Bindings) ->
+    ?html(
+        {main, [{id, ?get(id)}], [
+            {p, [], [~"User ", ?get(user_id)]},
+            {button, [{az_click, arizona_js:fetch(~"/logout", #{})}], [~"Log out"]}
+        ]}
+    ).
+```
+
 Their routes:
 
 ```erlang
@@ -574,10 +651,12 @@ Their routes:
   navigation without it is sent back to the login.
 - **Return the request** that holds the session. A write kept in a variable is lost.
 - **Clear before you write**: a login starts with an empty session.
-- **The session needs `secret_key`**, see below.
+- **The session needs `secret_key`**, in development too:
+  `{secret_key, ~"any text of at least 32 characters"}` next to `server`. Without it a login
+  answers `500` and the page shows nothing.
 - **A page that is already open stays open** after a logout in another tab. Ending it takes
-  `arizona_live:disconnect/2`, see
-  [Ending live pages](https://hexdocs.pm/arizona/architecture.html#ending-live-pages).
+  `arizona_live:disconnect/2`, see [Ending live
+  pages](https://hexdocs.pm/arizona/architecture.html#ending-live-pages).
 
 ### Production settings
 
@@ -596,23 +675,34 @@ Their routes:
 ].
 ```
 
-`{env, "NAME"}` reads an environment variable and stops the start without it,
-`{env, "NAME", Default}` falls back. Make a key with `openssl rand -base64 32`. The two `secure`
-settings keep the cookies to HTTPS, so on plain HTTP a login has no effect.
+`{env, "NAME"}` reads an environment variable, and `{env, "NAME", Default}` falls back. Inside
+`server` a missing one stops the start. **`secret_key` is read only when it is first needed**:
+without its variable the server starts, and every login answers `500`. So try a login after a
+deploy. Make a key with `openssl rand -base64 32`.
 
-Leave out `arizona_dev_mcp`, `reload` routes and `error_template => {arizona_error_template, render}`,
-which shows every visitor the crash. Without a template a crash answers `Internal Server Error` and
-an ID that is also in the log.
+The two `secure` settings keep the cookies of the session and of a flash, a message for the next
+page, to HTTPS. On plain HTTP a login then has no effect. On `localhost` a browser may keep the
+cookie all the same, so a test there doesn't show it.
+
+Leave out `arizona_dev_mcp`, `reload` routes and
+`error_template => {arizona_error_template, render}`, which shows every visitor the crash. Without
+a template a crash answers `Internal Server Error` and an ID that is also in the log.
 
 ### Reload on save
 
 In `rebar.config`:
 
 ```erlang
-{profiles, [{dev, [{deps, [arizona_watcher_fs]}]}]}.
+{profiles, [
+    {dev, [
+        {deps, [arizona_watcher_fs]},
+        {shell, [{config, "config/dev.config"}]}
+    ]}
+]}.
 ```
 
-In a config for development, next to `server`, and `{reload, ~"/dev/reload", #{}}` among its routes:
+`config/dev.config` is a copy of `config/sys.config`, which stays as it is, with two additions:
+the route `{reload, ~"/dev/reload", #{}}`, and this next to `server`:
 
 ```erlang
 {reloader, #{
@@ -628,11 +718,28 @@ In a config for development, next to `server`, and `{reload, ~"/dev/reload", #{}
 }}.
 ```
 
-And in the layout's script:
+The browser listens with a script that is there only while the reloader is on. Put
+`?stateless(dev_script, render, #{})` at the end of the layout's `body`:
 
-```js
-import { connect as reload } from '/assets/arizona-reloader.min.js';
-reload('/dev/reload');
+```erlang
+-module(dev_script).
+-include_lib("arizona/include/arizona_stateless.hrl").
+-export([render/1]).
+
+render(_Bindings) ->
+    ?html([
+        case arizona_reloader:enabled() of
+            true ->
+                {script, [{type, ~"module"}], [
+                    ~"""
+                    import { connect } from '/assets/arizona-reloader.min.js';
+                    connect('/dev/reload');
+                    """
+                ]};
+            false ->
+                ~""
+        end
+    ]).
 ```
 
 Start it with `rebar3 as dev shell`.
