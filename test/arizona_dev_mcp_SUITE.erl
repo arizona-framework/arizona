@@ -495,6 +495,11 @@ logs_are_kept_from_the_listener_on(_Config) ->
     ok = arizona_server_registry:listener_up(
         arizona_fake_server, arizona_http, [arizona_dev_mcp:route(~"/mcp")]
     ),
+    ?assert(lists:member(arizona_dev_log, logger:get_handler_ids())),
+    %% A host's listener stays up while Arizona restarts, and logs go on being kept.
+    ok = application:stop(arizona),
+    ?assertNot(lists:member(arizona_dev_log, logger:get_handler_ids())),
+    ok = application:start(arizona),
     ?assert(lists:member(arizona_dev_log, logger:get_handler_ids())).
 
 get_logs_rejects_unknown_level(_Config) ->
@@ -655,21 +660,40 @@ view_state_names_a_busy_process(_Config) ->
         end)
     end).
 
-%% Each waits for the call's timeout, so one after the other a few busy pages would
-%% outlast the request. Two take the time of one: below the ten seconds that two calls
-%% in a row cannot go under.
+%% Each busy page takes the call's whole timeout, so asked one after the other a few would
+%% outlast the request. Both hold the question at the same time here, which the second
+%% would not before the first has answered.
 view_state_asks_busy_processes_at_once(_Config) ->
     with_live_view(fun(Pid1) ->
         with_live_view(fun(Pid2) ->
-            ok = sys:suspend(Pid1),
-            ok = sys:suspend(Pid2),
-            {Micros, {reply, Text, _}} = timer:tc(fun() -> call(~"view_state", #{}) end),
-            [?assertMatch({_, _}, binary:match(Text, pid_text(Pid))) || Pid <- [Pid1, Pid2]],
-            ?assert(Micros < 9_500_000),
-            ok = sys:resume(Pid1),
-            ok = sys:resume(Pid2)
+            Pids = [Pid1, Pid2],
+            [ok = sys:suspend(Pid) || Pid <- Pids],
+            {Asker, Ref} = spawn_monitor(fun() -> exit({done, call(~"view_state", #{})}) end),
+            ok = wait_until(fun() -> lists:all(fun is_asked/1, Pids) end),
+            [ok = sys:resume(Pid) || Pid <- Pids],
+            receive
+                {'DOWN', Ref, process, Asker, Reason} ->
+                    {done, {reply, Text, _}} = Reason,
+                    ?assertEqual(nomatch, binary:match(Text, ~"did not answer")),
+                    [?assertMatch({_, _}, binary:match(Text, pid_text(Pid))) || Pid <- Pids]
+            after 30_000 -> ct:fail(no_answer)
+            end
         end)
     end).
+
+is_asked(Pid) ->
+    {messages, Messages} = erlang:process_info(Pid, messages),
+    [] =/= [Message || {'$gen_call', _, view_state} = Message <- Messages].
+
+%% The testcase's timetrap bounds it.
+wait_until(Fun) ->
+    case Fun() of
+        true ->
+            ok;
+        false ->
+            erlang:yield(),
+            wait_until(Fun)
+    end.
 
 %% The reply is the only place an agent can learn that a key can be read alone.
 view_state_names_the_keys(_Config) ->

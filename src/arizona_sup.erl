@@ -87,6 +87,12 @@ init(#{}) ->
     %% handler that writes to it comes with a listener that serves the dev MCP
     %% route, so a node without one pays nothing per log event.
     ok = arizona_dev_log:create_table(),
+    %% Such a listener can be up before Arizona: a host's own, across a restart.
+    ok =
+        case persistent_term:get(arizona_dev_mcp_route, false) of
+            true -> arizona_dev_log:install();
+            false -> ok
+        end,
     Children =
         [pubsub_spec(), mcp_sup_spec()] ++ store_specs() ++ reloader_specs(RuleSpecs),
     {ok, {#{strategy => one_for_one}, Children}}.

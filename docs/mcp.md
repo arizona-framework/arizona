@@ -115,11 +115,12 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
   the one artifact naming the module and line -- is unreadable, and a live process dying on every
   interaction reads back as a healthy app. Output produced by the MCP's own tool calls is
   excluded, so an `eval` that logs does not come back as the app's behaviour. Backed by a bounded
-  ring (`arizona_dev_log`) installed with the listener that serves this route, so a node without
-  one captures nothing and what was logged before an agent connected is there. It shows whatever
-  the app's own logger level already allows: `logger` applies the primary level before any
-  handler, so capturing below it would mean raising the app's level -- changing the system in
-  order to observe it. Crash reports are `error`, so the case this exists for is unaffected.
+  ring (`arizona_dev_log`) installed with the first listener that serves this route, so a node
+  that never had one captures nothing, and what was logged before an agent connected is there. It
+  shows whatever the app's own logger level already allows: `logger` applies the primary level
+  before any handler, so capturing below it would mean raising the app's level -- changing the
+  system in order to observe it. Crash reports are `error`, so the case this exists for is
+  unaffected.
 - `view_state` -- a live view's current bindings, by `view_id`; omit it to list the live views,
   the process of each and their child views. Two tabs on one page hold the same id in two
   processes: the reply then names both, and `pid` picks one. Long state is cut, so the reply ends
@@ -164,6 +165,9 @@ handle_tool(~"eval", #{~"code" := Code}, _Ctx, #{bindings := Bindings} = State) 
         {error, Message} -> {error, Message, State}
     end.
 ```
+
+Code that fails while it runs answers the reason and the stack, with file and line where a frame
+has them. Code that does not parse answers the parse error alone.
 
 This is what makes a dev tool genuinely useful -- the agent can inspect any state and call any
 function. It is also **arbitrary remote code execution**, so `eval` is always available but the dev

@@ -40,7 +40,8 @@ Tools:
   A compile that fails is answered with file, line and message of each error in
   the project's `.erl` files, and `reloader_status` keeps them until one succeeds.
 - `eval` -- **run Erlang in the live node**, with bindings that persist across
-  calls. Always available (see the safety note below).
+  calls. Code that fails while it runs answers the reason and the stack, with file
+  and line where a frame has them. Always available (see the safety note below).
 
 One resource, `arizona://guide`: the guide for agents that write an app with
 Arizona (`priv/agents.md`), so what an agent reads fits the version it runs. The
@@ -143,7 +144,8 @@ init(_InitParams) ->
     %% `eval` is always available; the dev route's localhost-only gate
     %% (`allow_remote_access => false`, enforced by the MCP handler) is what keeps
     %% its RCE off the network, so there is nothing to configure here.
-    %%    %% A listener that serves this route installed the log ring's handler as it came
+    %%
+    %% A listener that serves this route installed the log ring's handler as it came
     %% up. For one whose adapter reported no routes it is installed here.
     ok = arizona_dev_log:install(),
     {ok, #{name => ~"arizona_dev", version => ~"0.1.0", instructions => instructions()},
@@ -664,8 +666,9 @@ live_pages(PidText) ->
     Answers = [
         {Text,
             receive
-                {'DOWN', Ref, process, Asker, {views, Answer}} -> Answer
-            after 10_000 -> silent
+                {'DOWN', Ref, process, Asker, {views, Answer}} -> Answer;
+                {'DOWN', Ref, process, Asker, _Killed} -> gone
+            after infinity -> gone
             end}
      || {Text, {Asker, Ref}} <:- Asked
     ],
