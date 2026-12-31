@@ -717,8 +717,11 @@ In `rebar.config`:
 ]}.
 ```
 
-`config/dev.config` is a copy of `config/sys.config`, which stays as it is, with two additions:
-the route `{reload, ~"/dev/reload", #{}}`, and this next to `server`:
+`config/dev.config` is a copy of `config/sys.config`, which stays as it is, with three additions:
+the route `{reload, ~"/dev/reload", #{}}`; in the `server` map
+`error_template => {arizona_error_template, render}`, which shows a compile error, or a crash
+while a page loads, in the browser and loads the page again once it is mended (a crash in an event
+is only in the log); and this next to `server`:
 
 ```erlang
 {reloader, #{
@@ -761,7 +764,7 @@ render(_Bindings) ->
 ```
 
 Start it with `rebar3 as dev shell`. On Linux the watcher needs `inotifywait`, from the package
-`inotify-tools`. After a compile error, load the page again yourself.
+`inotify-tools`.
 
 ## Compile errors and what they ask for
 
@@ -838,7 +841,7 @@ For the running app, mount the development MCP server (**never in production**, 
 | Is my change running? | `reload`: it compiles and loads, and answers a compile error in the project's Erlang files with file and line. For any other it says to read the console running the server. `reloader_status` doesn't see an edit that isn't compiled |
 | What does the open page hold? | `view_state` |
 | Does the component render? | `render_component` |
-| Why did it crash? | `get_logs`, from the first MCP session on. Not there? Connect, then do it again |
+| Why did it crash? | `get_logs`: the last 50 entries, more with a higher tail argument. It keeps the last 1024 since the listener came up |
 | How is this function used? | `get_docs` |
 
 `view_state` shows the new value and the page an old one? Then the slot may not read it: see "A

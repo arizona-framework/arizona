@@ -14,6 +14,7 @@
     list_routes_prints_adapter_route_shape/1,
     list_routes_none_running/1,
     get_logs_returns_captured_output/1,
+    logs_are_kept_from_the_listener_on/1,
     get_logs_rejects_unknown_level/1,
     get_logs_rejects_non_integer_tail/1,
     get_logs_rejects_non_string_grep/1,
@@ -31,6 +32,7 @@
     view_state_reads_by_pid/1,
     view_state_rejects_unknown_pid/1,
     view_state_names_a_busy_process/1,
+    view_state_asks_busy_processes_at_once/1,
     view_state_names_the_keys/1,
     view_state_bounds_the_keys/1,
     view_state_lists_an_id_that_is_no_text/1,
@@ -63,6 +65,7 @@
     eval_appends_dot/1,
     eval_bindings_persist/1,
     eval_error_is_in_band/1,
+    eval_failure_names_the_line/1,
     eval_result_is_utf8/1,
     eval_result_utf8_over_crash_band/1,
     eval_source_is_decoded_as_utf8/1,
@@ -91,6 +94,7 @@ all() ->
         list_routes_prints_adapter_route_shape,
         list_routes_none_running,
         get_logs_returns_captured_output,
+        logs_are_kept_from_the_listener_on,
         get_logs_rejects_unknown_level,
         get_logs_rejects_non_integer_tail,
         get_logs_rejects_non_string_grep,
@@ -108,6 +112,7 @@ all() ->
         view_state_reads_by_pid,
         view_state_rejects_unknown_pid,
         view_state_names_a_busy_process,
+        view_state_asks_busy_processes_at_once,
         view_state_names_the_keys,
         view_state_bounds_the_keys,
         view_state_lists_an_id_that_is_no_text,
@@ -140,6 +145,7 @@ all() ->
         eval_appends_dot,
         eval_bindings_persist,
         eval_error_is_in_band,
+        eval_failure_names_the_line,
         eval_result_is_utf8,
         eval_result_utf8_over_crash_band,
         eval_source_is_decoded_as_utf8,
@@ -477,6 +483,25 @@ get_logs_returns_captured_output(_Config) ->
     {reply, Text, _} = call(~"get_logs", #{~"grep" => Token}),
     ?assertMatch({_, _}, binary:match(Text, Token)).
 
+%% The crash an agent is asked about often came before it connected. A listener with the
+%% dev route is what decides, so nothing is kept for an app without one.
+logs_are_kept_from_the_listener_on(_Config) ->
+    ok = arizona_dev_log:uninstall(),
+    ok = arizona_server_registry:listener_down(arizona_http),
+    ok = arizona_server_registry:listener_up(
+        arizona_fake_server, host_http, [{live, ~"/", arizona_page, #{}}]
+    ),
+    ?assertNot(lists:member(arizona_dev_log, logger:get_handler_ids())),
+    ok = arizona_server_registry:listener_up(
+        arizona_fake_server, arizona_http, [arizona_dev_mcp:route(~"/mcp")]
+    ),
+    ?assert(lists:member(arizona_dev_log, logger:get_handler_ids())),
+    %% A host's listener stays up while Arizona restarts, and logs go on being kept.
+    ok = application:stop(arizona),
+    ?assertNot(lists:member(arizona_dev_log, logger:get_handler_ids())),
+    ok = application:start(arizona),
+    ?assert(lists:member(arizona_dev_log, logger:get_handler_ids())).
+
 get_logs_rejects_unknown_level(_Config) ->
     %% Agent input, so it answers in-band and names the accepted set rather than
     %% crashing the dispatch.
@@ -635,6 +660,41 @@ view_state_names_a_busy_process(_Config) ->
         end)
     end).
 
+%% Each busy page takes the call's whole timeout, so asked one after the other a few would
+%% outlast the request. Both hold the question at the same time here, which the second
+%% would not before the first has answered.
+view_state_asks_busy_processes_at_once(_Config) ->
+    with_live_view(fun(Pid1) ->
+        with_live_view(fun(Pid2) ->
+            Pids = [Pid1, Pid2],
+            [ok = sys:suspend(Pid) || Pid <- Pids],
+            {Asker, Ref} = spawn_monitor(fun() -> exit({done, call(~"view_state", #{})}) end),
+            ok = wait_until(fun() -> lists:all(fun is_asked/1, Pids) end),
+            [ok = sys:resume(Pid) || Pid <- Pids],
+            receive
+                {'DOWN', Ref, process, Asker, Reason} ->
+                    {done, {reply, Text, _}} = Reason,
+                    ?assertEqual(nomatch, binary:match(Text, ~"did not answer")),
+                    [?assertMatch({_, _}, binary:match(Text, pid_text(Pid))) || Pid <- Pids]
+            after 30_000 -> ct:fail(no_answer)
+            end
+        end)
+    end).
+
+is_asked(Pid) ->
+    {messages, Messages} = erlang:process_info(Pid, messages),
+    [] =/= [Message || {'$gen_call', _, view_state} = Message <- Messages].
+
+%% The testcase's timetrap bounds it.
+wait_until(Fun) ->
+    case Fun() of
+        true ->
+            ok;
+        false ->
+            erlang:yield(),
+            wait_until(Fun)
+    end.
+
 %% The reply is the only place an agent can learn that a key can be read alone.
 view_state_names_the_keys(_Config) ->
     with_live_view(#{title => binary:copy(~"x", 10_000)}, fun(_Pid) ->
@@ -747,6 +807,16 @@ eval_bindings_persist(_Config) ->
 
 eval_error_is_in_band(_Config) ->
     ?assertMatch({error, Bin, _} when is_binary(Bin), call(~"eval", #{~"code" => ~"1 +."})).
+
+%% A crash in a function the code calls: the frames name its file and line.
+eval_failure_names_the_line(_Config) ->
+    Code = ~"arizona_crashable:mount(#{crash_on_mount => true}).",
+    {error, Message, _} = call(~"eval", #{~"code" => Code}),
+    ?assertMatch({_, _}, binary:match(Message, ~"error: crash_on_mount")),
+    ?assertMatch({match, _}, re:run(Message, ~"arizona_crashable\\.erl:[0-9]+")),
+    %% What does not parse never ran, so it has no stack to show.
+    {error, Parse, _} = call(~"eval", #{~"code" => ~"1 +."}),
+    ?assertEqual(nomatch, binary:match(Parse, ~"arizona_dev_mcp")).
 
 eval_result_is_utf8(_Config) ->
     %% A correctly-encoded binary comes back as valid UTF-8. Emitted as latin1 it

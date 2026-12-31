@@ -84,9 +84,15 @@ init(#{}) ->
     %% Same ownership reason: the dev MCP's log ring is written by whatever
     %% process logged and read by a short-lived tool dispatch, so it needs an
     %% owner that outlives both. Only the empty table is created here -- the
-    %% handler that writes to it is installed by `arizona_dev_mcp:init/1`, so a
-    %% node that never mounts the dev MCP route pays nothing per log event.
+    %% handler that writes to it comes with a listener that serves the dev MCP
+    %% route, so a node without one pays nothing per log event.
     ok = arizona_dev_log:create_table(),
+    %% Such a listener can be up before Arizona: a host's own, across a restart.
+    ok =
+        case persistent_term:get(arizona_dev_mcp_route, false) of
+            true -> arizona_dev_log:install();
+            false -> ok
+        end,
     Children =
         [pubsub_spec(), mcp_sup_spec()] ++ store_specs() ++ reloader_specs(RuleSpecs),
     {ok, {#{strategy => one_for_one}, Children}}.
