@@ -315,9 +315,9 @@ handle_info({rated, Rating}, Bindings) ->
 - `?send(ViewId, Message)` reaches the `handle_info/2` of the view with that id.
 - When the page gives a component new props, they are merged into its bindings. All of them, also
   those that didn't change: a start value such as `stars => 3` then overwrites what the component
-  counted since. A prop that the page stops giving keeps its last value. A component that has both
-  exports `handle_update(Props, Bindings, Effects)`, takes what it wants, and returns `{Bindings,
-  Resets, Effects}`.
+  counted since. A component that has both exports `handle_update(Props, Bindings, Effects)`,
+  takes what it wants, and returns `{Bindings, Resets, Effects}`. Without it, a prop that the page
+  stops giving keeps its last value.
 
 ### A form that checks its fields
 
