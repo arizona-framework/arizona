@@ -1886,8 +1886,14 @@ flush_view_messages(ViewId) ->
     after 0 -> ok
     end.
 
+%% The bindings added, given another value or taken away, by key: a slot reading any
+%% of them shows something else now.
 compute_changed(OldBindings, NewBindings) ->
-    #{K => V || K := V <- NewBindings, key_changed(K, V, OldBindings)}.
+    Changed = #{K => V || K := V <- NewBindings, key_changed(K, V, OldBindings)},
+    case [K || K := _ <- OldBindings, not is_map_key(K, NewBindings)] of
+        [] -> Changed;
+        Removed -> maps:merge(Changed, maps:from_keys(Removed, removed))
+    end.
 
 %% True iff `K` is missing from `OldBindings`, or `OldBindings`
 %% holds a different value for it. Pattern-bind `V` from `NewBindings`

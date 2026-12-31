@@ -486,7 +486,7 @@ stream_diff_insert(Config) when is_list(Config) ->
         <<"add">>, #{<<"id">> => 1, <<"text">> => <<"First">>}, B1
     ),
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_INSERT, _, <<"1">>, -1, _]], Ops),
     [[_, _, _, _, Payload]] = Ops,
@@ -507,7 +507,7 @@ stream_diff_remove(Config) when is_list(Config) ->
     %% Remove first item
     {B2, _, _} = arizona_todo:handle_event(<<"remove">>, #{<<"id">> => 1}, B1),
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_REMOVE, _, <<"1">>]], Ops).
 
@@ -523,7 +523,7 @@ stream_diff_update(Config) when is_list(Config) ->
         <<"update">>, #{<<"id">> => 1, <<"text">> => <<"New">>}, B1
     ),
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_ITEM_PATCH, _, <<"1">>, _]], Ops),
     [[_, _, _, InnerOps]] = Ops,
@@ -539,7 +539,7 @@ stream_diff_reset(Config) when is_list(Config) ->
     %% Clear all
     {B2, _, _} = arizona_todo:handle_event(<<"clear">>, #{}, B1),
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertEqual(2, length(Ops)),
     ?assertMatch([?OP_REMOVE, _, <<"1">>], lists:nth(1, Ops)),
@@ -559,7 +559,7 @@ stream_diff_mixed(Config) when is_list(Config) ->
     S3 = arizona_stream:insert(S2, #{id => 3, text => <<"C">>}),
     B2 = B1#{items => S3},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% Expect: delete 1, patch 2, insert 3
     ?assertEqual(3, length(Ops)),
@@ -597,7 +597,7 @@ stream_update_identical_emits_no_ops(Config) when is_list(Config) ->
         <<"update">>, #{<<"id">> => 1, <<"text">> => <<"A">>}, B1
     ),
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -616,7 +616,7 @@ stream_insert_at_position(Config) when is_list(Config) ->
     S = arizona_stream:insert(maps:get(items, B1), #{id => 2, text => <<"B">>}, 0),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_INSERT, _, <<"2">>, 0, _]], Ops).
 
@@ -631,7 +631,7 @@ stream_insert_at_middle_position(Config) when is_list(Config) ->
     S = arizona_stream:insert(maps:get(items, B1), #{id => 3, text => <<"C">>}, 1),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, Snap1, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_INSERT, _, <<"3">>, 1, _]], Ops),
     %% Verify snapshot item ordering is [1, 3, 2]
@@ -655,7 +655,7 @@ stream_reset_with_new_items(Config) when is_list(Config) ->
     ]),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, Snap1, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% 2 removes (old) + 2 inserts (new)
     RemOps = [Op || [?OP_REMOVE | _] = Op <- Ops],
@@ -691,7 +691,7 @@ stream_reset_overlap_same_content(Config) when is_list(Config) ->
     ),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     RemOps = [Op || [?OP_REMOVE | _] = Op <- Ops],
     InsOps = [Op || [?OP_INSERT | _] = Op <- Ops],
@@ -719,7 +719,7 @@ stream_reset_overlap_changed_content(Config) when is_list(Config) ->
     ),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     RemOps = [Op || [?OP_REMOVE | _] = Op <- Ops],
     InsOps = [Op || [?OP_INSERT | _] = Op <- Ops],
@@ -747,7 +747,7 @@ stream_reset_full_overlap(Config) when is_list(Config) ->
     ),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -762,7 +762,7 @@ stream_update_no_change(Config) when is_list(Config) ->
     S = arizona_stream:update(maps:get(items, B1), 1, #{id => 1, text => <<"A">>}),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -777,7 +777,7 @@ stream_snapshot_after_multiple_cycles(Config) when is_list(Config) ->
     S1b = arizona_stream:insert(S1a, #{id => 2, text => <<"B">>}),
     B2 = B1#{items => S1b},
     Tmpl1 = arizona_todo:render(B2),
-    Changed1 = arizona_live_compute_changed(B1, B2),
+    Changed1 = arizona_changed:between(B1, B2),
     {Ops1, Snap1, V1} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed1),
     ?assertEqual(2, length([Op || [?OP_INSERT | _] = Op <- Ops1])),
     B3 = arizona_stream:clear_stream_pending(B2, arizona_stream:stream_keys(B2)),
@@ -785,7 +785,7 @@ stream_snapshot_after_multiple_cycles(Config) when is_list(Config) ->
     S2 = arizona_stream:update(maps:get(items, B3), 1, #{id => 1, text => <<"A2">>}),
     B4 = B3#{items => S2},
     Tmpl2 = arizona_todo:render(B4),
-    Changed2 = arizona_live_compute_changed(B3, B4),
+    Changed2 = arizona_changed:between(B3, B4),
     {Ops2, Snap2, V2} = arizona_diff:diff(Tmpl2, Snap1, V1, Changed2),
     ?assertMatch([[?OP_ITEM_PATCH, _, _, _]], Ops2),
     B5 = arizona_stream:clear_stream_pending(B4, arizona_stream:stream_keys(B4)),
@@ -793,7 +793,7 @@ stream_snapshot_after_multiple_cycles(Config) when is_list(Config) ->
     S3 = arizona_stream:delete(maps:get(items, B5), 2),
     B6 = B5#{items => S3},
     Tmpl3 = arizona_todo:render(B6),
-    Changed3 = arizona_live_compute_changed(B5, B6),
+    Changed3 = arizona_changed:between(B5, B6),
     {Ops3, Snap3, _} = arizona_diff:diff(Tmpl3, Snap2, V2, Changed3),
     ?assertMatch([[?OP_REMOVE, _, <<"2">>]], Ops3),
     %% Final snapshot has item 1 with updated text "A2"
@@ -830,7 +830,7 @@ stream_move(Config) when is_list(Config) ->
     S = arizona_stream:move(maps:get(items, B1), 3, 0),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% Should produce a single OP_MOVE with after_key null (3 is first in new order [3,1,2])
     ?assertMatch([[?OP_MOVE, _, <<"3">>, null]], Ops).
@@ -846,7 +846,7 @@ stream_move_nonexistent_key(Config) when is_list(Config) ->
     S = arizona_stream:move(maps:get(items, B1), 99, 0),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -1905,7 +1905,7 @@ limit_stream_diff(Items, Opts, Mutate) ->
         ],
         f => <<"p">>
     },
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, Snap1, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     #{d := [{<<"0">>, StreamSnap}]} = Snap1,
     {Ops, StreamSnap, maps:get(items, B2)}.
@@ -2029,7 +2029,7 @@ stream_move_op(Config) when is_list(Config) ->
         ],
         f => <<"test">>
     },
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% Should produce a single OP_MOVE with after_key null (3 is first in new order [3,1,2])
     ?assertMatch([[?OP_MOVE, <<"0">>, <<"3">>, null]], Ops).
@@ -2131,7 +2131,7 @@ stream_limit_reset(Config) when is_list(Config) ->
         ],
         f => <<"test">>
     },
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% Should have OP_REMOVE for old item 1
     RemOps = [Op || [?OP_REMOVE | _] = Op <- Ops],
@@ -2305,7 +2305,7 @@ stream_update_nonexistent_key(Config) when is_list(Config) ->
     S = arizona_stream:update(maps:get(items, B1), 99, #{id => 99, text => <<"New">>}),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_INSERT, _, <<"99">>, -1, _]], Ops).
 
@@ -2393,7 +2393,7 @@ stream_move_to_same_position(Config) when is_list(Config) ->
     S = arizona_stream:move(maps:get(items, B1), 2, 1),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% The order the client holds is already the final one, so nothing ships.
     ?assertEqual([], Ops).
@@ -2464,7 +2464,7 @@ stream_order_after_complex_sequence(Config) when is_list(Config) ->
     S3 = arizona_stream:move(S2, 3, 0),
     B2 = B1#{items => S3},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, Snap1, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% Verify ops were generated (at least insert, delete, and move ops)
     ?assert(length(Ops) >= 3),
@@ -2839,7 +2839,7 @@ stream_sort_emits_reorder_ops(Config) when is_list(Config) ->
         ],
         f => <<"test">>
     },
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, Snap1, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% Should have OP_MOVE ops (not empty like the old bug)
     MoveOps = [Op || [?OP_MOVE | _] = Op <- Ops],
@@ -2914,7 +2914,7 @@ stream_sort_reverse(Config) when is_list(Config) ->
         ],
         f => <<"test">>
     },
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, Snap1, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     MoveOps = [Op || [?OP_MOVE | _] = Op <- Ops],
     %% LIS of [3,2,1] is length 1 (any single element), so 2 moves needed
@@ -2948,7 +2948,7 @@ stream_reset_reorder(Config) when is_list(Config) ->
     ),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, Snap1, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     %% No removes or inserts -- all items are kept
     RemOps = [Op || [?OP_REMOVE | _] = Op <- Ops],
@@ -2981,7 +2981,7 @@ stream_reset_same_order_no_moves(Config) when is_list(Config) ->
     ),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -3004,7 +3004,7 @@ stream_move_after_key_first(Config) when is_list(Config) ->
     S = arizona_stream:move(maps:get(items, B1), 3, 0),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_MOVE, _, <<"3">>, null]], Ops).
 
@@ -3023,7 +3023,7 @@ stream_move_after_key_last(Config) when is_list(Config) ->
     S = arizona_stream:move(maps:get(items, B1), 1, 2),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_MOVE, _, <<"1">>, <<"3">>]], Ops).
 
@@ -3043,7 +3043,7 @@ stream_move_after_key_middle(Config) when is_list(Config) ->
     S = arizona_stream:move(maps:get(items, B1), 4, 1),
     B2 = B1#{items => S},
     Tmpl1 = arizona_todo:render(B2),
-    Changed = arizona_live_compute_changed(B1, B2),
+    Changed = arizona_changed:between(B1, B2),
     {Ops, _, _} = arizona_diff:diff(Tmpl1, Snap0, V0, Changed),
     ?assertMatch([[?OP_MOVE, _, <<"4">>, <<"1">>]], Ops).
 
@@ -3126,7 +3126,7 @@ nested_stream_redrain_no_duplicate_inserts(Config) when is_list(Config) ->
     Cells1 = arizona_stream:insert(Cells0, #{id => ~"b", val => ~"Y"}),
     Rows1 = arizona_stream:update(maps:get(rows, B1), 1, #{id => 1, cells => Cells1}),
     B2 = B1#{rows => Rows1},
-    Changed1 = arizona_live_compute_changed(B1, B2),
+    Changed1 = arizona_changed:between(B1, B2),
     {Ops1, Snap1, V1} = arizona_diff:diff(nested_stream_tmpl(B2), Snap0, V0, Changed1),
     [[?OP_ITEM_PATCH, _, ~"1", InnerOps1]] = Ops1,
     %% Only the new cell "b" is inserted -- the replayed insert of "a" is
@@ -3139,7 +3139,7 @@ nested_stream_redrain_no_duplicate_inserts(Config) when is_list(Config) ->
     Cells2 = arizona_stream:insert(Cells1, #{id => ~"c", val => ~"Z"}),
     Rows2 = arizona_stream:update(maps:get(rows, B3), 1, #{id => 1, cells => Cells2}),
     B4 = B3#{rows => Rows2},
-    Changed2 = arizona_live_compute_changed(B3, B4),
+    Changed2 = arizona_changed:between(B3, B4),
     {Ops2, _Snap2, _V2} = arizona_diff:diff(nested_stream_tmpl(B4), Snap1, V1, Changed2),
     [[?OP_ITEM_PATCH, _, ~"1", InnerOps2]] = Ops2,
     ?assertMatch([[?OP_INSERT, _, ~"c", -1, _]], InnerOps2).
@@ -3171,7 +3171,7 @@ nested_stream_update_cycles(N, Max, B, Snap, V, Cells, Acc) ->
     Cells1 = arizona_stream:update(Cells, ~"a", #{id => ~"a", val => Val}),
     Rows1 = arizona_stream:update(maps:get(rows, B), 1, #{id => 1, cells => Cells1}),
     B1 = B#{rows => Rows1},
-    Changed = arizona_live_compute_changed(B, B1),
+    Changed = arizona_changed:between(B, B1),
     {Ops, Snap1, V1} = arizona_diff:diff(nested_stream_tmpl(B1), Snap, V, Changed),
     [[?OP_ITEM_PATCH, _, ~"1", InnerOps]] = Ops,
     Vals = [
@@ -3198,14 +3198,14 @@ nested_stream_redrain_reset_falls_back_to_full_drain(Config) when is_list(Config
     Rows1 = arizona_stream:update(maps:get(rows, B1), 1, #{id => 1, cells => Cells1}),
     B2 = B1#{rows => Rows1},
     {_Ops1, Snap1, V1} = arizona_diff:diff(
-        nested_stream_tmpl(B2), Snap0, V0, arizona_live_compute_changed(B1, B2)
+        nested_stream_tmpl(B2), Snap0, V0, arizona_changed:between(B1, B2)
     ),
     %% Cycle 2: reset the inner stream to a single new cell.
     Cells2 = arizona_stream:reset(Cells1, [#{id => ~"c", val => ~"Z"}]),
     Rows2 = arizona_stream:update(maps:get(rows, B2), 1, #{id => 1, cells => Cells2}),
     B3 = B2#{rows => Rows2},
     {Ops2, _Snap2, _V2} = arizona_diff:diff(
-        nested_stream_tmpl(B3), Snap1, V1, arizona_live_compute_changed(B2, B3)
+        nested_stream_tmpl(B3), Snap1, V1, arizona_changed:between(B2, B3)
     ),
     [[?OP_ITEM_PATCH, _, ~"1", InnerOps2]] = Ops2,
     ?assertEqual([~"a", ~"b"], [K || [?OP_REMOVE, _, K] <- InnerOps2]),
@@ -3316,7 +3316,7 @@ derived_stream_bindings(B, Id, V) ->
 
 derived_stream_event(B, Id, V, Snap, Views) ->
     B1 = derived_stream_bindings(B, Id, V),
-    Changed = arizona_live_compute_changed(B, B1),
+    Changed = arizona_changed:between(B, B1),
     arizona_diff:diff(derived_stream_tmpl(B1), Snap, Views, Changed).
 
 derived_stream_tmpl(B) ->
@@ -3965,18 +3965,6 @@ replace_rows_in_live_state(LiveState, Stream) ->
         end
      || El <- tuple_to_list(LiveState)
     ]).
-
-%% Mirrors arizona_live:compute_changed/2 for unit tests
-arizona_live_compute_changed(OldBindings, NewBindings) ->
-    maps:filter(
-        fun(K, V) ->
-            case OldBindings of
-                #{K := V} -> false;
-                #{} -> true
-            end
-        end,
-        NewBindings
-    ).
 
 %% Simulate DOM OP_MOVE operations left-to-right (as the client does).
 %% afterKey semantics: null = prepend, ref = insert after ref.

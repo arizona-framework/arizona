@@ -6,6 +6,8 @@
 -export([init_per_suite/1, end_per_suite/1]).
 -export([all/0, groups/0]).
 -export([
+    removed_binding_updates_its_slots/1,
+    removed_binding_leaves_other_slots_alone/1,
     dedup_child_view_ops/1,
     dedup_item_patch_inner_ops/1,
     dedup_item_patch_no_prior_fp/1,
@@ -240,6 +242,8 @@ groups() ->
             concurrent_timer_arms_amortized
         ]},
         {gen_server, [parallel], [
+            removed_binding_updates_its_slots,
+            removed_binding_leaves_other_slots_alone,
             stateful_child_independent_state,
             nested_stateful_child_event,
             nested_stateful_grandchild_survives_root_skip,
@@ -4179,3 +4183,29 @@ until_exit(Pid) ->
 %% production walk directly, not a copy that could silently drift from it.
 dedup_fps(Ops, Fps) ->
     arizona_live:dedup_fps(Ops, Fps).
+
+%% A handler that takes a binding away has changed what every slot reading it shows, in
+%% the page and in a component alike.
+removed_binding_updates_its_slots(Config) when is_list(Config) ->
+    {ok, Pid} = arizona_live:start_link(
+        arizona_removed_binding, #{child => ~"kid"}, undefined, []
+    ),
+    _ = arizona_live:mount_and_render(Pid),
+    [
+        begin
+            {ok, Ops, [], _} = arizona_live:handle_event(Pid, Id, ~"drop", #{}),
+            ?assertMatch(
+                [[?OP_SET_ATTR, _, ~"title", ~"gone"], [?OP_TEXT, _, ~"gone"]], Ops
+            )
+        end
+     || Id <- [~"root", ~"kid"]
+    ],
+    ok = arizona_live:stop(Pid).
+
+%% The other slots send nothing, and a later event does not send the removed one's again.
+removed_binding_leaves_other_slots_alone(Config) when is_list(Config) ->
+    {ok, Pid} = arizona_live:start_link(arizona_removed_binding, #{}, undefined, []),
+    _ = arizona_live:mount_and_render(Pid),
+    {ok, [_, _], [], _} = arizona_live:handle_event(Pid, ~"root", ~"drop", #{}),
+    {ok, [[?OP_TEXT, _, ~"1"]], [], _} = arizona_live:handle_event(Pid, ~"root", ~"other", #{}),
+    ok = arizona_live:stop(Pid).

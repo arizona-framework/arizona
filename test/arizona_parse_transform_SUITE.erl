@@ -8320,7 +8320,7 @@ each_named_fun_ref_diffs(Config) when is_list(Config) ->
     B0 = #{users => [#{name => ~"Ada"}]},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{users => [#{name => ~"Grace"}]},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -8593,7 +8593,7 @@ each_named_fun_ref_html_body_diffs(Config) when is_list(Config) ->
     B0 = #{users => [#{name => ~"Ada"}]},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{users => [#{name => ~"Grace"}]},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -8635,7 +8635,7 @@ each_body_html_wrapped_diffs(Config) when is_list(Config) ->
     ),
     B0 = #{users => [#{name => ~"Ada"}]},
     B1 = #{users => [#{name => ~"Grace"}]},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {_HW, WSnap0, WV0} = arizona_render:render(Wrapped:render(B0), #{}),
     {WOps, _, _} = arizona_diff:diff(Wrapped:render(B1), WSnap0, WV0, Changed),
     {_HB, BSnap0, BV0} = arizona_render:render(Bare:render(B0), #{}),
@@ -8777,7 +8777,7 @@ each_body_conditional_child_diffs(Config) when is_list(Config) ->
     B0 = #{users => [#{name => ~"Ada"}]},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{users => [#{name => ~"Grace"}]},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -10527,7 +10527,7 @@ inline_diff_updates(Config) when is_list(Config) ->
     B0 = #{name => ~"Ada"},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{name => ~"Grace"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -10543,7 +10543,7 @@ inline_unrelated_key_skipped(Config) when is_list(Config) ->
     B0 = #{name => ~"Ada", other => 1},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{name => ~"Ada", other => 2},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -10669,7 +10669,7 @@ inline_each_hoisted_source(Config) when is_list(Config) ->
     B0 = #{items => [~"a"]},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{items => [~"a", ~"b"]},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -10852,7 +10852,9 @@ inline_comprehension_binder_not_hoisted(Config) when is_list(Config) ->
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(HTML), ~"1<!--/az--><!--az:")),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(HTML), ~">a<")),
     B1 = #{x => ~"b"},
-    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    {Ops, _Snap1, _V1} = arizona_diff:diff(
+        Mod:render(B1), Snap0, V0, arizona_changed:between(B0, B1)
+    ),
     ?assertMatch([[_, _, ~"b"]], Ops).
 
 %% A fun parameter shadows the same way.
@@ -10869,7 +10871,9 @@ inline_fun_param_not_hoisted(Config) when is_list(Config) ->
     {HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(HTML), ~"hi!")),
     B1 = #{x => ~"b"},
-    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    {Ops, _Snap1, _V1} = arizona_diff:diff(
+        Mod:render(B1), Snap0, V0, arizona_changed:between(B0, B1)
+    ),
     ?assertMatch([[_, _, ~"b"]], Ops).
 
 %% A hoisted definition is re-read inside the template so it stays tracked. A fun
@@ -11098,7 +11102,7 @@ inline_hoisted_html_renders_and_tracks(Config) when is_list(Config) ->
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"<h1")),
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"T1")),
     B1 = #{title => ~"T2"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -11121,7 +11125,7 @@ inline_hoisted_html_nested_chain(Config) when is_list(Config) ->
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"<em")),
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"X1")),
     B1 = #{x => ~"X2"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -11143,7 +11147,7 @@ inline_hoisted_each_renders_and_tracks(Config) when is_list(Config) ->
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"<li")),
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"a")),
     B1 = #{items => [~"a", ~"b"]},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -11168,7 +11172,7 @@ inline_hoisted_stateless_atom_renders_and_tracks(Config) when is_list(Config) ->
     HTMLBin = iolist_to_binary(HTML),
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"PX1")),
     B1 = #{x => ~"PX2"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -11246,7 +11250,7 @@ slot_tracks_only_reads_in_its_own_closure(Config) when is_list(Config) ->
     ),
     B0 = #{instrument => ~"a"},
     B1 = #{instrument => ~"b"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {_H1, Snap1, V1} = arizona_render:render(Mod:hoisted(B0), #{}),
     {HoistedOps, _, _} = arizona_diff:diff(Mod:hoisted(B1), Snap1, V1, Changed),
     ?assertNotEqual([], HoistedOps),
@@ -11289,7 +11293,7 @@ inline_hoisted_html_unrelated_key_skipped(Config) when is_list(Config) ->
     B0 = #{title => ~"T", other => 1},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{title => ~"T", other => 2},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -11303,7 +11307,9 @@ inline_nested_html_in_props_tracks(Config) when is_list(Config) ->
     {HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(HTML), ~"X1")),
     B1 = B0#{x => ~"X2"},
-    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    {Ops, _Snap1, _V1} = arizona_diff:diff(
+        Mod:render(B1), Snap0, V0, arizona_changed:between(B0, B1)
+    ),
     ?assertMatch([[_, _, ~"X2"]], Ops).
 
 %% A guard against over-tracking: passes with or without the touches.
@@ -11312,7 +11318,9 @@ inline_nested_html_in_props_unrelated_key_skipped(Config) when is_list(Config) -
     B0 = #{x => ~"X1", other => 1},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = B0#{other => 2},
-    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    {Ops, _Snap1, _V1} = arizona_diff:diff(
+        Mod:render(B1), Snap0, V0, arizona_changed:between(B0, B1)
+    ),
     ?assertEqual([], Ops).
 
 %% A `?html` passed as an argument to a scalar call in the slot is isolated the
@@ -11330,7 +11338,9 @@ inline_nested_html_in_call_arg_tracks(Config) when is_list(Config) ->
     B0 = #{x => ~"X1"},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{x => ~"X2"},
-    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    {Ops, _Snap1, _V1} = arizona_diff:diff(
+        Mod:render(B1), Snap0, V0, arizona_changed:between(B0, B1)
+    ),
     ?assertMatch([[_, _, ~"X2"]], Ops).
 
 %% A key built from a variable (`<<"k_", F/binary>>`) bound inside the slot
@@ -11509,7 +11519,9 @@ inline_nested_each_prop_tracks(Config) when is_list(Config) ->
         ?assertMatch([_ | _], Ops)
      || F <- [render, hoisted],
         {_HTML, Snap0, V0} <- [arizona_render:render(Mod:F(B0), #{})],
-        {Ops, _Snap1, _V1} <- [arizona_diff:diff(Mod:F(B1), Snap0, V0, compute_changed(B0, B1))]
+        {Ops, _Snap1, _V1} <- [
+            arizona_diff:diff(Mod:F(B1), Snap0, V0, arizona_changed:between(B0, B1))
+        ]
     ].
 
 %% An `?each` the slot renders as its content -- a tail of its control flow, under
@@ -11567,7 +11579,9 @@ inline_nested_html_direct_child_tracks(Config) when is_list(Config) ->
     B0 = #{x => ~"X1", z => ~"Z"},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = B0#{x => ~"X2"},
-    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    {Ops, _Snap1, _V1} = arizona_diff:diff(
+        Mod:render(B1), Snap0, V0, arizona_changed:between(B0, B1)
+    ),
     ?assertMatch([[_, _, ~"X2"]], Ops).
 
 %% A guard: a computed key whose variable is bound before the slot, read in a
@@ -11610,7 +11624,9 @@ inline_nested_outer_computed_key_tracks(Config) when is_list(Config) ->
         ?assertMatch([[_, _, ~"B"]], Ops)
      || F <- [branch, map_key, hoisted],
         {_HTML, Snap0, V0} <- [arizona_render:render(Mod:F(B0), #{})],
-        {Ops, _Snap1, _V1} <- [arizona_diff:diff(Mod:F(B1), Snap0, V0, compute_changed(B0, B1))]
+        {Ops, _Snap1, _V1} <- [
+            arizona_diff:diff(Mod:F(B1), Snap0, V0, arizona_changed:between(B0, B1))
+        ]
     ].
 
 %% A variable hoisted inside a branch of the render function's tail control flow
@@ -11814,7 +11830,7 @@ bound_match_stays_tested_and_tracked(Config) when is_list(Config) ->
 branch_hoist_ops(Mod, B0, B1) ->
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     {Ops, _Snap1, _V1} = arizona_diff:diff(
-        Mod:render(B1), Snap0, V0, compute_changed(B0, B1)
+        Mod:render(B1), Snap0, V0, arizona_changed:between(B0, B1)
     ),
     Ops.
 
@@ -11862,7 +11878,7 @@ helper_with_args_renders_and_tracks(Config) when is_list(Config) ->
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"class=\"warn\"")),
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"M1")),
     B1 = #{msg => ~"M2"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -11883,7 +11899,7 @@ helper_body_read_tracks(Config) when is_list(Config) ->
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"<h1")),
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"T1")),
     B1 = #{title => ~"T2"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -11912,7 +11928,7 @@ helper_whole_body_html_unwraps_and_tracks(Config) when is_list(Config) ->
     ),
     {_HTML, Snap0, V0} = arizona_render:render(T, #{}),
     B1 = #{x => ~"X2"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -12400,7 +12416,7 @@ helper_element_list_body_tracks(Config) when is_list(Config) ->
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"A1")),
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"s")),
     B1 = #{a => ~"A2"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -12453,7 +12469,7 @@ element_list_child_tracks(Config) when is_list(Config) ->
     B0 = #{x => ~"A"},
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{x => ~"B"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -12537,7 +12553,7 @@ helper_scalar_body_read_still_tracks(Config) when is_list(Config) ->
     {HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(HTML), ~"A")),
     B1 = #{x => ~"B"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -12578,7 +12594,7 @@ helper_wrapped_multi_statement_untouched(Config) when is_list(Config) ->
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"<section")),
     ?assertNotEqual(nomatch, binary:match(HTMLBin, ~"X1")),
     B1 = #{x => ~"X2"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -12601,7 +12617,9 @@ helper_multi_clause_data_arg_untouched(Config) when is_list(Config) ->
     {HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     ?assertNotEqual(nomatch, binary:match(iolist_to_binary(HTML), ~"#FF0000")),
     B1 = #{c => blue},
-    {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, compute_changed(B0, B1)),
+    {Ops, _Snap1, _V1} = arizona_diff:diff(
+        Mod:render(B1), Snap0, V0, arizona_changed:between(B0, B1)
+    ),
     ?assertMatch([_ | _], Ops).
 
 %% A guarded data function used as an argument is likewise left as a call.
@@ -13104,7 +13122,7 @@ with_handoff_freezes_without_tracking(Config) when is_list(Config) ->
     ?assertEqual(#{}, slot_deps(OuterFun)),
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{x => ~"Grace"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertEqual([], Ops).
 
@@ -13126,7 +13144,7 @@ with_handoff_tracks_outer_slot(Config) when is_list(Config) ->
     ?assertEqual(#{x => true}, slot_deps(OuterFun)),
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{x => ~"Grace"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -13150,7 +13168,7 @@ with_handoff_hoisted_tracks_outer_slot(Config) when is_list(Config) ->
     ?assertEqual(#{x => true}, slot_deps(OuterFun)),
     {_HTML, Snap0, V0} = arizona_render:render(Mod:render(B0), #{}),
     B1 = #{x => ~"Grace"},
-    Changed = compute_changed(B0, B1),
+    Changed = arizona_changed:between(B0, B1),
     {Ops, _Snap1, _V1} = arizona_diff:diff(Mod:render(B1), Snap0, V0, Changed),
     ?assertNotEqual([], Ops).
 
@@ -13907,18 +13925,6 @@ compile_nested_html_in_props(Name) ->
             "drawer(Bindings) -> "
             "    arizona_template:target(arizona_html, "
             "        {'aside', [], [arizona_template:get(content, Bindings)]}). "
-    ).
-
-%% Mirrors arizona_live:compute_changed/2 for unit tests.
-compute_changed(OldBindings, NewBindings) ->
-    maps:filter(
-        fun(K, V) ->
-            case OldBindings of
-                #{K := V} -> false;
-                #{} -> true
-            end
-        end,
-        NewBindings
     ).
 
 %% ============================================================================
