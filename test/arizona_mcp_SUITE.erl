@@ -190,7 +190,9 @@ dispatch_initialize(_Config) ->
     ?assertEqual(
         #{~"name" => ~"arizona_test", ~"version" => ~"0.1.0"},
         maps:get(~"serverInfo", Result)
-    ).
+    ),
+    %% Only a server that gives instructions sends the field.
+    ?assertNot(is_map_key(~"instructions", Result)).
 
 dispatch_initialize_unsupported_version(_Config) ->
     Params = #{~"protocolVersion" => ~"1999-01-01"},

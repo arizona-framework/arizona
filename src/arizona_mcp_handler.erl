@@ -442,17 +442,17 @@ open_session(Mod, InitParams, PageSize) ->
     {ServerInfo, Session}.
 
 %% Build the `initialize` result: negotiated protocol version, advertised
-%% capabilities, and the server identity.
+%% capabilities, the server identity, and its instructions when it has some.
 -spec initialize_result(ServerInfo, Caps, Params) -> map() when
     ServerInfo :: arizona_mcp:server_info(),
     Caps :: arizona_mcp:capabilities(),
     Params :: map().
 initialize_result(ServerInfo, Caps, Params) ->
-    #{
+    maybe_put(~"instructions", instructions, ServerInfo, #{
         ~"protocolVersion" => negotiate_version(Params),
         ~"capabilities" => Caps,
         ~"serverInfo" => server_info_json(ServerInfo)
-    }.
+    }).
 
 %% --------------------------------------------------------------------
 %% Internal functions - transport

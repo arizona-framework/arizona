@@ -243,7 +243,9 @@ over TLS). The endpoint is verified against the official MCP SDK client.
 -nominal server_info() :: #{
     name := binary(),
     version := binary(),
-    title => binary()
+    title => binary(),
+    %% How to use the server. The client may show it to its model.
+    instructions => binary()
 }.
 
 -nominal capabilities() :: map().

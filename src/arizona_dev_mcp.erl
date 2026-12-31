@@ -40,6 +40,10 @@ Tools:
 - `eval` -- **run Erlang in the live node**, with bindings that persist across
   calls. Always available (see the safety note below).
 
+One resource, `arizona://guide`: the guide for agents that write an app with
+Arizona (`priv/agents.md`), so what an agent reads fits the version it runs. The
+`initialize` answer points at it.
+
 `eval` is arbitrary remote code execution, so the dev route is **localhost-only
 by default**: `route/1,2` set `allow_remote_access => false`, and the MCP handler
 refuses any request whose peer is not a loopback address -- no matter which
@@ -80,10 +84,14 @@ memory by looping `initialize`.
 -export([init/1]).
 -export([tools/1]).
 -export([handle_tool/4]).
+-export([resources/1]).
+-export([read_resource/2]).
 
 %% `module_name/1` makes an atom of a module name found on the code path, so the
 %% files there bound how many it makes.
 -elvis([{elvis_style, no_common_caveats_call, disable}]).
+
+-define(GUIDE_URI, ~"arizona://guide").
 
 %% Mount helpers, called from an app's route config (not from `arizona` itself).
 -ignore_xref([route/1]).
@@ -138,9 +146,40 @@ init(_InitParams) ->
     %% app that mounts this route pays the per-event write. Idempotent, so every
     %% session can call it.
     ok = arizona_dev_log:install(),
-    {ok, #{name => ~"arizona_dev", version => ~"0.1.0"}, #{tools => #{}}, #{
-        bindings => erl_eval:new_bindings()
-    }}.
+    {ok, #{name => ~"arizona_dev", version => ~"0.1.0", instructions => instructions()},
+        #{tools => #{}, resources => #{}}, #{bindings => erl_eval:new_bindings()}}.
+
+%% The file's path beside the resource: a client may keep resources from its agent.
+instructions() ->
+    fmt(
+        "The running node of an app built with Arizona. Before writing Arizona code, read the "
+        "guide: resource ~ts, the same as the file ~ts. After a change: `reloader_status`, and "
+        "`reload` when modules are stale. A page that shows an old value: `view_state`. A crash: "
+        "`get_logs`. This server sees no pixels and no browser console; use a browser tool "
+        "beside it.",
+        [?GUIDE_URI, guide_file()]
+    ).
+
+resources(_State) ->
+    [
+        #{
+            uri => ?GUIDE_URI,
+            name => ~"Building an app with Arizona",
+            description => ~"How a page lives, what fails without an error, and how to check work",
+            mime_type => ~"text/markdown"
+        }
+    ].
+
+read_resource(?GUIDE_URI, State) ->
+    case file:read_file(guide_file()) of
+        {ok, Guide} ->
+            {reply, Guide, State};
+        {error, Reason} ->
+            {error, fmt("~ts: ~ts", [guide_file(), file:format_error(Reason)]), State}
+    end.
+
+guide_file() ->
+    filename:join(code:priv_dir(arizona), "agents.md").
 
 tools(_State) ->
     base_tools() ++ eval_tools().

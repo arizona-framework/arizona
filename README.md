@@ -115,8 +115,8 @@ A page with an embedded counter.
 
 ### 1. The counter component
 
-`id` and initial `count` come from the parent via `?stateful` (step 2), so `mount/1` just passes
-them through:
+`id` and initial `count` come from the parent via `?stateful` (step 2). `mount/1` takes what it
+accepts and builds its own map, since its argument may hold other keys too:
 
 ```erlang
 %% src/my_counter.erl
@@ -124,8 +124,8 @@ them through:
 -include_lib("arizona/include/arizona_stateful.hrl").
 -export([mount/1, render/1, handle_event/3]).
 
-mount(Bindings) ->
-    {Bindings, #{}}.
+mount(#{id := Id, count := Count}) ->
+    {#{id => Id, count => Count}, #{}}.
 
 render(Bindings) ->
     ?html(
@@ -161,8 +161,9 @@ A route's **root handler** is a stateful handler. It receives initial bindings:
 -include_lib("arizona/include/arizona_stateful.hrl").
 -export([mount/1, render/1]).
 
-mount(Bindings) ->
-    {Bindings, #{}}.
+mount(#{id := Id, title := Title}) ->
+    %% The layout (step 3) reads `title` from here.
+    {#{id => Id, title => Title}, #{}}.
 
 render(Bindings) ->
     ?html(
@@ -318,6 +319,11 @@ pushes minimal diffs over WebSocket as the count changes.
 
 See [docs/architecture.md](docs/architecture.md) for the full architecture reference -- module
 breakdown, op codes, dev-mode file watchers, custom schemes/proto_opts, and imperative startup.
+
+Writing an app with a coding agent? Point it at [priv/agents.md](priv/agents.md), a short guide to
+what is easy to get wrong. It ships in the package (with rebar3 it is
+`_build/default/lib/arizona/priv/agents.md`), and the [development MCP server](docs/mcp.md) serves
+it too.
 
 See [docs/json.md](docs/json.md) for the JSON (widget-tree) render target -- authoring
 `?json` views, serving HTML and JSON from one view, and the client wire contract.
