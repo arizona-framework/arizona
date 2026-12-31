@@ -841,7 +841,7 @@ For the running app, mount the development MCP server (**never in production**, 
 | Is my change running? | `reload`: it compiles and loads, and answers a compile error in the project's Erlang files with file and line. For any other it says to read the console running the server. `reloader_status` doesn't see an edit that isn't compiled |
 | What does the open page hold? | `view_state` |
 | Does the component render? | `render_component` |
-| Why did it crash? | `get_logs`: the last 50 entries, more with a higher tail. It keeps the last 1024 since the listener came up |
+| Why did it crash? | `get_logs`: the last 50 entries, more with a higher tail argument. It keeps the last 1024 since the listener came up |
 | How is this function used? | `get_docs` |
 
 `view_state` shows the new value and the page an old one? Then the slot may not read it: see "A
