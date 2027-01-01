@@ -21,6 +21,7 @@
 -export([cors_plain_options_allow_follows_pattern_overlaps/1]).
 -export([cors_beside_default_origin_check/1]).
 -export([asset_route_answers_get_and_head_only/1]).
+-export([render_route_answers_as_the_server/1]).
 -export([stopped_reload_listener_clears_the_reload_url/1]).
 -export([loop_disconnect_reaches_the_controller_as_arizona_disconnect/1]).
 
@@ -44,6 +45,7 @@ all() ->
         cors_plain_options_allow_follows_pattern_overlaps,
         cors_beside_default_origin_check,
         asset_route_answers_get_and_head_only,
+        render_route_answers_as_the_server,
         stopped_reload_listener_clears_the_reload_url,
         loop_disconnect_reaches_the_controller_as_arizona_disconnect
     ].
@@ -77,6 +79,9 @@ init_per_suite(Config) ->
             middlewares => [arizona_middleware:etag()]
         }},
         {live, ~"/json_page", arizona_json_counter_demo, #{}},
+        {live, ~"/gated/:id", arizona_about, #{
+            middlewares => [{arizona_members_auth, require_login}]
+        }},
         {live, ~"/crash_page", arizona_crashable, #{bindings => #{crash_on_mount => true}}},
         %% CORS wire fixtures: a POST controller sharing its path with a
         %% cors-less DELETE sibling, and a live page.
@@ -120,6 +125,64 @@ end_per_suite(Config) ->
     %% Started here, so stopped here: `arizona_app_SUITE` boots the application
     %% with its own `server` env, which a still-running one never reads.
     application:stop(arizona).
+
+%% The dev MCP's `render_route` makes no HTTP request, and tells what one is answered.
+render_route_answers_as_the_server(Config) when is_list(Config) ->
+    lists:foreach(
+        fun(Path) ->
+            {Status, Headers, Body} = get_page(?config(port, Config), Path),
+            {reply, Text, _} = arizona_dev_mcp:handle_tool(
+                ~"render_route",
+                #{
+                    ~"path" => Path,
+                    ~"listener" => atom_to_binary(?config(listener, Config))
+                },
+                #{token => undefined, to => undefined, session => undefined},
+                #{}
+            ),
+            Expected =
+                [<<"answer: ", Status/binary, "\n">>] ++
+                    [
+                        <<"  ", Name/binary, ": ", Value/binary, "\n">>
+                     || Name <- [~"location", ~"content-type"], #{Name := Value} <- [Headers]
+                    ] ++
+                    %% The tool shows the crash, the server its page.
+                    [<<"\n", Body/binary, "\n">> || Status =/= ~"500", Body =/= <<>>],
+            ?assertEqual(
+                [], [Part || Part <- Expected, binary:match(Text, Part) =:= nomatch], Path
+            )
+        end,
+        [
+            ~"/etag_page",
+            ~"/json_page",
+            ~"/%6ason_page",
+            ~"/json_page/?a=1",
+            ~"//etag_page",
+            ~"/gated/7",
+            ~"/crash_page"
+        ]
+    ).
+
+get_page(Port, Path) ->
+    {ok, Socket} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    ok = gen_tcp:send(Socket, [
+        ~"GET ", Path, ~" HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"
+    ]),
+    Answer = receive_all(Socket, []),
+    [Head, Body] = binary:split(Answer, ~"\r\n\r\n"),
+    [<<"HTTP/1.1 ", Status:3/binary, _/binary>> | Lines] = binary:split(Head, ~"\r\n", [global]),
+    Headers =
+        #{
+            string:lowercase(Name) => Value
+         || Line <- Lines, [Name, Value] <- [binary:split(Line, ~": ")]
+        },
+    {Status, Headers, Body}.
+
+receive_all(Socket, Acc) ->
+    case gen_tcp:recv(Socket, 0, 5_000) of
+        {ok, Data} -> receive_all(Socket, [Acc, Data]);
+        {error, closed} -> iolist_to_binary(Acc)
+    end.
 
 %% --------------------------------------------------------------------
 %% Request threading

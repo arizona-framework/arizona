@@ -157,6 +157,16 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
 - `app_info` -- `application:get_key/2`, `erlang:system_info/1`.
 - `render_component` -- render a view/component module to HTML with given bindings. A render that
   fails answers the reason and the stack, with file and line where a frame has them.
+- `render_route` -- a page by its `path`, as a browser asks for it: the route that takes it, each
+  middleware step and the one that stopped it, the status, the headers and the page, or the crash
+  with its stack in place of the error page. So it answers why a page redirects. `session` is what
+  the app stored at a login (`{"user_id": 42}`), so no cookie is needed to see a page behind one;
+  `headers` and `cookies` are there too. With several listeners the first by name that has a page
+  there answers, and `listener` picks one. It makes no HTTP request: the page's middlewares and
+  `mount/1` run as for one, but what the server adds is missing, such as the headers of `cors/1`
+  and `security_headers/0,1`, and the request comes from 127.0.0.1, over plain HTTP unless
+  `scheme` is `https`, with the host `localhost` unless `headers` gives another. Other routes than
+  pages are named and not asked. It is stopped after 30 seconds or at 256 MB.
 - `explain_template` -- a template slot by slot, with no event and no page needed: the template
   line of each, what it holds and which bindings it reads. `view_id` takes a live view with the
   bindings it has now; `module` with `bindings` mounts a stateful component, or takes a stateless

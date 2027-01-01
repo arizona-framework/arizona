@@ -40,6 +40,9 @@ Tools:
 - `app_info` -- Arizona version, OTP release, node, process count.
 - `render_component` -- render a component to HTML with given bindings; a failure
   answers the reason and the stack, with file and line where a frame has them.
+- `render_route` -- a page by its path, as a browser asks for it: the route, each
+  middleware step and where it stopped, the answer, and a crash with its stack. A
+  `session` makes the visitor a signed-in one. See `arizona_dev_page`.
 - `explain_template` -- a template's slots, before any event: the line of each, what it
   holds and which bindings it reads, marking a slot that uses one it doesn't read. Of a
   module with given bindings, or of a live view with its own. See `arizona_dev_template`.
@@ -325,6 +328,29 @@ base_tools() ->
             }
         },
         #{
+            name => ~"render_route",
+            description =>
+                ~"A page by its path: route, each middleware step, the answer, or the crash",
+            input_schema => #{
+                type => ~"object",
+                properties => #{
+                    path => #{type => ~"string", description => ~"With its query string"},
+                    session => #{
+                        type => ~"object",
+                        description => ~"The session the visitor comes with"
+                    },
+                    headers => #{type => ~"object"},
+                    cookies => #{type => ~"object"},
+                    scheme => #{type => ~"string", enum => [~"http", ~"https"]},
+                    listener => #{
+                        type => ~"string",
+                        description => ~"Which listener, when several serve the path"
+                    }
+                },
+                required => [~"path"]
+            }
+        },
+        #{
             name => ~"explain_template",
             description =>
                 ~"A template's slots: line, content, bindings read, and used without being read",
@@ -407,6 +433,8 @@ dispatch_tool(~"render_component", Args, State) ->
         {error, Message} ->
             {error, Message, State}
     end;
+dispatch_tool(~"render_route", Args, State) ->
+    outcome(render_route(Args), State);
 dispatch_tool(~"explain_template", Args, State) ->
     outcome(explain_template(Args), State);
 dispatch_tool(~"eval", Args, #{bindings := Bindings} = State) ->
@@ -990,6 +1018,44 @@ render_component(Module, BindingsJson) ->
                 Class:Reason:Stacktrace ->
                     {error, <<"render failed: ", (crash_text(Class, Reason, Stacktrace))/binary>>}
             end
+    end.
+
+render_route(Args) ->
+    maybe
+        {ok, Path} ?= arg(~"path", string, required, Args),
+        {ok, Session} ?= arg(~"session", object, #{}, Args),
+        {ok, Headers} ?= arg(~"headers", object, #{}, Args),
+        {ok, Cookies} ?= arg(~"cookies", object, #{}, Args),
+        {ok, Name} ?= arg(~"listener", string, undefined, Args),
+        {ok, Scheme} ?= scheme(Args),
+        {ok, Listeners} ?= listeners(Name),
+        Asked = #{
+            path => Path,
+            session => Session,
+            headers => Headers,
+            cookies => Cookies,
+            scheme => Scheme
+        },
+        apart([~"asking ", Path], fun() -> arizona_dev_page:get(Asked, Listeners) end)
+    end.
+
+scheme(#{~"scheme" := ~"https"}) -> {ok, https};
+scheme(#{~"scheme" := ~"http"}) -> {ok, http};
+scheme(#{~"scheme" := Other}) -> {error, fmt("scheme must be http or https, got: ~tp", [Other])};
+scheme(#{}) -> {ok, http}.
+
+listeners(Name) ->
+    All = lists:sort(maps:to_list(arizona_server_registry:listeners())),
+    case [Listener || {N, _} = Listener <:- All, Name =:= undefined orelse term_text(N) =:= Name] of
+        [] when All =:= [] ->
+            {error, ~"(no listeners running)"};
+        [] ->
+            {error,
+                fmt("no listener ~ts; running: ~ts", [
+                    Name, lists:join(", ", [term_text(N) || {N, _} <:- All])
+                ])};
+        Listeners ->
+            {ok, Listeners}
     end.
 
 explain_template(#{~"module" := _, ~"view_id" := _}) ->

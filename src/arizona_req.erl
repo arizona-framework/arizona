@@ -97,6 +97,7 @@ Method = arizona_req:method(Req).          %% eager, no thread
 -export([consume_flash/1]).
 -export([seed_flash/2]).
 -export([with_stored/2]).
+-export([stored_session_id/1]).
 -export([seeded_flash_read/1]).
 -export([put_session/3]).
 -export([delete_session/2]).
@@ -1144,6 +1145,14 @@ consume_flash(Req0) ->
 seed_flash(Req, Flash) when is_map(Flash) ->
     Current = maps:get(flash_in, Req, #{}),
     Req#{flash_in => maps:merge(Current, Flash), flash_seed => unread}.
+
+%% The store's ID of the session a test request was given (`with_stored/2`), which
+%% `session_id/1` tells only once the request was read.
+-doc false.
+-spec stored_session_id(Request) -> binary() | undefined when
+    Request :: request().
+stored_session_id(#{stored := #{session_id := Id}}) -> Id;
+stored_session_id(#{}) -> undefined.
 
 %% Internal use only -- a request whose session or flash `arizona_test:request/1` was
 %% given: a session itself, or with a session store the ID it is stored under. They
