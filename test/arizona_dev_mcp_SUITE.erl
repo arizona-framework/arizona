@@ -42,6 +42,17 @@
     view_state_reports_unknown_key/1,
     view_state_pid_and_key_need_a_view_id/1,
     view_state_rejects_non_string_pid_and_key/1,
+    send_event_changes_the_page/1,
+    send_event_reaches_a_child/1,
+    send_event_says_when_nothing_is_sent/1,
+    send_event_tells_a_crash/1,
+    send_event_tells_a_refusal/1,
+    send_event_tells_what_can_not_be_sent/1,
+    send_event_tells_a_page_that_ends_after_it/1,
+    send_event_waits_as_long_as_told/1,
+    send_event_takes_an_id_as_the_page_spells_it/1,
+    send_event_needs_a_view_that_is_there/1,
+    send_event_checks_its_arguments/1,
     describe_component_stateful/1,
     describe_component_stateless/1,
     describe_component_other/1,
@@ -122,6 +133,17 @@ all() ->
         view_state_reports_unknown_key,
         view_state_pid_and_key_need_a_view_id,
         view_state_rejects_non_string_pid_and_key,
+        send_event_changes_the_page,
+        send_event_reaches_a_child,
+        send_event_says_when_nothing_is_sent,
+        send_event_tells_a_crash,
+        send_event_tells_a_refusal,
+        send_event_tells_what_can_not_be_sent,
+        send_event_tells_a_page_that_ends_after_it,
+        send_event_waits_as_long_as_told,
+        send_event_takes_an_id_as_the_page_spells_it,
+        send_event_needs_a_view_that_is_there,
+        send_event_checks_its_arguments,
         describe_component_stateful,
         describe_component_stateless,
         describe_component_other,
@@ -199,6 +221,7 @@ tools_list(_Config) ->
         ~"get_logs",
         ~"view_state",
         ~"trace_view",
+        ~"send_event",
         ~"app_info",
         ~"render_component",
         ~"eval",
@@ -973,6 +996,134 @@ with_live_view(Handler, Bindings, Fun) ->
 
 pid_text(Pid) ->
     list_to_binary(pid_to_list(Pid)).
+
+%% --------------------------------------------------------------------
+%% send_event
+%% --------------------------------------------------------------------
+
+send_event_changes_the_page(_Config) ->
+    with_live_view(arizona_traced, #{}, fun(Page) ->
+        {reply, Text, _} = send_event(~"traced", ~"inc"),
+        has(Text, [pid_text(Page), ~"set_title", ~"text"]),
+        ?assertMatch(#{bindings := #{count := 1}}, arizona_live:view_state(Page)),
+        %% What the reply names is on its way to the browser.
+        ?assertMatch([{arizona_push, ~"traced", [_ | _], [_], _, _}], pushes())
+    end).
+
+send_event_reaches_a_child(_Config) ->
+    with_live_view(arizona_traced, #{child => ~"kid"}, fun(Page) ->
+        {reply, Text, _} = send_event(~"kid", ~"inc"),
+        has(Text, [~"in view kid"]),
+        ?assertMatch(
+            #{bindings := #{count := 0}, views := #{~"kid" := #{bindings := #{count := 1}}}},
+            arizona_live:view_state(Page)
+        )
+    end).
+
+send_event_says_when_nothing_is_sent(_Config) ->
+    with_live_view(arizona_traced, #{}, fun(_Page) ->
+        {reply, Text, _} = send_event(~"traced", ~"reset"),
+        has(Text, [~"itself sent nothing to the page", ~"?send"]),
+        ?assertEqual([], pushes())
+    end).
+
+send_event_tells_a_crash(_Config) ->
+    _ = unlinked_page(),
+    {error, Boom, _} = send_event(~"traced", ~"boom"),
+    has(Boom, [~"ended before it answered", ~"boom_in_a_slot", ~"arizona_traced.erl:"]),
+    %% A reason that reads like the tool's own timeout.
+    _ = unlinked_page(),
+    {error, Timeout, _} = send_event(~"traced", ~"timeout_exit"),
+    has(Timeout, [~"ended before it answered", ~"timeout"]).
+
+send_event_tells_a_refusal(_Config) ->
+    Page = unlinked_page(),
+    {reply, Loud, _} = send_event(~"traced", ~"refused"),
+    has(Loud, [~"an on_event hook halted it", ~"the handler didn't run", ~"reload"]),
+    {reply, Quiet, _} = send_event(~"traced", ~"refused_quietly"),
+    has(Quiet, [~"an on_event hook halted it"]),
+    ok = arizona_live:stop(Page).
+
+%% The handler ran, and the page's socket closes on what it can't write.
+send_event_tells_what_can_not_be_sent(_Config) ->
+    Page = unlinked_page(),
+    {error, Text, _} = send_event(~"traced", ~"not_text"),
+    has(Text, [~"handled the event", ~"can't be written as JSON", ~"UTF-8"]),
+    {error, NoList, _} = send_event(~"traced", ~"no_list"),
+    has(NoList, [~"can't be written as JSON"]),
+    ok = arizona_live:stop(Page).
+
+send_event_tells_a_page_that_ends_after_it(_Config) ->
+    _ = unlinked_page(),
+    {error, Text, _} = send_event(~"traced", ~"leave"),
+    has(Text, [~"handled the event", ~"Then the page ended", ~"{shutdown,disconnect}"]).
+
+send_event_waits_as_long_as_told(_Config) ->
+    Page = unlinked_page(),
+    {error, Text, _} = call(~"send_event", #{
+        ~"view_id" => ~"traced", ~"event" => ~"wait", ~"timeout_ms" => 50
+    }),
+    has(Text, [~"no answer", ~"in 50 ms; the handler goes on"]),
+    _ = Page ! go_on,
+    ?assertMatch(#{bindings := #{count := 100}}, arizona_live:view_state(Page)),
+    ok = arizona_live:stop(Page).
+
+send_event_takes_an_id_as_the_page_spells_it(_Config) ->
+    with_live_view(arizona_traced, #{child => ~"k\0d"}, fun(Page) ->
+        {reply, _, _} = send_event(~"k\x{FFFD}d", ~"inc"),
+        ?assertMatch(
+            #{views := #{~"k\0d" := #{bindings := #{count := 1}}}}, arizona_live:view_state(Page)
+        )
+    end).
+
+%% One whose end is not the testcase's, with a hook that refuses some events.
+unlinked_page() ->
+    {ok, Page} = arizona_live:start_link(arizona_traced, #{}, self(), []),
+    true = erlang:unlink(Page),
+    _ = arizona_live:navigate(Page, arizona_traced, #{}, [], [{arizona_traced, refuse}]),
+    Page.
+
+send_event_needs_a_view_that_is_there(_Config) ->
+    {error, None, _} = send_event(~"traced", ~"inc"),
+    has(None, [~"no live view", ~"traced"]),
+    with_live_view(arizona_traced, #{}, fun(Page) ->
+        with_live_view(arizona_traced, #{}, fun(Other) ->
+            {error, Several, _} = send_event(~"traced", ~"inc"),
+            has(Several, [pid_text(Page), pid_text(Other), ~"pass one as \"pid\""]),
+            {reply, _, _} = call(~"send_event", #{
+                ~"view_id" => ~"traced", ~"event" => ~"inc", ~"pid" => pid_text(Other)
+            }),
+            ?assertMatch(#{bindings := #{count := 0}}, arizona_live:view_state(Page)),
+            ?assertMatch(#{bindings := #{count := 1}}, arizona_live:view_state(Other))
+        end)
+    end).
+
+send_event_checks_its_arguments(_Config) ->
+    {error, NoEvent, _} = call(~"send_event", #{~"view_id" => ~"traced"}),
+    has(NoEvent, [~"missing required argument: event"]),
+    {error, NoView, _} = call(~"send_event", #{~"event" => ~"inc"}),
+    has(NoView, [~"missing required argument: view_id"]),
+    {error, Payload, _} = call(~"send_event", #{
+        ~"view_id" => ~"traced", ~"event" => ~"inc", ~"payload" => [1]
+    }),
+    has(Payload, [~"payload must be an object"]),
+    {error, Timeout, _} = call(~"send_event", #{
+        ~"view_id" => ~"traced", ~"event" => ~"inc", ~"timeout_ms" => 5_000_000_000
+    }),
+    has(Timeout, [~"timeout_ms can be at most 50000"]).
+
+send_event(ViewId, Event) ->
+    call(~"send_event", #{~"view_id" => ViewId, ~"event" => Event}).
+
+has(Text, Parts) ->
+    ?assertEqual([], [Part || Part <- Parts, binary:match(Text, Part) =:= nomatch], Text).
+
+%% What the page sent to its transport, which the testcase stands for.
+pushes() ->
+    receive
+        {arizona_push, _, _, _, _, _} = Push -> [Push | pushes()]
+    after 0 -> []
+    end.
 
 %% A name that is no atom in this node, a repeated run of the suite in one node
 %% included.

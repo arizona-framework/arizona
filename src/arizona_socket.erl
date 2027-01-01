@@ -126,6 +126,7 @@ shows.
 -export([handle_in/2]).
 -export([handle_info/2]).
 -export([live_pid/1]).
+-export([check_push/3]).
 -export([drain/2]).
 
 %% --------------------------------------------------------------------
@@ -1677,6 +1678,20 @@ flatten_ops(ParentViewId, [[ChildViewId, ChildOps] | Rest]) when is_binary(Child
     flatten_ops(ChildViewId, ChildOps) ++ flatten_ops(ParentViewId, Rest);
 flatten_ops(ViewId, [Op | Rest]) ->
     [{ViewId, Op} | flatten_ops(ViewId, Rest)].
+
+%% Raises what encoding a push of these would raise, which closes the socket. For the dev
+%% MCP's `send_event`, which has to tell it from a page that was updated. A flash dropped with
+%% a warning is warned of here too.
+-doc false.
+-spec check_push(ViewId, Ops, Effects) -> ok when
+    ViewId :: binary(),
+    Ops :: [list()],
+    Effects :: [term()].
+check_push(ViewId, Ops, Effects0) ->
+    {Effects, _Flash} = lists:mapfoldl(fun capture_flash_effect/2, #{}, Effects0),
+    Frame = #{?OPS => flatten_ops(ViewId, Ops), ?EFFECTS => wire_effects(Effects)},
+    _ = encode(Frame),
+    ok.
 
 %% Specialized JSON encoder for the ops list. Ops are framework-shaped --
 %% arrays of binaries, integers and nested op arrays, with a rare map
