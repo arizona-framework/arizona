@@ -34,6 +34,9 @@ Tools:
 - `trace_view` -- what each event did to a live page: the bindings it changed, the
   slots that read them, the ops the diff made, and what the process died of. The first call
   starts the trace, the next ones read it. See `arizona_dev_tracer`.
+- `send_event` -- raise an event in a live page as its browser would: the handler runs,
+  the open page changes, and the reply names what was sent to it or why it crashed. With
+  `trace_view` on, the trace shows the event too.
 - `app_info` -- Arizona version, OTP release, node, process count.
 - `render_component` -- render a component to HTML with given bindings; a failure
   answers the reason and the stack, with file and line where a frame has them.
@@ -98,6 +101,10 @@ memory by looping `initialize`.
 -elvis([{elvis_style, no_common_caveats_call, disable}]).
 
 -define(GUIDE_URI, ~"arizona://guide").
+%% How long `send_event` waits for the handler, unless told.
+-define(EVENT_MS, 15_000).
+%% Below the time after which an MCP request itself is given up, a minute by default.
+-define(MAX_EVENT_MS, 50_000).
 
 %% Mount helpers, called from an app's route config (not from `arizona` itself).
 -ignore_xref([route/1]).
@@ -272,6 +279,29 @@ base_tools() ->
             }
         },
         #{
+            name => ~"send_event",
+            description =>
+                ~"Raise an event in a live page, as a click there would. It runs the real handler",
+            input_schema => #{
+                type => ~"object",
+                properties => #{
+                    view_id => #{type => ~"string"},
+                    event => #{type => ~"string"},
+                    payload => #{type => ~"object"},
+                    timeout_ms => #{
+                        type => ~"integer",
+                        description =>
+                            ~"How long to wait for the handler: 15000 unless given, at most 50000"
+                    },
+                    pid => #{
+                        type => ~"string",
+                        description => ~"Which process, when several hold the view_id"
+                    }
+                },
+                required => [~"view_id", ~"event"]
+            }
+        },
+        #{
             name => ~"app_info",
             description => ~"Arizona version, OTP release, node, and process count",
             input_schema => #{type => ~"object", properties => #{}}
@@ -359,7 +389,9 @@ dispatch_tool(~"eval", Args, #{bindings := Bindings} = State) ->
 dispatch_tool(~"get_logs", Args, State) ->
     outcome(get_logs(Args), State);
 dispatch_tool(~"view_state", Args, State) ->
-    outcome(view_state(Args), State).
+    outcome(view_state(Args), State);
+dispatch_tool(~"send_event", Args, State) ->
+    outcome(send_event(Args), State).
 
 %% --------------------------------------------------------------------
 %% Internal functions -- tool implementations
@@ -613,7 +645,7 @@ find_view(ViewId, PidText) ->
     %% included, and no `pid` would tell them apart.
     Found = [
         #{page => Page, pid_text => Text, view => View, note => Note}
-     || {Text, Page, Views} <- Pages, {_, _, _} = View <- [lists:keyfind(ViewId, 1, Views)]
+     || {Text, Page, Views} <- Pages, {value, View} <- [find_id(ViewId, Views)]
     ],
     case Found of
         [] ->
@@ -623,6 +655,13 @@ find_view(ViewId, PidText) ->
         _ ->
             %% Two tabs on one page. Either answer alone would pass for the only one.
             {error, several_text(ViewId, [Text || #{pid_text := Text} <:- Found], Note)}
+    end.
+
+%% An id with a NUL stands in the page with U+FFFD for it, and a frame names it so.
+find_id(ViewId, Views) ->
+    case lists:keyfind(ViewId, 1, Views) of
+        false -> lists:search(fun({Id, _, _}) -> arizona_live:page_id(Id) =:= ViewId end, Views);
+        View -> {value, View}
     end.
 
 %% The first call starts the trace, the next ones read it, `stop` ends it. The trace is
@@ -678,6 +717,99 @@ start_trace(Session, ViewId, PidText) ->
         {error, Message} when is_binary(Message) -> {error, Message};
         {error, Reason} -> {error, fmt("can't trace: ~0tP", [Reason, 40])}
     end.
+
+send_event(Args) ->
+    maybe
+        {ok, ViewId, PidText} ?= view_args(required, Args),
+        {ok, Event} ?= arg(~"event", string, required, Args),
+        {ok, Payload} ?= arg(~"payload", object, #{}, Args),
+        {ok, Timeout} ?= event_timeout(Args),
+        {ok, #{page := Page, pid_text := Text}} ?= find_view(ViewId, PidText),
+        Target = describe_target(ViewId, Text),
+        %% From before the event: the reason of a process already gone is lost.
+        Ref = erlang:monitor(process, Page),
+        try arizona_live:send_event(Page, ViewId, Event, Payload, Timeout) of
+            {error, _Gone} -> {error, no_view_text(ViewId, undefined, ~"")};
+            {Outcome, Ops, Effects} -> sent(Outcome, Target, {{Page, Ref}, ViewId, Ops, Effects})
+        catch
+            exit:{Reason, {gen_server, call, _}} ->
+                {error, no_answer(Reason, is_process_alive(Page), Target, Timeout)}
+        after
+            true = erlang:demonitor(Ref, [flush])
+        end
+    end.
+
+event_timeout(Args) ->
+    case arg(~"timeout_ms", integer, ?EVENT_MS, Args) of
+        {ok, Timeout} when Timeout > ?MAX_EVENT_MS ->
+            {error, fmt("timeout_ms can be at most ~b, got: ~b", [?MAX_EVENT_MS, Timeout])};
+        Answer ->
+            Answer
+    end.
+
+%% What is pushed can still end the page: its socket closes on what it can't encode, and
+%% the handler may have told the page to end.
+sent(Outcome, Target, {Monitored, ViewId, Ops, Effects}) ->
+    What = [Target, outcome_text(Outcome, Ops, Effects)],
+    try arizona_socket:check_push(ViewId, Ops, Effects) of
+        ok ->
+            case ended(Monitored) of
+                false ->
+                    {ok, fmt("~ts ~ts", What)};
+                {true, Reason} ->
+                    {error, fmt("~ts ~ts~nThen the page ended:~n~ts", What ++ [Reason])}
+            end
+    catch
+        Class:Reason:Stacktrace ->
+            {error,
+                fmt(
+                    "~ts ~ts~nBut it can't be written as JSON, so the page's socket closes and the "
+                    "browser connects again:~n~ts",
+                    What ++ [arizona_error:format_reason(Class, Reason, Stacktrace)]
+                )}
+    end.
+
+outcome_text(refused, _Ops, []) ->
+    ~"refused the event: an on_event hook halted it, and the handler didn't run.";
+outcome_text(refused, Ops, Effects) ->
+    [
+        ~"refused the event: an on_event hook halted it, and the handler didn't run. It sent:\n",
+        arizona_dev_tracer:sent_text(Effects, Ops)
+    ];
+outcome_text(handled, [], []) ->
+    [
+        ~"handled the event, which itself sent nothing to the page: no slot shown changed. ",
+        ~"What the handler sent its own process (?send) isn't told here."
+    ];
+outcome_text(handled, Ops, Effects) ->
+    [~"handled the event. Sent to the page:\n", arizona_dev_tracer:sent_text(Effects, Ops)].
+
+%% Asked behind what the handler sent its own process. One that is busy again is alive.
+ended({Page, Ref}) ->
+    try arizona_live:view_state(Page) of
+        #{} -> false
+    catch
+        exit:{_Reason, _} ->
+            case is_process_alive(Page) of
+                true ->
+                    false;
+                false ->
+                    receive
+                        {'DOWN', Ref, process, Page, Reason} ->
+                            {true, arizona_dev_tracer:crash_text(Reason)}
+                    after infinity -> false
+                    end
+            end
+    end.
+
+no_answer(timeout, true, Target, Timeout) ->
+    fmt("no answer from ~ts in ~b ms; the handler goes on", [Target, Timeout]);
+no_answer(Reason, _IsAlive, Target, _Timeout) ->
+    fmt(
+        "the process of ~ts ended before it answered the event. After a crash the browser connects "
+        "again and the page starts anew.~n~ts",
+        [Target, arizona_dev_tracer:crash_text(Reason)]
+    ).
 
 no_view_text(ViewId, PidText, Note) ->
     fmt("no live view ~ts; call view_state with no arguments to list them~ts", [

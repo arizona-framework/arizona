@@ -1765,6 +1765,10 @@ Simplified gen_server wrapper:
   `arizona_socket`'s `event_target/2` resolves it against the root id the socket tracks, so a
   `push_event` handler effect, a hook outside any view, or `arizona.pushEvent/2` is always
   recoverable -- a DOM-derived guess would not be
+- `send_event/5` -- raises an event from outside the browser: as `handle_event/4`, but what the
+  event sends is pushed to the page's transport too, so the open page follows. Returns `{handled |
+  refused, Ops, Effects}` (`refused`: a hook halted it). For tools, such as the dev MCP's
+  `send_event`
 - `handle_info/2` -- gen_server callback for Erlang messages (`Pid ! Msg`, `erlang:send_after`,
   etc.). If handler exports `handle_info/2`, calls it, diffs, and pushes `{arizona_push, RootViewId,
   Ops, Effects, Observed, SentAt}` to `transport_pid`. Pre-mount messages and handlers without

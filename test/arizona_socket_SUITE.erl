@@ -20,6 +20,9 @@
 -export([push_racing_navigate_drops_old_effects/1]).
 -export([dropped_navigate_flash_warned_at_any_depth/1]).
 -export([push_after_navigate_barrier_ships_after_replace/1]).
+-export([sent_event_needs_a_mounted_view/1]).
+-export([sent_event_brings_its_command_names/1]).
+-export([sent_event_reads_as_the_browsers_own/1]).
 -export([navigate_flushes_deferred_resync/1]).
 -export([fingerprints_announced_once_per_connection/1]).
 -export([over_long_navigation_loads_full_page/1]).
@@ -149,6 +152,9 @@ all() ->
         push_racing_navigate_drops_old_effects,
         dropped_navigate_flash_warned_at_any_depth,
         push_after_navigate_barrier_ships_after_replace,
+        sent_event_needs_a_mounted_view,
+        sent_event_brings_its_command_names,
+        sent_event_reads_as_the_browsers_own,
         navigate_flushes_deferred_resync,
         fingerprints_announced_once_per_connection,
         over_long_navigation_loads_full_page,
@@ -391,6 +397,72 @@ push_after_navigate_barrier_ships_after_replace(Config) when is_list(Config) ->
     {reply, PushFrame, _Socket2} = arizona_socket:handle_info(Push, Socket1),
     ?assertMatch([[?OP_TEXT, <<"page:", _/binary>>, ~"Connected"] | _], ops(PushFrame)),
     nothing_left_queued().
+
+sent_event_reads_as_the_browsers_own(Config) when is_list(Config) ->
+    %% An event raised beside the browser reaches it as a push, and leaves the page and
+    %% the server as one: the ops are those of the browser's own event, and so are the
+    %% ones of the next, which would differ were the child's copy in the root out of date.
+    Req = arizona_req_test_adapter:new(),
+    Start = fun() ->
+        {reply, _, Socket} = arizona_socket:init(arizona_page, #{}, Req, #{}),
+        {reply, _, Connected} = arizona_socket:handle_info(next_push(), Socket),
+        Connected
+    end,
+    Frame = fun(View, Event) -> iolist_to_binary(json:encode([View, Event, #{}])) end,
+    [
+        begin
+            {reply, Own, Socket1} = arizona_socket:handle_in(Frame(View, Event), Start()),
+            {reply, OwnNext, _} = arizona_socket:handle_in(Frame(~"page", ~"add"), Socket1),
+            Socket2 = Start(),
+            Page = arizona_socket:live_pid(Socket2),
+            {handled, [_ | _], []} = sent_by_another(Page, View, Event),
+            {reply, Sent, Socket3} = arizona_socket:handle_info(next_push(), Socket2),
+            {reply, SentNext, _} = arizona_socket:handle_in(Frame(~"page", ~"add"), Socket3),
+            ?assertEqual(ops(Own), ops(Sent)),
+            ?assertEqual(ops(OwnNext), ops(SentNext)),
+            nothing_left_queued()
+        end
+     || {View, Event} <:- [{~"page", ~"add"}, {~"counter", ~"inc"}]
+    ].
+
+sent_event_needs_a_mounted_view(Config) when is_list(Config) ->
+    Send = fun(Page, View) -> arizona_live:send_event(Page, View, ~"inc", #{}, 5_000) end,
+    {ok, Page} = arizona_live:start_link(arizona_root_counter, #{id => ~"counter"}, self(), []),
+    ?assertEqual({error, not_mounted}, Send(Page, ~"counter")),
+    _ = arizona_live:mount_and_render(Page),
+    ?assertEqual({error, unknown_view}, Send(Page, ~"nobody")),
+    ?assertMatch({handled, [_], []}, Send(Page, ~"counter")).
+
+%% A command under a name no template writes is proven by the frame that brings it, so a
+%% sent event brings the name too.
+sent_event_brings_its_command_names(Config) when is_list(Config) ->
+    Req = arizona_req_test_adapter:new(),
+    Start = fun() ->
+        {reply, _, Socket} = arizona_socket:init(arizona_traced, #{}, Req, #{}),
+        Socket
+    end,
+    Event = iolist_to_binary(json:encode([~"traced", ~"new_command", #{}])),
+    {reply, Own, _} = arizona_socket:handle_in(Event, Start()),
+    Socket = Start(),
+    {handled, _, _} = sent_by_another(arizona_socket:live_pid(Socket), ~"traced", ~"new_command"),
+    {reply, Sent, _} = arizona_socket:handle_info(next_push(), Socket),
+    ?assertEqual(iolist_to_binary(Own), iolist_to_binary(Sent)),
+    ?assertMatch({_, _}, binary:match(iolist_to_binary(Sent), ~"az-traced-zap")).
+
+sent_by_another(Page, View, Event) ->
+    {_, Ref} = spawn_monitor(fun() ->
+        exit({sent, arizona_live:send_event(Page, View, Event, #{}, 5_000)})
+    end),
+    receive
+        {'DOWN', Ref, process, _, {sent, Answer}} -> Answer
+    after 5_000 -> error(no_answer)
+    end.
+
+next_push() ->
+    receive
+        {arizona_push, _, _, _, _, _} = Push -> Push
+    after 2_000 -> error(no_push)
+    end.
 
 navigate_flushes_deferred_resync(Config) when is_list(Config) ->
     %% A flagged reconnect whose first frame is a navigate flushes the deferred

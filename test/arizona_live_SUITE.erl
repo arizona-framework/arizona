@@ -753,7 +753,13 @@ crash_logs_no_values(Config) when is_list(Config) ->
             arizona_live:handle_event(Pid, ~"counter", Name, #{~"password" => ~"typed-secret"})
         end
     end,
+    Sent = fun(Pid) ->
+        arizona_live:send_event(
+            Pid, ~"counter", ~"no_such_event", #{~"password" => ~"typed-secret"}, 5_000
+        )
+    end,
     Crashes = [
+        {sent_event, Sent, [~"unhandled_event", ~"no_such_event", ~"send_event", ~"password"]},
         {unhandled_event, Event(~"no_such_event"), [
             ~"unhandled_event", ~"no_such_event", ~"password"
         ]},
@@ -913,8 +919,11 @@ view_id_with_nul_takes_the_page_spelling(Config) when is_list(Config) ->
         Pid, ~"nul\x{FFFD}view", ~"inc", #{}
     ),
     ?assertMatch([[?OP_TEXT, _, ~"1"]], Ops),
+    {handled, [_], []} = arizona_live:send_event(
+        Pid, ~"nul\x{FFFD}view", ~"inc", #{}, 5_000
+    ),
     #{views := Views} = arizona_live:view_state(Pid),
-    ?assertMatch(#{~"nul\0view" := #{bindings := #{count := 1}}}, Views).
+    ?assertMatch(#{~"nul\0view" := #{bindings := #{count := 2}}}, Views).
 
 %% Nothing checks an id's type at mount, so a frame naming a U+FFFD target must not take
 %% the page down over one that is no binary.

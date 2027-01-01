@@ -15,7 +15,8 @@ mount(Bindings) ->
             child => maps:get(child, Bindings, none),
             count => 0,
             label => ~"L",
-            boom => false
+            boom => false,
+            zap => []
         },
         #{}
     }.
@@ -27,6 +28,7 @@ render(Bindings) ->
             {p, [], [?get(count)]},
             {p, [], [arizona_dev_mcp_frozen(maps:get(count, Bindings))]},
             {p, [], [?local(~"note", ?get(count))]},
+            zap(?get(zap)),
             case ?get(boom) of
                 true -> error(boom_in_a_slot);
                 false -> ~""
@@ -37,6 +39,17 @@ render(Bindings) ->
             end
         ]}
     ).
+
+%% The name is made here, so that only the render can prove it.
+zap([]) ->
+    ~"";
+zap(Command) ->
+    #{
+        s => [~"<i", ~"></i>"],
+        d => [{~"zap", {attr, ~"az-traced-zap", fun() -> Command end}}],
+        f => ~"zap",
+        backend => arizona_html
+    }.
 
 %% Not through `?get`, so the slot reads nothing.
 arizona_dev_mcp_frozen(Count) -> Count.
@@ -59,6 +72,20 @@ handle_event(~"odd_exit", _Payload, _Bindings) ->
     exit({data, [{1, 2, 3, 4}]});
 handle_event(~"to_child", _Payload, Bindings) ->
     {Bindings#{given => 1}, #{}, []};
+handle_event(~"new_command", _Payload, Bindings) ->
+    {Bindings#{zap => arizona_js:push_event(~"inc")}, #{}, []};
+handle_event(~"not_text", _Payload, Bindings) ->
+    {Bindings#{label => <<255>>}, #{}, []};
+handle_event(~"leave", _Payload, Bindings) ->
+    ok = arizona_live:disconnect(self(), []),
+    {Bindings, #{}, []};
+handle_event(~"timeout_exit", _Payload, _Bindings) ->
+    exit(timeout);
+handle_event(~"wait", _Payload, Bindings) ->
+    receive
+        go_on -> {Bindings#{count => 100}, #{}, []}
+    after 10_000 -> error(nobody_said_go_on)
+    end;
 handle_event(~"boom", _Payload, Bindings) ->
     {Bindings#{boom => true}, #{}, []}.
 
@@ -73,6 +100,7 @@ handle_drain(_Deadline, Bindings) ->
 %% `on_event` hooks.
 -spec refuse(map(), map()) -> {cont | halt, [arizona_effect:cmd()]}.
 refuse(#{event := ~"refused"}, _Bindings) -> {halt, [arizona_js:reload()]};
+refuse(#{event := ~"refused_quietly"}, _Bindings) -> {halt, []};
 refuse(_Event, _Bindings) -> {cont, []}.
 
 -spec add_effect(map(), map()) -> {cont, [arizona_effect:cmd()]}.

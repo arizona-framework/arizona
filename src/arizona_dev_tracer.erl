@@ -38,6 +38,8 @@ owner knows and tells either.
 -export([start_link/1]).
 -export([read/2]).
 -export([stop/1]).
+-export([sent_text/2]).
+-export([crash_text/1]).
 
 %% --------------------------------------------------------------------
 %% Ignore elvis warnings
@@ -156,6 +158,24 @@ read(Tracer, Since) ->
     Tracer :: pid().
 stop(Tracer) ->
     gen_server:cast(Tracer, stop).
+
+-doc """
+The lines that name what an event sent to the page, as a trace has them.
+""".
+-spec sent_text(Effects, Ops) -> binary() when
+    Effects :: term(),
+    Ops :: [list()].
+sent_text(Effects, Ops) ->
+    Sent = #{effects => Effects, ops => Ops},
+    text(indented(effects(~"effects:", effects, Sent) ++ ops(Sent))).
+
+-doc """
+The reason a page's process ended, as a trace has it: the sentence, file and line.
+""".
+-spec crash_text(Reason) -> binary() when
+    Reason :: term().
+crash_text(Reason) ->
+    text(indented(crash(Reason))).
 
 %% --------------------------------------------------------------------
 %% gen_server callbacks

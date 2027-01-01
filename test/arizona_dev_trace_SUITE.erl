@@ -9,6 +9,7 @@
     every_pattern_is_met/1,
     event_shows_what_changed_and_who_read_it/1,
     child_event_names_the_child/1,
+    sent_event_is_traced/1,
     refused_event_is_told/1,
     reset_is_told_as_not_on_the_page/1,
     event_that_changes_nothing_says_so/1,
@@ -62,6 +63,7 @@ all() ->
         every_pattern_is_met,
         event_shows_what_changed_and_who_read_it,
         child_event_names_the_child,
+        sent_event_is_traced,
         refused_event_is_told,
         reset_is_told_as_not_on_the_page,
         event_that_changes_nothing_says_so,
@@ -169,6 +171,21 @@ event_shows_what_changed_and_who_read_it(Config) ->
         ~"reads nothing",
         ~"?local, the browser's"
     ]).
+
+sent_event_is_traced(Config) ->
+    Page = page(#{}),
+    ok = begin_trace(Config, ~"traced"),
+    Ctx = #{token => undefined, to => undefined, session => undefined},
+    Send = fun(Event) ->
+        Args = #{~"view_id" => ~"traced", ~"event" => Event, ~"payload" => #{~"by" => ~"tool"}},
+        {reply, _, _} = arizona_dev_mcp:handle_tool(~"send_event", Args, Ctx, #{})
+    end,
+    _ = Send(~"inc"),
+    _ = Send(~"refused"),
+    ?assertMatch(#{bindings := #{count := 1}}, arizona_live:view_state(Page)),
+    [Inc, Refused] = events(read(Config, ~"traced")),
+    has(Inc, [~"changed: count", ~"tool"]),
+    has(Refused, [~"refused by an on_event hook"]).
 
 child_event_names_the_child(Config) ->
     Page = page(#{child => ~"kid"}),

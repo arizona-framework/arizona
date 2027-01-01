@@ -144,6 +144,16 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
   needs session mode, keeps the last 50 events, and ends after five minutes without a read or with
   the session. It is an OTP trace session on that one process: without a trace nothing is added to
   any page, during one the node's other pages pay a few microseconds an event.
+- `send_event` -- raises `event` in the live page that holds `view_id`, with `payload` as the
+  handler gets it, so an agent can try a change with no browser of its own. The route's `on_event`
+  hooks and the real handler run, whatever they do: one that deletes, deletes. What changes is
+  sent to the open page, and the reply names it, or says that a hook refused the event, or why the
+  page ended: a crash with its file and line, or a value that can't be written as JSON, such as
+  text that isn't UTF-8. What the handler sent its own process (`?send`) comes later and isn't
+  named. To see which slots an event reached, call `trace_view` first. It doesn't show that an
+  element on the page raises this event, nor what the browser would have added to the payload,
+  such as a form's fields. It waits 15 seconds for the handler, or `timeout_ms`, at most 50
+  seconds.
 - `app_info` -- `application:get_key/2`, `erlang:system_info/1`.
 - `render_component` -- render a view/component module to HTML with given bindings. A render that
   fails answers the reason and the stack, with file and line where a frame has them.

@@ -151,6 +151,7 @@ view, and hold no value of theirs; so do the state, the last message and the rea
 -export([navigate/5]).
 -export([patch/3]).
 -export([handle_event/4]).
+-export([send_event/5]).
 -export([seed_fps/2]).
 -export([merge_seed_fps/2]).
 -export([dedup_fps/2]).
@@ -615,6 +616,33 @@ handle_event(Pid, ViewId, Event, Payload) ->
     gen_server:call(Pid, {event, ViewId, Event, Payload}, infinity).
 
 -doc """
+Raises an event in a live page from outside it, as if its browser had sent it, and
+waits at most `Timeout` milliseconds for the handler. For tools that drive an open page,
+such as the dev MCP's `send_event`.
+
+`handle_event/4` hands the ops to its caller, and a browser that isn't the caller never
+sees them. Here they are pushed to the page's transport, in turn with its other
+messages, and returned as well. The route's `on_event` hooks run first, as for any
+event, and `refused` is the answer when one halted: the handler didn't run, and the effects
+are the hook's. No middleware runs, and nothing else checks the caller.
+
+A handler that crashes ends the page's process and exits the caller, as in
+`handle_event/4`. One that takes longer than `Timeout` exits the caller too, and goes on.
+""".
+-spec send_event(Pid, ViewId, Event, Payload, Timeout) ->
+    {handled | refused, Ops, Effects} | {error, unknown_view | not_mounted}
+when
+    Pid :: pid(),
+    ViewId :: binary(),
+    Event :: binary(),
+    Payload :: map(),
+    Timeout :: timeout(),
+    Ops :: [list()],
+    Effects :: [term()].
+send_event(Pid, ViewId, Event, Payload, Timeout) ->
+    gen_server:call(Pid, {send_event, ViewId, Event, Payload}, Timeout).
+
+-doc """
 SPA navigation: unmounts the current root handler, mounts a new one,
 and returns fresh page content. Equivalent to
 `navigate(Pid, NewHandler, InitBindings, [], [])`.
@@ -1040,8 +1068,10 @@ loggable_status(state, #state{handler = H, bindings = B, views = V}) ->
 %% One that a callback of the app threw.
 loggable_status(state, State) ->
     arizona_error:shape(State);
-loggable_status(message, {event, ViewId, Event, Payload}) ->
-    {event, arizona_error:clip(ViewId), arizona_error:clip(Event), arizona_error:shape(Payload)};
+loggable_status(message, {Call, ViewId, Event, Payload}) when
+    Call =:= event; Call =:= send_event
+->
+    {Call, arizona_error:clip(ViewId), arizona_error:clip(Event), arizona_error:shape(Payload)};
 loggable_status(message, Message) ->
     arizona_error:shape(Message);
 loggable_status(reason, Reason0) ->
@@ -1091,41 +1121,33 @@ do_handle_call(render_current, _From, #state{snapshot = Snap0, views = V} = Stat
     HTML = arizona_render:snapshot_html(Snap),
     {reply, {ok, iolist_to_binary(HTML), arizona_event_attrs:drain()}, State};
 do_handle_call(
-    {event, Target, Event, Payload},
-    From,
-    #state{handler = RootH, views = V0, bindings = B0} = State
+    {event, Target, Event, Payload}, {Caller, _} = From, #state{transport_pid = TPid} = State0
 ) ->
-    ok = push_barrier(From, State),
-    ViewId = event_view(Target, B0, V0),
-    case V0 of
-        #{ViewId := #{handler := H, bindings := B}} ->
-            case run_on_event(ViewId, H, Event, Payload, B, State) of
-                {cont, Effects} -> handle_child_event(ViewId, Event, Payload, Effects, From, State);
-                {halt, Effects} -> halt_event(Effects, State)
-            end;
-        #{} ->
-            case maps:get(id, B0) of
-                ViewId ->
-                    case run_on_event(ViewId, RootH, Event, Payload, B0, State) of
-                        {cont, Effects} -> handle_root_event(Event, Payload, Effects, State);
-                        {halt, Effects} -> halt_event(Effects, State)
-                    end;
-                RootId ->
-                    %% Unknown view id -- neither the root nor a known child. Drop
-                    %% it (no ops, no effects) instead of dispatching to the root,
-                    %% so a crafted frame can't route an arbitrary event to the
-                    %% root via a bogus id. `arizona_socket:event_target/2` already
-                    %% maps a null/non-binary target to the root's real id, so a
-                    %% legitimate push_event with no enclosing element still matches
-                    %% the root here.
-                    %%
-                    %% Warn, because dropping is invisible from both ends: the
-                    %% client gets no frame back and the view never runs. Without
-                    %% this the only symptom is an event that silently does
-                    %% nothing, forever.
-                    ok = warn_unknown_view(Event, ViewId, RootId),
-                    {reply, {ok, [], [], {[], []}}, State}
-            end
+    ok = push_barrier(From, State0),
+    {_Outcome, Reply, State} = run_event(Target, Event, Payload, Caller =:= TPid, State0),
+    {reply, Reply, State};
+do_handle_call({send_event, _, _, _}, _From, #state{snapshot = undefined} = State) ->
+    {reply, {error, not_mounted}, State};
+do_handle_call(
+    {send_event, Target, Event, Payload},
+    _From,
+    #state{views = V0, bindings = B0, transport_pid = TPid} = State0
+) ->
+    RootId = maps:get(id, B0),
+    case event_view(Target, B0, V0) of
+        ViewId when ViewId =:= RootId; is_map_key(ViewId, V0) ->
+            %% No barrier: nobody would drain it.
+            {Outcome, {ok, Ops0, Effects, Observed}, State} =
+                run_event(ViewId, Event, Payload, true, State0),
+            Ops =
+                case RootId of
+                    ViewId -> Ops0;
+                    _ -> scope_child_ops(ViewId, Ops0)
+                end,
+            ok = push(TPid, RootId, Ops, Effects, Observed),
+            {reply, {Outcome, Ops, Effects}, State};
+        _ ->
+            {reply, {error, unknown_view}, State0}
     end;
 do_handle_call({navigate, NewHandler, NewIB, NewOnMount, NewOnEvent}, From, State) ->
     ok = push_barrier(From, State),
@@ -1387,26 +1409,66 @@ run_on_event_hooks([Hook | Rest], Event, Bindings, Acc) ->
 call_on_event({Mod, Fun}, Event, Bindings) -> Mod:Fun(Event, Bindings);
 call_on_event(Fun, Event, Bindings) -> Fun(Event, Bindings).
 
+%% `IsTransports`: whether the ops go to the page (mark_pending_refresh/3).
+run_event(
+    Target, Event, Payload, IsTransports, #state{handler = RootH, views = V0, bindings = B0} = State
+) ->
+    ViewId = event_view(Target, B0, V0),
+    case V0 of
+        #{ViewId := #{handler := H, bindings := B}} ->
+            case run_on_event(ViewId, H, Event, Payload, B, State) of
+                {cont, Effects} ->
+                    handle_child_event(ViewId, Event, Payload, Effects, IsTransports, State);
+                {halt, Effects} ->
+                    halt_event(Effects, State)
+            end;
+        #{} ->
+            case maps:get(id, B0) of
+                ViewId ->
+                    case run_on_event(ViewId, RootH, Event, Payload, B0, State) of
+                        {cont, Effects} -> handle_root_event(Event, Payload, Effects, State);
+                        {halt, Effects} -> halt_event(Effects, State)
+                    end;
+                RootId ->
+                    %% Unknown view id -- neither the root nor a known child. Drop
+                    %% it (no ops, no effects) instead of dispatching to the root,
+                    %% so a crafted frame can't route an arbitrary event to the
+                    %% root via a bogus id. `arizona_socket:event_target/2` already
+                    %% maps a null/non-binary target to the root's real id, so a
+                    %% legitimate push_event with no enclosing element still matches
+                    %% the root here.
+                    %%
+                    %% Warn, because dropping is invisible from both ends: the
+                    %% client gets no frame back and the view never runs. Without
+                    %% this the only symptom is an event that silently does
+                    %% nothing, forever.
+                    ok = warn_unknown_view(Event, ViewId, RootId),
+                    {unknown_view, {ok, [], [], {[], []}}, State}
+            end
+    end.
+
 halt_event(Effects, State) ->
-    {reply, {ok, [], Effects, arizona_event_attrs:drain()}, State}.
+    {refused, {ok, [], Effects, arizona_event_attrs:drain()}, State}.
 
 handle_root_event(Event, Payload, HookEffects, #state{handler = H, bindings = B0} = State) ->
     {B1, Resets, Effects} = arizona_stateful:call_handle_event(H, Event, Payload, B0),
     {Ops1, Snap1, V1, B3, Fps1, NewState, Effects1} = process_root_change(
         handle_event, H, B1, Resets, Effects, State
     ),
-    {reply, {ok, Ops1, HookEffects ++ Effects1, arizona_event_attrs:drain()}, NewState#state{
+    {handled, {ok, Ops1, HookEffects ++ Effects1, arizona_event_attrs:drain()}, NewState#state{
         bindings = B3, snapshot = Snap1, views = V1, sent_fps = Fps1
     }}.
 
-handle_child_event(ViewId, Event, Payload, HookEffects, From, #state{views = V0} = State) ->
+handle_child_event(
+    ViewId, Event, Payload, HookEffects, IsTransports, #state{views = V0} = State
+) ->
     #{ViewId := #{handler := H, bindings := B0} = View} = V0,
     {B1, Resets, Effects} = arizona_stateful:call_handle_event(H, Event, Payload, B0),
     {Ops1, V1, Fps1, Effects1} = process_child_change(
         handle_event, H, B1, Resets, Effects, ViewId, View, State
     ),
-    NewState = mark_pending_refresh(ViewId, From, State#state{views = V1, sent_fps = Fps1}),
-    {reply, {ok, Ops1, HookEffects ++ Effects1, arizona_event_attrs:drain()}, NewState}.
+    NewState = mark_pending_refresh(ViewId, IsTransports, State#state{views = V1, sent_fps = Fps1}),
+    {handled, {ok, Ops1, HookEffects ++ Effects1, arizona_event_attrs:drain()}, NewState}.
 
 handle_root_info(Info, #state{handler = H, bindings = B0, transport_pid = TPid} = State) ->
     case arizona_stateful:call_handle_info(H, Info, B0) of
@@ -1569,16 +1631,17 @@ process_child_change(
 mark_pending_refresh(ViewId, #state{pending_refresh = Pending} = State) ->
     State#state{pending_refresh = Pending#{ViewId => true}}.
 
-%% Event-path variant: mark only when the TRANSPORT drove the event. A foreign
+%% Event-path variant: mark only when the ops go to the page, as the TRANSPORT drove the
+%% event or `send_event/5` pushes them. A foreign
 %% caller of the exported `handle_event/4` takes the resulting ops itself, so the
 %% client never sees them -- settling the root's copy would then tell the diff the
 %% client holds a value it was never sent, and that slot would stay wrong for
 %% good. Left unmarked, the stale copy makes the next root diff re-emit it and the
 %% client catches up. Mirrors push_barrier/2's caller check; the `handle_info`
 %% path needs no such gate, since its ops always go to the transport.
-mark_pending_refresh(ViewId, {Pid, _Tag}, #state{transport_pid = Pid} = State) ->
+mark_pending_refresh(ViewId, true, State) ->
     mark_pending_refresh(ViewId, State);
-mark_pending_refresh(_ViewId, _From, State) ->
+mark_pending_refresh(_ViewId, false, State) ->
     State.
 
 %% Settle every child marked since the last root diff, in ONE walk -- so N
@@ -1936,8 +1999,15 @@ push(undefined, _ViewId, _Ops, _Effects) ->
 push(_Pid, _ViewId, [], []) ->
     ok;
 push(Pid, ViewId, Ops, Effects) ->
+    push(Pid, ViewId, Ops, Effects, arizona_event_attrs:drain()).
+
+push(undefined, _ViewId, _Ops, _Effects, _Observed) ->
+    ok;
+push(_Pid, _ViewId, [], [], {[], []}) ->
+    ok;
+push(Pid, ViewId, Ops, Effects, Observed) ->
     SentAt = erlang:monotonic_time(millisecond),
-    Pid ! {arizona_push, ViewId, Ops, Effects, arizona_event_attrs:drain(), SentAt},
+    Pid ! {arizona_push, ViewId, Ops, Effects, Observed, SentAt},
     ok.
 
 %% Marks, in the transport's mailbox, the boundary between the pushes emitted
