@@ -67,6 +67,21 @@
     explain_template_tells_a_failure/1,
     explain_template_is_bounded/1,
     explain_template_checks_its_arguments/1,
+    render_route_shows_the_page/1,
+    render_route_names_the_step_that_stopped_it/1,
+    render_route_asks_as_the_given_visitor/1,
+    render_route_tells_a_crash/1,
+    render_route_names_a_route_that_is_no_page/1,
+    render_route_redirects_as_declared/1,
+    render_route_picks_a_listener/1,
+    render_route_leaves_nothing_behind/1,
+    render_route_drops_the_session_it_stored/1,
+    render_route_tells_a_store_that_is_gone/1,
+    render_route_asks_over_the_given_scheme/1,
+    render_route_names_a_wrong_step/1,
+    render_route_shows_any_page_as_text/1,
+    render_route_asks_the_first_listener_with_the_page/1,
+    render_route_checks_its_arguments/1,
     describe_component_stateful/1,
     describe_component_stateless/1,
     describe_component_other/1,
@@ -172,6 +187,21 @@ all() ->
         explain_template_tells_a_failure,
         explain_template_is_bounded,
         explain_template_checks_its_arguments,
+        render_route_shows_the_page,
+        render_route_names_the_step_that_stopped_it,
+        render_route_asks_as_the_given_visitor,
+        render_route_tells_a_crash,
+        render_route_names_a_route_that_is_no_page,
+        render_route_redirects_as_declared,
+        render_route_picks_a_listener,
+        render_route_leaves_nothing_behind,
+        render_route_drops_the_session_it_stored,
+        render_route_tells_a_store_that_is_gone,
+        render_route_asks_over_the_given_scheme,
+        render_route_names_a_wrong_step,
+        render_route_shows_any_page_as_text,
+        render_route_asks_the_first_listener_with_the_page,
+        render_route_checks_its_arguments,
         describe_component_stateful,
         describe_component_stateless,
         describe_component_other,
@@ -253,6 +283,7 @@ tools_list(_Config) ->
         ~"app_info",
         ~"render_component",
         ~"explain_template",
+        ~"render_route",
         ~"eval",
         ~"reload"
     ],
@@ -1307,6 +1338,247 @@ explain_template_checks_its_arguments(_Config) ->
             {#{~"pid" => ~"<0.1.0>"}, ~"pid needs a view_id"}
         ]
     ).
+
+%% --------------------------------------------------------------------
+%% render_route
+%% --------------------------------------------------------------------
+
+render_route_shows_the_page(_Config) ->
+    serve([{live, ~"/u/:name", arizona_root_counter, #{bindings => #{count => 7}}}]),
+    {reply, Text, _} = render_route(~"/u/ada?tab=1"),
+    has(Text, [
+        ~"GET /u/ada?tab=1",
+        ~"live /u/:name -> arizona_root_counter, on host_http",
+        ~"arizona_middleware:check_origin  went on",
+        ~"answer: 200",
+        ~"content-type: text/html",
+        ~">7<"
+    ]).
+
+render_route_names_the_step_that_stopped_it(_Config) ->
+    Go = fun(Req, Bindings) -> {cont, Req, Bindings} end,
+    Gate = {arizona_members_auth, require_login},
+    serve([{live, ~"/in", arizona_root_counter, #{middlewares => [Go, Gate, Go]}}]),
+    {reply, Text, _} = render_route(~"/in"),
+    has(Text, [
+        ~"arizona_members_auth:require_login  halted",
+        ~"answer: 302",
+        ~"location: /login",
+        ~"body: empty"
+    ]),
+    %% The one after it never ran, and the one before is named too.
+    ?assertEqual(2, length(binary:matches(Text, ~"went on"))).
+
+render_route_asks_as_the_given_visitor(_Config) ->
+    Tell = fun(Req0, Bindings) ->
+        {ok, User} = arizona_req:get_session(Req0, ~"user"),
+        {[{~"theme", Theme}], _} = arizona_req:cookies(Req0),
+        {#{~"x-extra" := ~"yes"}, _} = arizona_req:headers(Req0),
+        {[{~"tab", Tab}], _} = arizona_req:params(Req0),
+        Seen = iolist_to_binary([User, $/, Theme, $/, Tab]),
+        {cont, Req0, Bindings#{count => Seen}}
+    end,
+    serve([
+        {live, ~"/in", arizona_root_counter, #{
+            middlewares => [{arizona_middleware, fetch_session}, Tell]
+        }}
+    ]),
+    {reply, Text, _} = call(~"render_route", #{
+        ~"path" => ~"/in?tab=two",
+        ~"session" => #{~"user" => ~"ada"},
+        ~"cookies" => #{~"theme" => ~"dark"},
+        ~"headers" => #{~"X-Extra" => ~"yes"}
+    }),
+    has(Text, [~"answer: 200", ~">ada/dark/two<"]).
+
+render_route_tells_a_crash(_Config) ->
+    Boom = fun(_Req, _Bindings) -> error(boom_in_a_step) end,
+    serve([
+        {live, ~"/step", arizona_root_counter, #{middlewares => [Boom]}},
+        {live, ~"/page", arizona_wizard, #{}}
+    ]),
+    {reply, Step, _} = render_route(~"/step"),
+    has(Step, [~"  crashed", ~"answer: 500", ~"boom_in_a_step", ~"arizona_dev_mcp_SUITE.erl:"]),
+    {reply, Page, _} = render_route(~"/page"),
+    has(Page, [~"check_origin  went on", ~"answer: 500", ~"step", ~"arizona_wizard.erl:"]).
+
+render_route_names_a_route_that_is_no_page(_Config) ->
+    serve([
+        {get, ~"/file", arizona_download_controller, #{}},
+        {post, ~"/save", arizona_session_controller, #{}},
+        {grpc, [chat_service], #{}}
+    ]),
+    {error, Get, _} = render_route(~"/file"),
+    has(Get, [~"no page at /file", ~"controller route /file"]),
+    {error, Post, _} = render_route(~"/save"),
+    has(Post, [~"host_http has a route for POST only"]),
+    {error, None, _} = render_route(~"/nowhere"),
+    has(None, [~"no route matches"]).
+
+render_route_redirects_as_declared(_Config) ->
+    serve([{live, ~"/docs", arizona_root_counter, #{}}]),
+    {reply, Text, _} = render_route(~"/docs/?a=1"),
+    has(Text, [~"steps: none ran", ~"answer: 308", ~"location: /docs?a=1"]).
+
+render_route_picks_a_listener(_Config) ->
+    serve([{live, ~"/here", arizona_root_counter, #{}}]),
+    Ask = fun(Listener) ->
+        call(~"render_route", #{~"path" => ~"/here", ~"listener" => Listener})
+    end,
+    ?assertMatch({reply, _, _}, Ask(~"host_http")),
+    ?assertMatch({error, <<"no page at", _/binary>>, _}, Ask(~"arizona_http")),
+    {error, Unknown, _} = Ask(~"nope"),
+    has(Unknown, [~"no listener nope", ~"host_http"]).
+
+%% Without MCP sessions a tool runs in the process of the HTTP request, which a server uses
+%% again. So the page's code runs in another.
+render_route_leaves_nothing_behind(_Config) ->
+    Join = fun(Bindings) ->
+        ok = arizona_pubsub:subscribe(asked_page, self()),
+        _ = self() ! left_over,
+        Bindings
+    end,
+    serve([{live, ~"/p", arizona_root_counter, #{on_mount => [Join]}}]),
+    %% The mark of the tool's own log lines stays, as of any tool.
+    ok = arizona_dev_log:mark_self(),
+    {dictionary, Before} = process_info(self(), dictionary),
+    {{200, [], Text}, _} = arizona_request_scope:action(fun() ->
+        {reply, Answer, _} = render_route(~"/p"),
+        {{200, [], Answer}, arizona_test:request()}
+    end),
+    has(Text, [~"answer: 200"]),
+    ?assertEqual([], arizona_pubsub:subscribers(asked_page)),
+    ?assertEqual({dictionary, Before}, process_info(self(), dictionary)),
+    ?assertEqual({messages, []}, process_info(self(), messages)).
+
+%% The session given to it was put into the store for the one request, which may end early.
+render_route_drops_the_session_it_stored(_Config) ->
+    {ok, Store} = arizona_session_store_ets:start_link(),
+    ok = application:set_env(arizona, session_store, arizona_session_store_ets),
+    ok = application:set_env(arizona, secret_key, binary:copy(~"k", 32)),
+    Tell = fun(Req, Bindings) ->
+        {cont, Req, Bindings#{count => arizona_req:get_session(Req, ~"user", none)}}
+    end,
+    Die = fun(_Req, _Bindings) -> exit(self(), kill) end,
+    Route = fun(Path, Step) ->
+        {live, Path, arizona_root_counter, #{
+            middlewares => [{arizona_middleware, fetch_session}, Step]
+        }}
+    end,
+    Ask = fun(Path) ->
+        call(~"render_route", #{~"path" => Path, ~"session" => #{~"user" => ~"ada"}})
+    end,
+    Emptied = fun() -> ets:info(arizona_session_store_ets, size) =:= 0 end,
+    try
+        serve([Route(~"/in", Tell), Route(~"/die", Die)]),
+        {reply, Text, _} = Ask(~"/in"),
+        has(Text, [~">ada<"]),
+        ok = wait_until(Emptied),
+        {error, _, _} = Ask(~"/die"),
+        ok = wait_until(Emptied)
+    after
+        ok = application:unset_env(arizona, session_store),
+        ok = application:unset_env(arizona, secret_key),
+        ok = gen_server:stop(Store)
+    end.
+
+%% No store runs: what it answers is told, whatever class of error it is.
+render_route_tells_a_store_that_is_gone(_Config) ->
+    ok = application:set_env(arizona, session_store, arizona_gone_session_store),
+    try
+        serve([{live, ~"/in", arizona_root_counter, #{}}]),
+        {error, Text, _} = call(~"render_route", #{
+            ~"path" => ~"/in", ~"session" => #{~"user" => ~"ada"}
+        }),
+        has(Text, [~"noproc"])
+    after
+        ok = application:unset_env(arizona, session_store)
+    end.
+
+render_route_asks_over_the_given_scheme(_Config) ->
+    Tell = fun(Req, Bindings) -> {cont, Req, Bindings#{count => arizona_req:scheme(Req)}} end,
+    serve([{live, ~"/s", arizona_root_counter, #{middlewares => [Tell]}}]),
+    {reply, Plain, _} = render_route(~"/s"),
+    has(Plain, [~">http<"]),
+    {reply, Secure, _} = call(~"render_route", #{~"path" => ~"/s", ~"scheme" => ~"https"}),
+    has(Secure, [~">https<"]).
+
+render_route_names_a_wrong_step(_Config) ->
+    serve([
+        {live, ~"/atom", arizona_root_counter, #{middlewares => [just_atom]}},
+        {live, ~"/result", arizona_root_counter, #{middlewares => [fun(_, _) -> ok end]}}
+    ]),
+    {reply, Atom, _} = render_route(~"/atom"),
+    has(Atom, [~"  just_atom  crashed", ~"answer: 500"]),
+    {reply, Result, _} = render_route(~"/result"),
+    has(Result, [~"returned neither cont nor halt", ~"answer: 500"]).
+
+%% The listener's own rules hold: with a reload route a value that isn't UTF-8 is a crash.
+%% What can't be shown as text is told, and a long page is cut.
+render_route_shows_any_page_as_text(_Config) ->
+    Bytes = #{bindings => #{count => <<255>>}},
+    Header = fun(Req, Bindings) ->
+        {cont, arizona_req:put_resp_header(Req, ~"x-odd", <<255>>), Bindings}
+    end,
+    Routes = [
+        {live, ~"/bytes", arizona_root_counter, Bytes#{middlewares => [Header]}},
+        %% Three bytes a character, so that the cut goes through one.
+        {live, ~"/long", arizona_root_counter, #{
+            bindings => #{count => binary:copy(~"€", 3_000_000)}
+        }}
+    ],
+    serve(Routes),
+    {reply, Unchecked, _} = render_route(~"/bytes"),
+    has(Unchecked, [~"answer: 200", ~"x-odd: <<\"ÿ\">>", ~"bytes that are not UTF-8"]),
+    ?assertEqual(nomatch, binary:match(Unchecked, ~"x-request-id")),
+    {reply, Long, _} = render_route(~"/long"),
+    has(Long, [~"more bytes)"]),
+    ?assert(byte_size(Long) < 21_000),
+    serve([{reload, ~"/reload", #{}} | Routes]),
+    {reply, Checked, _} = render_route(~"/bytes"),
+    has(Checked, [~"answer: 500", ~"UTF-8", ~"arizona_root_counter"]).
+
+render_route_asks_the_first_listener_with_the_page(_Config) ->
+    ok = arizona_server_registry:listener_down(arizona_http),
+    Page = {live, ~"/here", arizona_root_counter, #{}},
+    Up = fun(Name, Routes) ->
+        ok = arizona_server_registry:listener_up(arizona_fake_server, Name, Routes)
+    end,
+    ok = Up(listener_a, [{get, ~"/here", arizona_download_controller, #{}}]),
+    ok = Up(listener_b, [Page]),
+    ok = Up(listener_c, [Page]),
+    try
+        {reply, Text, _} = render_route(~"/here"),
+        has(Text, [~"on listener_b"])
+    after
+        [
+            ok = arizona_server_registry:listener_down(Name)
+         || Name <- [listener_a, listener_b, listener_c]
+        ]
+    end.
+
+render_route_checks_its_arguments(_Config) ->
+    lists:foreach(
+        fun({Args, Expected}) ->
+            {error, Text, _} = call(~"render_route", Args),
+            has(Text, [Expected])
+        end,
+        [
+            {#{}, ~"missing required argument: path"},
+            {#{~"path" => ~"/mcp", ~"session" => 1}, ~"session must be an object"},
+            {#{~"path" => ~"no-slash"}, ~"no page at"},
+            {#{~"path" => ~"/here?a=1#part"}, ~"leave out the part from #"},
+            {#{~"path" => ~"/", ~"scheme" => ~"ftp"}, ~"scheme must be http or https"},
+            {#{~"path" => ~"/", ~"headers" => #{~"cookie" => ~"a=b"}}, ~"headers"},
+            {#{~"path" => ~"/", ~"cookies" => #{~"a" => 1}}, ~"cookies"}
+        ]
+    ).
+
+render_route(Path) ->
+    call(~"render_route", #{~"path" => Path}).
+
+serve(Routes) ->
+    ok = arizona_server_registry:listener_up(arizona_fake_server, host_http, Routes).
 
 explain(Args) ->
     call(~"explain_template", Args).
