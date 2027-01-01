@@ -351,7 +351,7 @@ do_init({SessionId, Session, SessionOpts}) ->
     ok = arizona_mcp_session_registry:add(SessionId, self(), RouteKey),
     State = #state{
         id = SessionId,
-        session = Session,
+        session = Session#{pid => self()},
         ttl_ms = TtlMs,
         channels = Channels,
         next_event_id = 1,
@@ -617,7 +617,7 @@ overloaded(Id) ->
 %% reaping.
 start_stream(Name, Args, Id, Token, ConnPid, #state{session = Session}) ->
     SessionPid = self(),
-    Ctx = #{token => Token, to => ConnPid},
+    Ctx = #{token => Token, to => ConnPid, session => SessionPid},
     WorkerPid = spawn_link(fun() ->
         Frame = arizona_mcp_handler:run_streaming_tool(Session, Name, Args, Id, Ctx),
         SessionPid ! {streaming_done, self(), Id},
