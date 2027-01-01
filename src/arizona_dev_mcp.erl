@@ -40,6 +40,9 @@ Tools:
 - `app_info` -- Arizona version, OTP release, node, process count.
 - `render_component` -- render a component to HTML with given bindings; a failure
   answers the reason and the stack, with file and line where a frame has them.
+- `explain_template` -- a template's slots, before any event: the line of each, what it
+  holds and which bindings it reads, marking a slot that uses one it doesn't read. Of a
+  module with given bindings, or of a live view with its own. See `arizona_dev_template`.
 - `reload` -- **force a compile+reload sync now** (recompile via `rebar_agent`
   under `rebar3 shell`, then reload any module whose beam on disk differs from
   the loaded code) -- the action to take when `reloader_status` reports drift.
@@ -105,6 +108,9 @@ memory by looping `initialize`.
 -define(EVENT_MS, 15_000).
 %% Below the time after which an MCP request itself is given up, a minute by default.
 -define(MAX_EVENT_MS, 50_000).
+%% What the app's code may take in a process of its own: time, and memory.
+-define(APART_MS, 30_000).
+-define(APART_WORDS, 32_000_000).
 
 %% Mount helpers, called from an app's route config (not from `arizona` itself).
 -ignore_xref([route/1]).
@@ -317,6 +323,29 @@ base_tools() ->
                 },
                 required => [~"module"]
             }
+        },
+        #{
+            name => ~"explain_template",
+            description =>
+                ~"A template's slots: line, content, bindings read, and used without being read",
+            input_schema => #{
+                type => ~"object",
+                properties => #{
+                    module => #{
+                        type => ~"string",
+                        description => ~"A component, explained with the given bindings"
+                    },
+                    bindings => #{type => ~"object"},
+                    view_id => #{
+                        type => ~"string",
+                        description => ~"In place of module: a live view, with the bindings it has"
+                    },
+                    pid => #{
+                        type => ~"string",
+                        description => ~"Which process, when several hold the view_id"
+                    }
+                }
+            }
         }
     ].
 
@@ -378,6 +407,8 @@ dispatch_tool(~"render_component", Args, State) ->
         {error, Message} ->
             {error, Message, State}
     end;
+dispatch_tool(~"explain_template", Args, State) ->
+    outcome(explain_template(Args), State);
 dispatch_tool(~"eval", Args, #{bindings := Bindings} = State) ->
     maybe
         {ok, Code} ?= arg(~"code", string, required, Args),
@@ -951,7 +982,7 @@ app_info() ->
 render_component(Module, BindingsJson) ->
     case module_kind(Module) of
         other ->
-            {error, fmt("~p is not a renderable component (no mount/1 or render/1)", [Module])};
+            {error, not_renderable(Module)};
         Kind ->
             try
                 {ok, iolist_to_binary(render_html(Kind, Module, to_atom_bindings(BindingsJson)))}
@@ -960,6 +991,87 @@ render_component(Module, BindingsJson) ->
                     {error, <<"render failed: ", (crash_text(Class, Reason, Stacktrace))/binary>>}
             end
     end.
+
+explain_template(#{~"module" := _, ~"view_id" := _}) ->
+    {error, ~"give a module or a view_id, not both"};
+explain_template(#{~"view_id" := _, ~"bindings" := _}) ->
+    {error, ~"a live view is explained with the bindings it has; bindings needs a module"};
+explain_template(#{~"view_id" := _} = Args) ->
+    maybe
+        {ok, ViewId, PidText} ?= view_args(required, Args),
+        {ok, #{page := Page, pid_text := Text, view := {_, Handler, Bindings}}} ?=
+            find_view(ViewId, PidText),
+        Render = fun(B) -> arizona_stateful:call_render(Handler, B) end,
+        explain(describe_target(ViewId, Text), Page, fun() -> {view, Render, Bindings} end)
+    end;
+explain_template(#{~"pid" := _}) ->
+    {error, ~"pid needs a view_id"};
+explain_template(Args) ->
+    maybe
+        {ok, Json} ?= arg(~"bindings", object, #{}, Args),
+        with_module(Args, fun(Module) -> explain_module(module_kind(Module), Module, Json) end)
+    end.
+
+explain_module(other, Module, _Json) ->
+    {error, not_renderable(Module)};
+explain_module(stateful, Module, Json) ->
+    explain(atom_to_binary(Module), undefined, fun() ->
+        {Bindings, _Resets} = arizona_stateful:call_mount(Module, to_atom_bindings(Json)),
+        {view, fun(B) -> arizona_stateful:call_render(Module, B) end, Bindings}
+    end);
+explain_module(stateless, Module, Json) ->
+    explain(atom_to_binary(Module), undefined, fun() ->
+        {component, fun Module:render/1, to_atom_bindings(Json)}
+    end).
+
+%% A live view is rendered with what `?connected` and its like say in its page.
+explain(Target, undefined, What) ->
+    apart([~"explaining ", Target], fun() -> explained(Target, What) end);
+explain(Target, Page, What) ->
+    apart([~"explaining ", Target], fun() ->
+        arizona_utf8:with_connection(Page, fun() -> explained(Target, What) end)
+    end).
+
+%% Runs the app's code in a process of its own: what it subscribes to or leaves behind ends
+%% with it, and so does code that never does.
+apart(Doing, Fun) ->
+    {Pid, Ref} = spawn_monitor(fun() ->
+        %% Its own timer, which stops it also when this call was cancelled.
+        {ok, _Timer} = timer:kill_after(?APART_MS),
+        _ = process_flag(max_heap_size, #{
+            size => ?APART_WORDS, kill => true, error_logger => false
+        }),
+        ok = arizona_dev_log:mark_self(),
+        exit({answer, Fun()})
+    end),
+    receive
+        {'DOWN', Ref, process, Pid, Ended} ->
+            case Ended of
+                {answer, Answer} -> Answer;
+                killed -> {error, fmt("~ts ~ts", [Doing, stopped_text()])};
+                _ -> {error, fmt("~ts ended early: ~0tP", [Doing, Ended, 20])}
+            end
+    after infinity -> {error, stopped_text()}
+    end.
+
+stopped_text() ->
+    Megabytes = ?APART_WORDS * erlang:system_info(wordsize) div 1_000_000,
+    fmt("took more than ~b seconds or ~b MB, the state it was given included, and was stopped", [
+        ?APART_MS div 1000, Megabytes
+    ]).
+
+explained(Target, What) ->
+    try
+        {Kind, Render, Bindings} = What(),
+        Text = arizona_dev_template:explain(Kind, Render, Bindings),
+        {ok, <<"template of ", Target/binary, ", slot by slot:\n", Text/binary>>}
+    catch
+        Class:Reason:Stacktrace ->
+            {error, <<"render failed: ", (crash_text(Class, Reason, Stacktrace))/binary>>}
+    end.
+
+not_renderable(Module) ->
+    fmt("~p is not a renderable component (no mount/1 or render/1)", [Module]).
 
 render_html(stateful, Module, Bindings) ->
     arizona_render:render_to_iolist(Module, #{bindings => Bindings});

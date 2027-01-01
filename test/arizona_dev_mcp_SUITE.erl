@@ -53,6 +53,20 @@
     send_event_takes_an_id_as_the_page_spells_it/1,
     send_event_needs_a_view_that_is_there/1,
     send_event_checks_its_arguments/1,
+    explain_template_names_each_slot/1,
+    explain_template_marks_what_the_diff_does_not_send/1,
+    explain_template_marks_the_page/1,
+    explain_template_of_a_component/1,
+    explain_template_runs_the_first_item/1,
+    explain_template_ends/1,
+    explain_template_tells_a_clock_apart/1,
+    explain_template_of_a_layout/1,
+    explain_template_bears_a_large_state/1,
+    explain_template_says_what_it_can_not_tell/1,
+    explain_template_of_a_live_view/1,
+    explain_template_tells_a_failure/1,
+    explain_template_is_bounded/1,
+    explain_template_checks_its_arguments/1,
     describe_component_stateful/1,
     describe_component_stateless/1,
     describe_component_other/1,
@@ -144,6 +158,20 @@ all() ->
         send_event_takes_an_id_as_the_page_spells_it,
         send_event_needs_a_view_that_is_there,
         send_event_checks_its_arguments,
+        explain_template_names_each_slot,
+        explain_template_marks_what_the_diff_does_not_send,
+        explain_template_marks_the_page,
+        explain_template_of_a_component,
+        explain_template_runs_the_first_item,
+        explain_template_ends,
+        explain_template_tells_a_clock_apart,
+        explain_template_of_a_layout,
+        explain_template_bears_a_large_state,
+        explain_template_says_what_it_can_not_tell,
+        explain_template_of_a_live_view,
+        explain_template_tells_a_failure,
+        explain_template_is_bounded,
+        explain_template_checks_its_arguments,
         describe_component_stateful,
         describe_component_stateless,
         describe_component_other,
@@ -224,6 +252,7 @@ tools_list(_Config) ->
         ~"send_event",
         ~"app_info",
         ~"render_component",
+        ~"explain_template",
         ~"eval",
         ~"reload"
     ],
@@ -1111,6 +1140,176 @@ send_event_checks_its_arguments(_Config) ->
         ~"view_id" => ~"traced", ~"event" => ~"inc", ~"timeout_ms" => 5_000_000_000
     }),
     has(Timeout, [~"timeout_ms can be at most 50000"]).
+
+%% --------------------------------------------------------------------
+%% explain_template
+%% --------------------------------------------------------------------
+
+explain_template_names_each_slot(_Config) ->
+    {reply, Text, _} = explain(#{~"module" => ~"arizona_explained"}),
+    has(Text, [
+        ~"attribute class  reads kind",
+        ~"reads count  = 0",
+        ~"reads count, label, open  a template:",
+        ~"reads items, suffix  each over a list of 2",
+        ~"the component arizona_explained:badge",
+        ~"reads text  = <<\"L\">>",
+        ~"reads count  the live view kid (arizona_counter)",
+        ~"?local note, the browser's",
+        ~"rendered once (az-nodiff",
+        ~"arizona_explained:30"
+    ]),
+    {reply, Closed, _} = explain(#{
+        ~"module" => ~"arizona_explained", ~"bindings" => #{~"open" => false, ~"items" => []}
+    }),
+    has(Closed, [~"= <<\"closed\">>", ~"each over a list of 0"]).
+
+%% A mark says that a change of the binding is not sent, and a slot without one sends it: the
+%% live diff is asked about each template.
+explain_template_marks_what_the_diff_does_not_send(_Config) ->
+    Bindings = arizona_explained_cases:bindings(),
+    lists:foreach(
+        fun({Name, Render, Marked, {Key, Value}}) ->
+            Text = arizona_dev_template:explain(view, Render, Bindings),
+            ?assertEqual({Name, Marked}, {Name, marked(Text)}, Text),
+            {_, Old, Views} = arizona_render:render(Render(Bindings), #{}),
+            New = Render(Bindings#{Key := Value}),
+            {Ops, _, _} = arizona_diff:diff(New, Old, Views, #{Key => Value}),
+            ?assertEqual({Name, lists:member(Key, Marked)}, {Name, Ops =:= []})
+        end,
+        arizona_explained_cases:cases()
+    ).
+
+%% The bindings named by the marks.
+marked(Text) ->
+    lists:usort([
+        binary_to_existing_atom(Key)
+     || <<"  ! ", Mark/binary>> <- binary:split(Text, ~"\n", [global]),
+        Key <- binary:split(lists:last(binary:split(Mark, ~"unseen: ")), ~", ", [global])
+    ]).
+
+explain_template_marks_the_page(_Config) ->
+    {reply, Text, _} = explain(#{~"module" => ~"arizona_explained"}),
+    [_, Frozen, Helper | _] = binary:split(
+        Text, [~"arizona_explained:31", ~"arizona_explained:32"], [
+            global
+        ]
+    ),
+    has(Frozen, [~"! uses what it doesn't read", ~"count"]),
+    has(Helper, [~"! uses what it doesn't read", ~"label"]),
+    ?assertEqual([count, label], marked(Text)).
+
+explain_template_of_a_component(_Config) ->
+    {reply, Text, _} = explain(#{
+        ~"module" => ~"arizona_explained_badge", ~"bindings" => #{~"text" => ~"T"}
+    }),
+    has(Text, [~"its page renders it again", ~"reads nothing  = <<\"T\">>"]),
+    ?assertEqual([], marked(Text)).
+
+explain_template_runs_the_first_item(_Config) ->
+    Explain = fun(Render) ->
+        arizona_dev_template:explain(view, Render, arizona_explained_cases:bindings())
+    end,
+    Sources = Explain(fun arizona_explained_cases:sources/1),
+    has(Sources, [
+        ~"each over a stream of 2", ~"<<\"s1\">>", ~"each over a map of 2", ~"m1", ~"reads a"
+    ]),
+    ?assertEqual(nomatch, binary:match(Sources, [~"s2", ~"m2"])).
+
+explain_template_ends(_Config) ->
+    Bindings = arizona_explained_cases:bindings(),
+    Endless = arizona_dev_template:explain(
+        view, fun arizona_explained_cases:endless/1, Bindings
+    ),
+    has(Endless, [~"..."]),
+    {error, Greedy, _} = explain(#{
+        ~"module" => ~"arizona_explained", ~"bindings" => #{~"fail" => ~"greedy"}
+    }),
+    has(Greedy, [~"took more than 30 seconds or 256 MB"]).
+
+%% The time is no binding's doing, and the slot beside it is told as ever.
+explain_template_tells_a_clock_apart(_Config) ->
+    Text = arizona_dev_template:explain(
+        view, fun arizona_explained_cases:clock/1, arizona_explained_cases:bindings()
+    ),
+    ?assertEqual(2, length(binary:matches(Text, ~"comes out different each time it runs"))),
+    ?assertEqual([a], marked(Text)).
+
+%% A layout is rendered once, so it has nothing to mark.
+explain_template_of_a_layout(_Config) ->
+    {reply, Text, _} = explain(#{
+        ~"module" => ~"arizona_layout", ~"bindings" => #{~"title" => ~"T"}
+    }),
+    has(Text, [~"rendered once (az-nodiff, or a layout)"]),
+    ?assertEqual(nomatch, binary:match(Text, [~"a component:", ~"! "])).
+
+%% A large state is no fault of the template.
+explain_template_bears_a_large_state(_Config) ->
+    Rows = [#{id => N, text => ~"n", quantity => 1} || N <- lists:seq(1, 50_000)],
+    with_live_view(arizona_explained, #{items => Rows}, fun(_Page) ->
+        {reply, Text, _} = explain(#{~"view_id" => ~"explained"}),
+        has(Text, [~"each over a list of 50000"])
+    end).
+
+explain_template_says_what_it_can_not_tell(_Config) ->
+    Bindings = arizona_explained_cases:bindings(),
+    Head = arizona_dev_template:explain(view, fun arizona_explained_cases:head/1, Bindings),
+    has(Head, [~"reads a", ~"can't tell what uses n"]),
+    NoAddress = arizona_dev_template:explain(
+        view, fun arizona_explained_cases:no_address/1, Bindings
+    ),
+    has(NoAddress, [~"! it has no address, so a change stays unseen: a"]).
+
+explain_template_of_a_live_view(_Config) ->
+    ok = with_live_view(arizona_traced, #{}, fun(Page) ->
+        {reply, _, _} = send_event(~"traced", ~"inc"),
+        {reply, Text, _} = explain(#{~"view_id" => ~"traced"}),
+        has(Text, [pid_text(Page), ~"reads count  = 1"])
+    end),
+    %% It is taken as its page holds it, which is connected; a module has no page.
+    ok = with_live_view(arizona_explained, #{}, fun(_Page) ->
+        {reply, Live, _} = explain(#{~"view_id" => ~"explained"}),
+        ?assertEqual(nomatch, binary:match(Live, ~"offline"))
+    end),
+    {reply, Module, _} = explain(#{~"module" => ~"arizona_explained"}),
+    has(Module, [~"offline"]),
+    {error, Gone, _} = explain(#{~"view_id" => ~"traced"}),
+    has(Gone, [~"no live view"]).
+
+%% One slot that fails leaves the others readable.
+explain_template_tells_a_failure(_Config) ->
+    {reply, Text, _} = explain(#{
+        ~"module" => ~"arizona_explained", ~"bindings" => #{~"fail" => true}
+    }),
+    has(Text, [~"failed: ", ~"no_such_binding", ~"reads count  = 0"]),
+    {error, Render, _} = explain(#{~"module" => ~"arizona_wizard"}),
+    has(Render, [~"render failed: ", ~"step"]).
+
+explain_template_is_bounded(_Config) ->
+    {reply, Text, _} = explain(#{
+        ~"module" => ~"arizona_handmade", ~"bindings" => #{~"slots" => 1_000}
+    }),
+    has(Text, [~"more lines)"]),
+    ?assert(length(binary:split(Text, ~"\n", [global])) < 210).
+
+explain_template_checks_its_arguments(_Config) ->
+    lists:foreach(
+        fun({Args, Expected}) ->
+            {error, Text, _} = explain(Args),
+            has(Text, [Expected])
+        end,
+        [
+            {#{}, ~"missing required argument: module"},
+            {#{~"module" => ~"lists"}, ~"is not a renderable component"},
+            {#{~"module" => ~"arizona_page", ~"view_id" => ~"page"}, ~"not both"},
+            {#{~"view_id" => ~"page", ~"bindings" => #{}}, ~"bindings needs a module"},
+            {#{~"view_id" => 1}, ~"view_id must be a string"},
+            {#{~"pid" => ~"<0.1.0>"}, ~"pid needs a view_id"}
+        ]
+    ).
+
+explain(Args) ->
+    call(~"explain_template", Args).
 
 send_event(ViewId, Event) ->
     call(~"send_event", #{~"view_id" => ViewId, ~"event" => Event}).

@@ -843,6 +843,7 @@ For the running app, mount the development MCP server (**never in production**, 
 | Why didn't the page change? | `trace_view`: call it, raise the event, call it again. It lists what changed and which slot reads it |
 | Does the handler do its work? | `send_event`: it raises an event in the open page, which changes as after a click. Give the payload yourself: no form field is added |
 | Does the component render? | `render_component` |
+| Which slot reads what? | `explain_template`: each slot with its line, marking one that uses a binding it doesn't read, so that a change stays unseen |
 | Why did it crash? | `get_logs`: the last 50 entries, more with a higher tail argument. It keeps the last 1024 since the listener came up |
 | How is this function used? | `get_docs` |
 

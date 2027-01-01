@@ -43,6 +43,7 @@ one of them on the render path was measured too expensive (see
 %% API function exports
 %% --------------------------------------------------------------------
 
+-export([with_connection/2]).
 -export([refuse/3]).
 -export([render_view/2]).
 -export([mount/1]).
@@ -278,6 +279,8 @@ first_located([{H, B} | Rest], Default) ->
 %% would take its disconnected branches -- not the ones that produced the frame.
 %% Copy the live process's into this process for the render, then put back what
 %% was here.
+-doc false.
+-spec with_connection(pid(), fun(() -> Result)) -> Result.
 with_connection(Pid, Fun) ->
     Live =
         case erlang:process_info(Pid, dictionary) of
