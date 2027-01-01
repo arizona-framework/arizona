@@ -40,6 +40,10 @@ owner knows and tells either.
 -export([stop/1]).
 -export([sent_text/2]).
 -export([crash_text/1]).
+%% Text helpers, for `arizona_dev_template` too.
+-export([line/1]).
+-export([keys/1]).
+-export([name/1]).
 
 %% --------------------------------------------------------------------
 %% Ignore elvis warnings
@@ -536,6 +540,8 @@ lines(Event) ->
         ops(Event)
     ]).
 
+-doc false.
+-spec line(unicode:chardata()) -> binary().
 line(Chardata) ->
     cut(?MAX_LINE, Chardata, ~"...").
 
@@ -597,6 +603,8 @@ slot_text({Kind, Az, Attr, Loc, Reads, _Changed}) ->
     ].
 
 %% An az, a view id or an attribute's name: text as it is, anything else as a term.
+-doc false.
+-spec name(term()) -> unicode:chardata().
 name(Name) when is_binary(Name) ->
     case unicode:characters_to_binary(Name) of
         Name -> Name;
@@ -605,6 +613,8 @@ name(Name) when is_binary(Name) ->
 name(Name) ->
     f("~0tp", [Name]).
 
+-doc false.
+-spec keys([term()]) -> unicode:chardata().
 keys([]) -> ~"nothing";
 keys(Keys) -> lists:join(~", ", [f("~0tp", [Key]) || Key <- lists:sort(Keys)]).
 

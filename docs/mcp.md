@@ -157,6 +157,17 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
 - `app_info` -- `application:get_key/2`, `erlang:system_info/1`.
 - `render_component` -- render a view/component module to HTML with given bindings. A render that
   fails answers the reason and the stack, with file and line where a frame has them.
+- `explain_template` -- a template slot by slot, with no event and no page needed: the template
+  line of each, what it holds and which bindings it reads. `view_id` takes a live view with the
+  bindings it has now; `module` with `bindings` mounts a stateful component, or takes a stateless
+  one, and shows it as before a socket connects. A slot of a view that uses a binding without
+  reading it is marked with `!`, as it keeps its old value when that binding alone changes:
+  `maps:get(count, Bindings)` in place of `?get(count)`, or a helper that is handed all of
+  `Bindings`. That is found by rendering the view again with each binding changed and taken away,
+  so the slots' code runs with such values too; where `render/1` itself fails on them, the answer
+  says it can't tell. No mark is no proof: a branch that isn't taken doesn't run, and of an
+  `?each` only the first item does. A `?stateful` child is named, not entered. It is stopped after
+  30 seconds or at 256 MB.
 - `reload` -- **force a compile+reload sync now**: recompile the project (via `rebar_agent` under
   `rebar3 shell`) and reload every module whose beam on disk differs from the loaded code, except
   modules of an app listed in rebar3's `app_reload_blacklist` -- reloading purges the old code,
