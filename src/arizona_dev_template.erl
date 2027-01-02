@@ -31,6 +31,8 @@ by the caller.
 %% --------------------------------------------------------------------
 
 -export([explain/3]).
+-export([unread/2]).
+-export([title/2]).
 
 %% --------------------------------------------------------------------
 %% Macros
@@ -61,6 +63,43 @@ explain(Kind, Render, Bindings) ->
         [[lists:duplicate(2 * Depth, $\s), Line, $\n] || {Depth, Line} <:- Shown],
         [io_lib:format("(~b more lines)~n", [length(Rest)]) || Rest =/= []]
     ]).
+
+-doc """
+The slots of a view that `explain/3` marks: where each is, its attribute, and the bindings it
+uses and doesn't read. And whether there is anything it can't tell.
+""".
+-spec unread(Render, Bindings) -> {[{Loc, Attr, Keys}], IsUnsure :: boolean()} when
+    Render :: fun((Bindings) -> term()),
+    Bindings :: map(),
+    Loc :: arizona_template:loc() | undefined,
+    Attr :: binary() | undefined,
+    Keys :: [term(), ...].
+unread(Render, Bindings) ->
+    case Render(Bindings) of
+        #{s := _, d := Dynamics} = Template when not is_map_key(diff, Template) ->
+            {Uses, Untold} = uses(Template, Render, Bindings),
+            Unread = [
+                {loc(Dynamic), Attr, Keys}
+             || {Dynamic, Used} <:- lists:zip(Dynamics, Uses),
+                is_list(Used),
+                {Attr, Spec} <- [attribute(element(2, Dynamic))],
+                {ok, _Value, Reads} <- [run(Spec)],
+                [_ | _] = Keys <- [unseen_keys(Reads, element(1, Dynamic), Used)]
+            ],
+            {Unread, Untold =/= [] orelse lists:member(unsteady, Uses)};
+        _RenderedOnce ->
+            {[], false}
+    end.
+
+-doc false.
+-spec title(Loc, Attr) -> unicode:chardata() when
+    Loc :: arizona_template:loc() | undefined,
+    Attr :: binary() | undefined.
+title(Loc, Attr) ->
+    [
+        [io_lib:format("~tp:~tp  ", [Module, Line]) || {Module, Line} <- [Loc]],
+        [[~"attribute ", arizona_dev_tracer:name(Attr), ~"  "] || Attr =/= undefined]
+    ].
 
 %% --------------------------------------------------------------------
 %% Internal functions
@@ -110,10 +149,7 @@ slot({Az, Spec}, Depth) ->
     slot({Az, Spec, undefined}, Depth);
 slot({_Az, Spec0, Loc}, Depth) ->
     {Attr, Spec} = attribute(Spec0),
-    Title = [
-        [io_lib:format("~tp:~tp  ", [Module, Line]) || {Module, Line} <- [Loc]],
-        [[~"attribute ", arizona_dev_tracer:name(Attr), ~"  "] || Attr =/= undefined]
-    ],
+    Title = title(Loc, Attr),
     case run(Spec) of
         {ok, Value, Deps} ->
             {Holds, Below} = holds(Value, Depth),
@@ -129,7 +165,7 @@ mark({failed, Lines}, _Az, _Used) ->
 mark({_Reads, [Line | Below]}, _Az, unsteady) ->
     [Line, {1, ~"comes out different each time it runs, so what it uses can't be told"} | Below];
 mark({Reads, [Line | Below]}, Az, Used) ->
-    Unseen = [Key || Key <- Used, Az =:= undefined orelse not is_map_key(Key, Reads)],
+    Unseen = unseen_keys(Reads, Az, Used),
     case {Unseen, Az} of
         {[], _} ->
             [Line | Below];
@@ -140,6 +176,12 @@ mark({Reads, [Line | Below]}, Az, Used) ->
             Text = ~"! uses what it doesn't read with ?get, so a change stays unseen: ",
             [Line, {1, unseen(Text, Unseen)} | Below]
     end.
+
+unseen_keys(Reads, Az, Used) ->
+    [Key || Key <- Used, Az =:= undefined orelse not is_map_key(Key, Reads)].
+
+loc({_Az, _Spec, Loc}) -> Loc;
+loc({_Az, _Spec}) -> undefined.
 
 unseen(Text, Keys) ->
     [Text, arizona_dev_tracer:line(arizona_dev_tracer:keys(Keys))].
@@ -255,7 +297,12 @@ held(_Value, Depth) when Depth > ?MAX_DEPTH ->
 held(#{az_local := Key}, _Depth) ->
     {local, Key};
 held(#{t := ?EACH, source := Source} = Each, Depth) ->
-    {each, hash(Source), [outcome(D, Depth + 1) || D <- first_item(Each)]};
+    %% One in a prop was not run before, and its items may not bear the value tried.
+    try first_item(Each) of
+        Dynamics -> {each, hash(Source), [outcome(D, Depth + 1) || D <- Dynamics]}
+    catch
+        _:_ -> failed
+    end;
 held(#{s := Statics, d := _, diff := false} = Once, _Depth) ->
     {once, Statics, hash({maps:get(branch, Once, undefined), maps:get(az_key, Once, undefined)})};
 held(#{s := Statics, d := Dynamics}, Depth) ->
