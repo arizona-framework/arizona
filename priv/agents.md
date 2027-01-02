@@ -836,6 +836,9 @@ For the running app, mount the development MCP server (**never in production**, 
 }}.
 ```
 
+Connect to it at that path on the app's port. A `.mcp.json` in the project's root
+[does it for everybody who works there](https://hexdocs.pm/arizona/mcp.html#connecting-an-agent).
+
 | Question | Tool |
 | --- | --- |
 | Is my change running? | `reload`: it compiles and loads, and answers a compile error in the project's Erlang files with file and line. For any other it says to read the console running the server. `reloader_status` doesn't see an edit that isn't compiled |
