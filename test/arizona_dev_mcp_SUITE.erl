@@ -83,6 +83,19 @@
     render_route_shows_any_page_as_text/1,
     render_route_asks_the_first_listener_with_the_page/1,
     render_route_checks_its_arguments/1,
+    check_pages_tells_what_is_wrong/1,
+    check_pages_mounts_as_a_browser_does/1,
+    check_pages_leaves_a_stopped_page_alone/1,
+    check_pages_mounts_with_what_the_steps_made/1,
+    check_pages_asks_a_path_as_a_browser_does/1,
+    check_pages_names_the_listener/1,
+    check_pages_guards_what_it_started/1,
+    check_pages_is_bounded/1,
+    check_pages_looks_into_child_views/1,
+    check_pages_asks_the_given_paths/1,
+    check_pages_asks_as_the_given_visitor/1,
+    check_pages_stops_a_page/1,
+    check_pages_finds_the_repos_own/1,
     describe_component_stateful/1,
     describe_component_stateless/1,
     describe_component_other/1,
@@ -204,6 +217,19 @@ all() ->
         render_route_shows_any_page_as_text,
         render_route_asks_the_first_listener_with_the_page,
         render_route_checks_its_arguments,
+        check_pages_tells_what_is_wrong,
+        check_pages_mounts_as_a_browser_does,
+        check_pages_leaves_a_stopped_page_alone,
+        check_pages_mounts_with_what_the_steps_made,
+        check_pages_asks_a_path_as_a_browser_does,
+        check_pages_names_the_listener,
+        check_pages_guards_what_it_started,
+        check_pages_is_bounded,
+        check_pages_looks_into_child_views,
+        check_pages_asks_the_given_paths,
+        check_pages_asks_as_the_given_visitor,
+        check_pages_stops_a_page,
+        check_pages_finds_the_repos_own,
         describe_component_stateful,
         describe_component_stateless,
         describe_component_other,
@@ -286,6 +312,7 @@ tools_list(_Config) ->
         ~"render_component",
         ~"explain_template",
         ~"render_route",
+        ~"check_pages",
         ~"eval",
         ~"reload"
     ],
@@ -322,6 +349,7 @@ instructions_name_the_tools(_Config) ->
         [
             ~"reload",
             ~"reloader_status",
+            ~"check_pages",
             ~"render_route",
             ~"send_event",
             ~"explain_template",
@@ -1592,6 +1620,244 @@ render_route_checks_its_arguments(_Config) ->
             {#{~"path" => ~"/", ~"cookies" => #{~"a" => 1}}, ~"cookies"}
         ]
     ).
+
+%% --------------------------------------------------------------------
+%% check_pages
+%% --------------------------------------------------------------------
+
+check_pages_tells_what_is_wrong(_Config) ->
+    Gate = {arizona_members_auth, require_login},
+    Connects = #{bindings => #{crash_on_connect => true}},
+    {reply, Text, _} = check([
+        {live, ~"/fine", arizona_root_counter, #{}},
+        {live, ~"/also-fine", arizona_about, #{}},
+        {live, ~"/gated", arizona_root_counter, #{middlewares => [Gate]}},
+        {live, ~"/broken", arizona_wizard, #{}},
+        {live, ~"/broken-too", arizona_wizard, #{}},
+        {live, ~"/connects", arizona_crashable, Connects},
+        {live, ~"/stale", arizona_traced, #{}},
+        {live, ~"/u/:id", arizona_root_counter, #{}},
+        {live, ~"/files/*rest", arizona_root_counter, #{}},
+        {post, ~"/save", arizona_session_controller, #{}},
+        {grpc, [chat_service], #{}}
+    ]),
+    has(Text, [
+        ~"7 pages asked, 3 failed\n",
+        ~"\n/gated  302  arizona_root_counter  to /login  stopped by arizona_members_auth:require",
+        %% One crash on two pages is told once.
+        ~"\n500: /broken, /broken-too\n",
+        ~"arizona_wizard.erl:",
+        ~"\ncrashes as it connects: /connects\n",
+        ~"arizona_crashable.erl:",
+        ~"\n200: /fine, /also-fine, /stale\n",
+        ~"arizona_traced:29  count  on /stale\n",
+        ~"(give it in paths): /u/:id, /files/*rest\n"
+    ]),
+    ?assertEqual(1, length(binary:matches(Text, ~"\n500: "))),
+    ?assertEqual(nomatch, binary:match(Text, [~"/save", ~"grpc", ~"want of time"])).
+
+%% The page is mounted in a live process, so it fares there as with a browser.
+check_pages_mounts_as_a_browser_does(_Config) ->
+    Mode = fun(Mode) -> #{bindings => #{mode => Mode, test => self()}} end,
+    {reply, Text, _} = check([
+        {live, ~"/plain", arizona_checked, Mode(plain)},
+        {live, ~"/message", arizona_checked, Mode(own_message)},
+        {live, ~"/hook", arizona_checked, #{on_mount => [{arizona_checked, note}]}},
+        {live, ~"/twice", arizona_checked, Mode(same_id_twice)},
+        {live, ~"/dictionary", arizona_checked, Mode(own_dictionary)},
+        {live, ~"/counted", arizona_checked, Mode(counted)},
+        {live, ~"/left", arizona_checked, Mode(left)},
+        {live, ~"/later", arizona_checked, Mode(later_message)},
+        {live, ~"/ends", arizona_checked, Mode(ends_itself)},
+        {live, ~"/part", arizona_checked, Mode(part_fails)},
+        {live, ~"/greedy", arizona_checked, Mode(greedy)}
+    ]),
+    has(Text, [
+        ~"11 pages asked, 6 failed\n",
+        ~"crashes as it is left: /left\n",
+        ~"boom_in_unmount",
+        ~"crashes as it connects: /part\n",
+        ~"no_database",
+        ~"crashes as it connects: /message, /hook, /later\n",
+        ~"boom_in_a_message",
+        ~"crashes as it connects: /twice\n",
+        ~"/greedy  200, but its live process took too much memory",
+        ~"200: /plain, /dictionary, /counted, /ends\n"
+    ]),
+    ?assertEqual(nomatch, binary:match(Text, ~"noproc")),
+    %% Once for the answer and once live, and that one is left again.
+    Seen = [
+        receive
+            Message -> Message
+        after 5_000 -> nothing
+        end
+     || _ <- [1, 2, 3]
+    ],
+    ?assertEqual([{mounted, false}, {mounted, true}, unmounted], Seen).
+
+%% A page that a step stopped is not mounted, whatever status the step gave, and a stop is no
+%% failure.
+check_pages_leaves_a_stopped_page_alone(_Config) ->
+    Stop = fun(Status) ->
+        #{
+            bindings => #{mode => counted, test => self()},
+            middlewares => [fun(Req, _) -> {halt, arizona_req:put_resp_status(Req, Status)} end]
+        }
+    end,
+    {reply, Text, _} = check([
+        {live, ~"/ok", arizona_checked, Stop(200)},
+        {live, ~"/later", arizona_checked, Stop(503)}
+    ]),
+    has(Text, [
+        ~"2 pages asked, 0 failed\n",
+        ~"/ok  200  arizona_checked  stopped by ",
+        ~"/later  503  arizona_checked  stopped by "
+    ]),
+    ?assertEqual({messages, []}, process_info(self(), messages)).
+
+%% What the page is mounted with is what the steps made of the route's bindings.
+check_pages_mounts_with_what_the_steps_made(_Config) ->
+    Step = fun(Req, Bindings) -> {cont, Req, Bindings#{mode => own_message}} end,
+    {reply, Text, _} = check([
+        {live, ~"/stepped", arizona_checked, #{
+            bindings => #{mode => plain}, middlewares => [Step]
+        }}
+    ]),
+    has(Text, [~"crashes as it connects: /stepped"]).
+
+check_pages_looks_into_child_views(_Config) ->
+    {reply, Text, _} = check([
+        {live, ~"/a", arizona_traced, #{}},
+        {live, ~"/b", arizona_checked, #{bindings => #{mode => with_child}}},
+        {live, ~"/c", arizona_checked, #{bindings => #{mode => unsure}}}
+    ]),
+    has(Text, [
+        ~"arizona_traced:29  count  on /a, /b\n",
+        ~"can't tell what a change reaches (explain_template says why): /c\n"
+    ]),
+    ?assertEqual(1, length(binary:matches(Text, ~"arizona_traced:29"))).
+
+check_pages_asks_the_given_paths(_Config) ->
+    serve([
+        {live, ~"/u/:id", arizona_root_counter, #{}}, {live, ~"/other", arizona_root_counter, #{}}
+    ]),
+    {reply, Text, _} = call(~"check_pages", #{~"paths" => [~"/u/7?tab=1", ~"/nowhere"]}),
+    has(Text, [~"2 pages asked, 1 failed", ~"200: /u/7?tab=1"]),
+    has(Text, [~"failed: /nowhere\n", ~"no page at"]),
+    ?assertEqual(nomatch, binary:match(Text, ~"/other")),
+    {error, Wrong, _} = call(~"check_pages", #{~"paths" => ~"/u/7"}),
+    has(Wrong, [~"paths must be a list of strings"]),
+    {error, One, _} = call(~"check_pages", #{~"path" => ~"/u/7"}),
+    has(One, [~"takes paths"]).
+
+%% A route's path as it is declared need not be one a browser sends.
+check_pages_asks_a_path_as_a_browser_does(_Config) ->
+    {reply, Text, _} = check([
+        {live, ~"/sp ace", arizona_root_counter, #{}},
+        {live, <<"/caf", 233>>, arizona_root_counter, #{}},
+        {live, ~"/50%25", arizona_root_counter, #{}}
+    ]),
+    has(Text, [~"3 pages asked, 0 failed", ~"200: /sp%20ace, /caf%E9, /50%25\n"]).
+
+check_pages_names_the_listener(_Config) ->
+    ok = arizona_server_registry:listener_down(arizona_http),
+    ok = arizona_server_registry:listener_up(arizona_fake_server, arizona_http, [
+        {live, ~"/", arizona_wizard, #{}}
+    ]),
+    serve([{live, ~"/", arizona_root_counter, #{}}]),
+    {reply, Text, _} = call(~"check_pages", #{}),
+    has(Text, [~"500: / on arizona_http\n", ~"200: / on host_http\n"]).
+
+check_pages_asks_as_the_given_visitor(_Config) ->
+    In = fun(Req, Bindings) ->
+        case {arizona_req:get_session(Req, ~"user"), arizona_req:scheme(Req)} of
+            {{ok, User}, https} -> {cont, Req, Bindings#{count => User}};
+            _ -> {halt, arizona_req:redirect(Req, ~"/login")}
+        end
+    end,
+    serve([
+        {live, ~"/in", arizona_root_counter, #{
+            middlewares => [{arizona_middleware, fetch_session}, In]
+        }}
+    ]),
+    Ask = fun(Args) -> call(~"check_pages", Args#{~"listener" => ~"host_http"}) end,
+    {reply, Out, _} = Ask(#{}),
+    has(Out, [~"/in  302"]),
+    {reply, Signed, _} = Ask(#{~"session" => #{~"user" => ~"ada"}, ~"scheme" => ~"https"}),
+    has(Signed, [~"200: /in"]).
+
+%% One page that ends its process, and the others are still told.
+check_pages_stops_a_page(_Config) ->
+    Die = fun(_Req, _Bindings) -> exit(self(), kill) end,
+    {reply, Text, _} = check([
+        {live, ~"/dies", arizona_root_counter, #{middlewares => [Die]}},
+        {live, ~"/fine", arizona_root_counter, #{}}
+    ]),
+    has(Text, [~"2 pages asked, 1 failed", ~"200: /fine"]),
+    has(Text, [~"failed: /dies\n", ~"the page took more than 8 seconds"]),
+    Hang = fun() -> timer:sleep(infinity) end,
+    {error, Stopped} = arizona_dev_apart:run(~"waiting", 20, Hang),
+    has(Stopped, [~"waiting took more than"]),
+    ?assertEqual(
+        [a, b, c, d, not_begun],
+        arizona_dev_apart:run_all(
+            [
+                fun() ->
+                    timer:sleep(5),
+                    Answer
+                end
+             || Answer <- [a, b, c, d, e]
+            ],
+            1
+        )
+    ).
+
+%% What an owner started is gone with it, even at work that never ends.
+check_pages_guards_what_it_started(_Config) ->
+    _ = ct:timetrap({seconds, 30}),
+    Test = self(),
+    {Owner, _} = spawn_monitor(fun() ->
+        Busy = spawn(fun() ->
+            _ = process_flag(trap_exit, true),
+            timer:sleep(infinity)
+        end),
+        ok = arizona_dev_apart:guard(Busy),
+        Test ! {busy, Busy},
+        timer:sleep(infinity)
+    end),
+    Busy =
+        receive
+            {busy, Pid} -> Pid
+        after 5_000 -> ct:fail(not_started)
+        end,
+    true = exit(Owner, kill),
+    ok = wait_until(fun() -> not is_process_alive(Busy) end).
+
+check_pages_is_bounded(_Config) ->
+    {reply, Text, _} = check([
+        {live, <<"/page-", (integer_to_binary(N))/binary>>, arizona_root_counter, #{
+            middlewares => [{arizona_members_auth, require_login}]
+        }}
+     || N <- lists:seq(1, 600)
+    ]),
+    has(Text, [~"600 pages asked, 0 failed", ~"cut here"]),
+    ?assert(byte_size(Text) < 31_000),
+    {reply, Fine, _} = check([
+        {live, <<"/page-", (integer_to_binary(N))/binary>>, arizona_root_counter, #{}}
+     || N <- lists:seq(1, 400)
+    ]),
+    has(Fine, [~"... (400 in all)\n"]),
+    ?assert(byte_size(Fine) < 3_000).
+
+%% The pages of this repo's test server, which is the largest app there is here.
+check_pages_finds_the_repos_own(_Config) ->
+    {reply, Text, _} = call(~"check_pages", #{~"listener" => ~"arizona_http"}),
+    has(Text, [~"500: /json/crash", ~"crashes as it connects: /crash-on-connect", ~"/chat/:room"]),
+    ?assertEqual(nomatch, binary:match(Text, ~"want of time")).
+
+check(Routes) ->
+    serve(Routes),
+    call(~"check_pages", #{~"listener" => ~"host_http"}).
 
 render_route(Path) ->
     call(~"render_route", #{~"path" => Path}).

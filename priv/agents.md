@@ -846,6 +846,7 @@ Connect to it at that path on the app's port. A `.mcp.json` in the project's roo
 | Why didn't the page change? | `trace_view`: call it, raise the event, call it again. It lists what changed and which slot reads it |
 | Does the handler do its work? | `send_event`: it raises an event in the open page, which changes as after a click. Give the payload yourself: no form field is added |
 | Does the component render? | `render_component` |
+| Do all pages still work? | `check_pages`: it asks each and names those that crash, those a middleware step stops, and slots that a change doesn't reach |
 | Why does this page redirect or crash? | `render_route`: it names each middleware step and the one that stopped the page. Give it a session to ask as a signed-in user |
 | Which slot reads what? | `explain_template`: each slot with its line, marking one that uses a binding it doesn't read, so that a change stays unseen |
 | Why did it crash? | `get_logs`: the last 50 entries, more with a higher tail argument. It keeps the last 1024 since the listener came up |

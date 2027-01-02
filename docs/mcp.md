@@ -185,6 +185,16 @@ has. Mount it with `arizona_dev_mcp:route(~"/mcp")` and point your agent at `/mc
   and `security_headers/0,1`, and the request comes from 127.0.0.1, over plain HTTP unless
   `scheme` is `https`, with the host `localhost` unless `headers` gives another. Other routes than
   pages are named and not asked. It is stopped after 30 seconds or at 256 MB.
+- `check_pages` -- every page at once: those that crash, with the line, those that a middleware
+  step stops, and the slots that use a binding they don't read, as `explain_template` marks them,
+  in the page's view and the views within. Each is asked as `render_route` asks one. One that
+  renders is then mounted in a live process, as its WebSocket would mount it, and left again, so
+  one that crashes only as it connects or as it is left is told too; what comes later, such as a
+  timer, is not. So `mount/1` runs twice and `unmount/1` once for each page, as when a browser
+  opens and closes it. A route whose path takes a value is named, and asked when `paths` holds a
+  path for it; with `paths` only those are asked. `session`, `scheme` and `listener` are as for
+  `render_route`, but without `listener` the pages of all are asked. A page has 8 seconds to
+  answer and 8 to mount, and after 40 no other is begun.
 - `explain_template` -- a template slot by slot, with no event and no page needed: the template
   line of each, what it holds and which bindings it reads. `view_id` takes a live view with the
   bindings it has now; `module` with `bindings` mounts a stateful component, or takes a stateless

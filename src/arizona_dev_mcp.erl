@@ -43,6 +43,8 @@ Tools:
 - `render_route` -- a page by its path, as a browser asks for it: the route, each
   middleware step and where it stopped, the answer, and a crash with its stack. A
   `session` makes the visitor a signed-in one. See `arizona_dev_page`.
+- `check_pages` -- every page at once: which crash, which a middleware step stops, and
+  which slots a change doesn't reach. See `arizona_dev_check`.
 - `explain_template` -- a template's slots, before any event: the line of each, what it
   holds and which bindings it reads, marking a slot that uses one it doesn't read. Of a
   module with given bindings, or of a live view with its own. See `arizona_dev_template`.
@@ -111,9 +113,8 @@ memory by looping `initialize`.
 -define(EVENT_MS, 15_000).
 %% Below the time after which an MCP request itself is given up, a minute by default.
 -define(MAX_EVENT_MS, 50_000).
-%% What the app's code may take in a process of its own: time, and memory.
+%% What the app's code may take in a process of its own.
 -define(APART_MS, 30_000).
--define(APART_WORDS, 32_000_000).
 
 %% Mount helpers, called from an app's route config (not from `arizona` itself).
 -ignore_xref([route/1]).
@@ -176,9 +177,10 @@ instructions() ->
         "The running node of an app built with Arizona. Before writing Arizona code, read the "
         "guide: resource ~ts, the same as the file ~ts. After a change to a source file: "
         "`reload`, which compiles and loads it; `reloader_status` alone doesn't see an edit that "
-        "isn't compiled. To try the change: `render_route` for a page by its path, `send_event` "
-        "for an event in an open page. A page that redirects or crashes: `render_route`, and "
-        "`get_logs` for a crash in an open page. A page that shows an old value: "
+        "isn't compiled. To try the change: `check_pages` for all pages at once, `render_route` "
+        "for one by its path, `send_event` for an event in an open page. A page that redirects or "
+        "crashes: `render_route`, and `get_logs` for a crash in an open page. A page that shows an "
+        "old value: "
         "`explain_template` marks a slot that uses a binding it doesn't read, `view_state` has "
         "what the page holds now, and `trace_view`, called before the event and again after it, "
         "what the event changed. `view_state` with no arguments lists the open pages and their "
@@ -357,6 +359,27 @@ base_tools() ->
             }
         },
         #{
+            name => ~"check_pages",
+            description =>
+                ~"Every page at once: crashes, redirects, and slots that a change doesn't reach",
+            input_schema => #{
+                type => ~"object",
+                properties => #{
+                    paths => #{
+                        type => ~"array",
+                        items => #{type => ~"string"},
+                        description => ~"Only these; needed for a route with a parameter"
+                    },
+                    session => #{
+                        type => ~"object",
+                        description => ~"The session the visitor comes with"
+                    },
+                    scheme => #{type => ~"string", enum => [~"http", ~"https"]},
+                    listener => #{type => ~"string", description => ~"Only this one's pages"}
+                }
+            }
+        },
+        #{
             name => ~"explain_template",
             description =>
                 ~"A template's slots: line, content, bindings read, and used without being read",
@@ -441,6 +464,8 @@ dispatch_tool(~"render_component", Args, State) ->
     end;
 dispatch_tool(~"render_route", Args, State) ->
     outcome(render_route(Args), State);
+dispatch_tool(~"check_pages", Args, State) ->
+    outcome(check_pages(Args), State);
 dispatch_tool(~"explain_template", Args, State) ->
     outcome(explain_template(Args), State);
 dispatch_tool(~"eval", Args, #{bindings := Bindings} = State) ->
@@ -1029,20 +1054,32 @@ render_component(Module, BindingsJson) ->
 render_route(Args) ->
     maybe
         {ok, Path} ?= arg(~"path", string, required, Args),
-        {ok, Session} ?= arg(~"session", object, #{}, Args),
         {ok, Headers} ?= arg(~"headers", object, #{}, Args),
         {ok, Cookies} ?= arg(~"cookies", object, #{}, Args),
+        {ok, Visitor, Listeners} ?= visitor_args(Args),
+        Asked = Visitor#{path => Path, headers => Headers, cookies => Cookies},
+        arizona_dev_apart:run([~"asking ", Path], ?APART_MS, fun() ->
+            arizona_dev_page:get(Asked, Listeners)
+        end)
+    end.
+
+check_pages(#{~"path" := _}) ->
+    {error, ~"check_pages takes paths, a list"};
+check_pages(Args) ->
+    maybe
+        {ok, Paths} ?= arg(~"paths", strings, all, Args),
+        {ok, Visitor, Listeners} ?= visitor_args(Args),
+        arizona_dev_check:pages(Visitor, Listeners, Paths)
+    end.
+
+%% Who asks, and where.
+visitor_args(Args) ->
+    maybe
+        {ok, Session} ?= arg(~"session", object, #{}, Args),
         {ok, Name} ?= arg(~"listener", string, undefined, Args),
         {ok, Scheme} ?= scheme(Args),
         {ok, Listeners} ?= listeners(Name),
-        Asked = #{
-            path => Path,
-            session => Session,
-            headers => Headers,
-            cookies => Cookies,
-            scheme => Scheme
-        },
-        apart([~"asking ", Path], fun() -> arizona_dev_page:get(Asked, Listeners) end)
+        {ok, #{session => Session, scheme => Scheme}, Listeners}
     end.
 
 scheme(#{~"scheme" := ~"https"}) -> {ok, https};
@@ -1098,39 +1135,13 @@ explain_module(stateless, Module, Json) ->
 
 %% A live view is rendered with what `?connected` and its like say in its page.
 explain(Target, undefined, What) ->
-    apart([~"explaining ", Target], fun() -> explained(Target, What) end);
+    arizona_dev_apart:run([~"explaining ", Target], ?APART_MS, fun() ->
+        explained(Target, What)
+    end);
 explain(Target, Page, What) ->
-    apart([~"explaining ", Target], fun() ->
+    arizona_dev_apart:run([~"explaining ", Target], ?APART_MS, fun() ->
         arizona_utf8:with_connection(Page, fun() -> explained(Target, What) end)
     end).
-
-%% Runs the app's code in a process of its own: what it subscribes to or leaves behind ends
-%% with it, and so does code that never does.
-apart(Doing, Fun) ->
-    {Pid, Ref} = spawn_monitor(fun() ->
-        %% Its own timer, which stops it also when this call was cancelled.
-        {ok, _Timer} = timer:kill_after(?APART_MS),
-        _ = process_flag(max_heap_size, #{
-            size => ?APART_WORDS, kill => true, error_logger => false
-        }),
-        ok = arizona_dev_log:mark_self(),
-        exit({answer, Fun()})
-    end),
-    receive
-        {'DOWN', Ref, process, Pid, Ended} ->
-            case Ended of
-                {answer, Answer} -> Answer;
-                killed -> {error, fmt("~ts ~ts", [Doing, stopped_text()])};
-                _ -> {error, fmt("~ts ended early: ~0tP", [Doing, Ended, 20])}
-            end
-    after infinity -> {error, stopped_text()}
-    end.
-
-stopped_text() ->
-    Megabytes = ?APART_WORDS * erlang:system_info(wordsize) div 1_000_000,
-    fmt("took more than ~b seconds or ~b MB, the state it was given included, and was stopped", [
-        ?APART_MS div 1000, Megabytes
-    ]).
 
 explained(Target, What) ->
     try
@@ -1226,11 +1237,13 @@ arg(Key, Type, IfAbsent, Args) ->
     end.
 
 is_type(string, Value) -> is_binary(Value);
+is_type(strings, Value) -> is_list(Value) andalso lists:all(fun is_binary/1, Value);
 is_type(object, Value) -> is_map(Value);
 is_type(integer, Value) -> is_integer(Value) andalso Value >= 0;
 is_type(boolean, Value) -> is_boolean(Value).
 
 type_name(string) -> ~"a string";
+type_name(strings) -> ~"a list of strings";
 type_name(object) -> ~"an object";
 type_name(integer) -> ~"a non-negative integer";
 type_name(boolean) -> ~"a boolean".

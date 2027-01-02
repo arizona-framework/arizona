@@ -23,6 +23,9 @@ It is to be called in a process of its own, as the page's code runs in it.
 %% --------------------------------------------------------------------
 
 -export([get/2]).
+-export([ask/2]).
+-export([paths/1]).
+-export([step_name/1]).
 -export([crash/1]).
 
 %% --------------------------------------------------------------------
@@ -37,6 +40,7 @@ It is to be called in a process of its own, as the page's code runs in it.
 %% --------------------------------------------------------------------
 
 -export_type([asked/0]).
+-export_type([answer/0]).
 
 %% --------------------------------------------------------------------
 %% Types definitions
@@ -49,6 +53,21 @@ It is to be called in a process of its own, as the page's code runs in it.
     headers => #{binary() => binary()},
     cookies => #{binary() => binary()},
     scheme => arizona_req:scheme()
+}.
+
+-nominal answer() :: #{
+    listener := atom(),
+    %% The route's own path, and what it renders with.
+    route := binary(),
+    handler := module(),
+    on_mount := arizona_live:on_mount(),
+    %% In the order they ran.
+    steps := [{Step :: term(), went_on | halted | crashed | bad_return}],
+    %% What the page is mounted with: what the last step made of the route's.
+    bindings := map(),
+    status := arizona_req:resp_status(),
+    headers := [{binary(), binary()}],
+    body := iodata()
 }.
 
 %% --------------------------------------------------------------------
@@ -69,13 +88,28 @@ way, and its answer.
 -spec get(Asked, Listeners) -> {ok, binary()} | {error, binary()} when
     Asked :: asked(),
     Listeners :: [{Name :: atom(), Routes :: [term()]}].
-get(#{path := Target} = Asked, Listeners) ->
+get(Asked, Listeners) ->
+    maybe
+        {ok, Answer} ?= ask(Asked, Listeners),
+        {ok, text(told(Asked, Answer))}
+    end.
+
+-doc "As `get/2`, for a caller that tells it in its own way.".
+-spec ask(Asked, Listeners) -> {ok, answer()} | {error, binary()} when
+    Asked :: asked(),
+    Listeners :: [{Name :: atom(), Routes :: [term()]}].
+ask(#{path := Target} = Asked, Listeners) ->
     case binary:split(Target, ~"#") of
         [_, _Fragment] ->
             {error, text([~"leave out the part from # on, which a browser never sends: ", Target])};
         [_] ->
-            get(Asked, Target, Listeners)
+            ask(Asked, Target, Listeners)
     end.
+
+-doc "The paths of the pages among `Routes`, as declared.".
+-spec paths(Routes :: [term()]) -> [binary()].
+paths(Routes) ->
+    [arizona_route:path(Route) || Route <- Routes, core_kind(Route) =:= live].
 
 -doc "The crash itself, in place of the listener's error page.".
 -spec crash(#{error_info := arizona_http:error_info(), _ => _}) -> {binary(), binary()}.
@@ -86,7 +120,7 @@ crash(#{error_info := #{class := Class, reason := Reason, stacktrace := Stacktra
 %% Internal functions -- routing
 %% --------------------------------------------------------------------
 
-get(Asked, Target, Listeners) ->
+ask(Asked, Target, Listeners) ->
     {Path, Qs} =
         case binary:split(Target, ~"?") of
             [P, Q] -> {P, Q};
@@ -127,15 +161,16 @@ table(Routes) ->
     [
         Entry
      || Route <- Routes,
-        is_core_route(Route),
+        core_kind(Route) =/= none,
         Entry <- arizona_route_table:compile([Route], BuildOpts, ?MODULE)
     ].
 
-is_core_route(Route) ->
-    try arizona_route:kind(Route) of
-        _Kind -> true
+%% `none` for a route of a shape only the adapter knows.
+core_kind(Route) ->
+    try
+        arizona_route:kind(Route)
     catch
-        error:_ -> false
+        error:_ -> none
     end.
 
 %% --------------------------------------------------------------------
@@ -150,16 +185,8 @@ answer(Asked, {Path, Qs, Captured}, Name, #{route := Route, target := Live}) ->
     of
         Request ->
             ok = drop_session_after(Request),
-            {ok,
-                text([
-                    f("GET ~ts~nroute: live ~ts -> ~tp, on ~tp~n", [
-                        maps:get(path, Asked),
-                        arizona_route:path(Route),
-                        maps:get(handler, Live),
-                        Name
-                    ]),
-                    reply(Request, Live)
-                ])}
+            Answer = reply(Request, Live),
+            {ok, Answer#{listener => Name, route => arizona_route:path(Route)}}
     catch
         Class:Reason:Stacktrace ->
             {error, arizona_error:format_reason(Class, Reason, Stacktrace)}
@@ -172,29 +199,39 @@ given(Asked) ->
         #{} -> Given
     end.
 
-reply(Request, #{handler := Handler, middlewares := Steps} = Live) ->
-    _ = erlang:put(?STEPS, []),
+reply(Request, #{handler := Handler, middlewares := Steps, bindings := Bindings0} = Live) ->
+    _ = erlang:put(?STEPS, {[], Bindings0}),
     Watched = Live#{middlewares := [watched(Step) || Step <- Steps]},
     {Status, Headers, Body, _Request} =
         arizona_http:reply(Handler, Request, maps:remove(handler, Watched)),
-    [steps(erlang:get(?STEPS)), head(Status, Headers), body(Body)].
+    {Ran, Bindings} = erlang:get(?STEPS),
+    #{
+        handler => Handler,
+        on_mount => maps:get(on_mount, Live),
+        steps => lists:reverse(Ran),
+        bindings => Bindings,
+        status => Status,
+        headers => Headers,
+        body => Body
+    }.
 
 %% A step, noting how it ended. One that crashes leaves the note it began with.
 watched(Step) ->
     fun(Request, Bindings) ->
-        Before = erlang:get(?STEPS),
-        _ = erlang:put(?STEPS, [{Step, ~"crashed"} | Before]),
+        {Before, _} = erlang:get(?STEPS),
+        _ = erlang:put(?STEPS, {[{Step, crashed} | Before], Bindings}),
         Result = step(Step, Request, Bindings),
-        _ = erlang:put(?STEPS, [{Step, outcome(Result)} | Before]),
+        {Outcome, After} = outcome(Result, Bindings),
+        _ = erlang:put(?STEPS, {[{Step, Outcome} | Before], After}),
         Result
     end.
 
 step({Module, Function}, Request, Bindings) -> Module:Function(Request, Bindings);
 step(Fun, Request, Bindings) -> Fun(Request, Bindings).
 
-outcome({cont, _Request, _Bindings}) -> ~"went on";
-outcome({halt, _Request}) -> ~"halted: the page was not rendered";
-outcome(_Bad) -> ~"returned neither cont nor halt".
+outcome({cont, _Request, Bindings}, _Before) -> {went_on, Bindings};
+outcome({halt, _Request}, Before) -> {halted, Before};
+outcome(_Bad, Before) -> {bad_return, Before}.
 
 %% With a session store the one given to the request was put there for it, and would stay a
 %% valid login. It is taken out by another process, as this one may be stopped.
@@ -219,17 +256,33 @@ drop_session_after(Request) ->
 %% Internal functions -- text
 %% --------------------------------------------------------------------
 
+told(#{path := Path}, #{listener := Name, route := Route, handler := Handler} = Answer) ->
+    #{steps := Steps, status := Status, headers := Headers, body := Body} = Answer,
+    [
+        f("GET ~ts~nroute: live ~ts -> ~tp, on ~tp~n", [Path, Route, Handler, Name]),
+        steps(Steps),
+        head(Status, Headers),
+        body(Body)
+    ].
+
 steps([]) ->
     ~"steps: none ran\n";
 steps(Steps) ->
     [
         ~"steps:\n"
         | [
-            [~"  ", step_name(Step), ~"  ", Outcome, $\n]
-         || {Step, Outcome} <:- lists:reverse(Steps)
+            [~"  ", step_name(Step), ~"  ", outcome_text(Outcome), $\n]
+         || {Step, Outcome} <:- Steps
         ]
     ].
 
+outcome_text(went_on) -> ~"went on";
+outcome_text(halted) -> ~"halted: the page was not rendered";
+outcome_text(crashed) -> ~"crashed";
+outcome_text(bad_return) -> ~"returned neither cont nor halt".
+
+-doc false.
+-spec step_name(Step :: term()) -> unicode:chardata().
 step_name({Module, Function}) ->
     f("~tp:~tp", [Module, Function]);
 step_name(Fun) when is_function(Fun) ->
