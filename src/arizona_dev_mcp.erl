@@ -176,8 +176,14 @@ instructions() ->
         "The running node of an app built with Arizona. Before writing Arizona code, read the "
         "guide: resource ~ts, the same as the file ~ts. After a change to a source file: "
         "`reload`, which compiles and loads it; `reloader_status` alone doesn't see an edit that "
-        "isn't compiled. A page that shows an old value: `view_state`. A crash: `get_logs`. This "
-        "server sees no pixels and no browser console; use a browser tool beside it.",
+        "isn't compiled. To try the change: `render_route` for a page by its path, `send_event` "
+        "for an event in an open page. A page that redirects or crashes: `render_route`, and "
+        "`get_logs` for a crash in an open page. A page that shows an old value: "
+        "`explain_template` marks a slot that uses a binding it doesn't read, `view_state` has "
+        "what the page holds now, and `trace_view`, called before the event and again after it, "
+        "what the event changed. `view_state` with no arguments lists the open pages and their "
+        "view ids. This server sees no pixels and no browser console; use a browser tool beside "
+        "it.",
         [?GUIDE_URI, guide_file()]
     ).
 

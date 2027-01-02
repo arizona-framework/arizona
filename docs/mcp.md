@@ -95,6 +95,24 @@ claude mcp add --transport http my-app-dev http://localhost:4040/mcp
 npx @modelcontextprotocol/inspector
 ```
 
+To have it for everybody who works on the project, commit it as `.mcp.json` in the project's root.
+Claude Code reads that file. In an interactive session it asks each person before it first uses a
+server from it; `claude -p` doesn't ask, and `arizona_dev_mcp` runs any code it is given:
+
+```json
+{
+  "mcpServers": {
+    "my-app-dev": {
+      "type": "http",
+      "url": "http://localhost:4040/mcp"
+    }
+  }
+}
+```
+
+The server is there while the app runs, so start the app before the agent, or reconnect from `/mcp`
+in Claude Code. Other agents have a file of their own for the same address.
+
 ## Introspection tools
 
 The built-in `arizona_dev_mcp` ships these, each a thin wrapper over data the running node already
